@@ -664,7 +664,10 @@ export function retargetParsed(parsed, model, names, hip, clipName, { preserveFo
   // --- Rest world orientations & positions ---
   // BVH offsets cannot describe rest rotations. Our exports include that pose
   // separately; for other files retain the first-frame calibration heuristic.
+  // A saved library rig (`useSourceRest`) already sits at its true rest pose, so its bones must NOT be re-posed
+  // from the clip's first frame: that would make frame 0 the "rest" and bake the pose into every later frame.
   for (const [index, { bone, values }] of srcTracks.entries()) {
+    if (parsed.useSourceRest) continue
     if (restPose) bone.quaternion.fromArray(restPose.rotations[index]).normalize()
     else bone.quaternion.set(values[0], values[1], values[2], values[3])
   }
@@ -731,8 +734,10 @@ export function retargetParsed(parsed, model, names, hip, clipName, { preserveFo
 
   // The mocap's world frame faces +Z; carry it into the direction this character
   // actually faces. `faceQ` turns source-world vectors into target-world ones.
-  const sourceYaw = restPose ? detectFacingYaw(srcBones, restSrcP, null, false) : 0
-  const faceQ = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), detectFacingYaw(tgtBones, restTgtP, mapped, !restPose) - sourceYaw)
+  // Files that carry their exact rest pose (Animare BVH exports, saved library rigs) keep their own facing.
+  const exactRest = !!restPose || !!parsed.useSourceRest
+  const sourceYaw = exactRest ? detectFacingYaw(srcBones, restSrcP, null, false) : 0
+  const faceQ = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), detectFacingYaw(tgtBones, restTgtP, mapped, !exactRest) - sourceYaw)
   const faceInv = faceQ.clone().invert()
 
   // --- Rest alignment (auto T-pose) ---
@@ -867,7 +872,7 @@ export function retargetParsed(parsed, model, names, hip, clipName, { preserveFo
       .invert()
       .premultiply(srcHip.getWorldQuaternion(new THREE.Quaternion()))
     const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(d0)
-    if (!restPose && Math.abs(fwd.y) < 0.9) {
+    if (!exactRest && Math.abs(fwd.y) < 0.9) {
       // (skip when frame 0 has the body pitched vertical — yaw is meaningless)
       yawFix.setFromAxisAngle(new THREE.Vector3(0, 1, 0), -Math.atan2(fwd.x, fwd.z))
     }

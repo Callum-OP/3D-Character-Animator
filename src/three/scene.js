@@ -1969,6 +1969,12 @@ function cloneCharacterModel(source) {
       .map(([bone, quaternion]) => [nodeMap.get(bone), quaternion.clone()])
       .filter(([bone]) => bone))
     : undefined
+  const remapBoneMap = (map) => new Map([...map]
+    .map(([bone, value]) => [nodeMap.get(bone), value.clone()])
+    .filter(([bone]) => bone))
+  const animRest = source.__animRest
+    ? { quats: remapBoneMap(source.__animRest.quats), pos: remapBoneMap(source.__animRest.pos) }
+    : undefined
   const skeletonMap = new Map((source.skinnedMeshes || [])
     .map((mesh) => [mesh.skeleton, nodeMap.get(mesh)?.skeleton])
     .filter(([, skeleton]) => skeleton))
@@ -2017,6 +2023,7 @@ function cloneCharacterModel(source) {
     materials: null,
     info,
     __poseRestQuats: poseRestQuats,
+    __animRest: animRest,
     __rigAdds: (source.__rigAdds || []).map(cloneRigEntry),
   }
 }

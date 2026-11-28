@@ -137,9 +137,18 @@ export function setAnimationModel(model, id) {
   })
   entry.restQuats = new Map()
   entry.restPos = new Map()
+  // The rest a character was LOADED in is remembered on the model itself, and scene.js carries it over to copies.
+  // Reading the bones' live transforms every time would make a copy of a posed or playing character record that
+  // pose as its "rest", so everything measured against rest (library retargeting, hand poses, stopping playback)
+  // would be wrong for the copy only.
+  const remembered = model.__animRest || (model.__animRest = { quats: new Map(), pos: new Map() })
   for (const b of model.bones || []) {
-    entry.restQuats.set(b, b.quaternion.clone())
-    entry.restPos.set(b, b.position.clone()) // retargeted clips animate the hip's position
+    if (!remembered.quats.has(b)) {
+      remembered.quats.set(b, b.quaternion.clone())
+      remembered.pos.set(b, b.position.clone()) // retargeted clips animate the hip's position
+    }
+    entry.restQuats.set(b, remembered.quats.get(b).clone())
+    entry.restPos.set(b, remembered.pos.get(b).clone())
   }
   // A LoopOnce clip reaching its end fires 'finished' → report a soft pause.
   entry.mixer.addEventListener('finished', () => onFinished(id))
