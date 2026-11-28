@@ -13,6 +13,8 @@ export default function ViewPanel() {
   const solidBackground = useStore((s) => s.solidBackground)
   const backgroundColor = useStore((s) => s.backgroundColor)
   const showStats = useStore((s) => s.showStats)
+  const showTimelineBar = useStore((s) => s.showTimelineBar)
+  const setShowTimelineBar = useStore((s) => s.setShowTimelineBar)
   const dofEnabled = useStore((s) => s.dofEnabled)
   const blurEnabled = useStore((s) => s.blurEnabled)
   const setDofEnabled = useStore((s) => s.setDofEnabled)
@@ -144,6 +146,15 @@ export default function ViewPanel() {
           onChange={(e) => setShowStats(e.target.checked)}
         />
         Performance readout
+      </label>
+
+      <label className="toggle-row">
+        <input
+          type="checkbox"
+          checked={showTimelineBar}
+          onChange={(e) => setShowTimelineBar(e.target.checked)}
+        />
+        Timeline bar under the viewport
       </label>
 
       <details className="advanced-performance" style={{ marginTop: 10 }}>

@@ -57,15 +57,9 @@ import {
   refreshSoftCloth,
   getGroundY,
   scrubTimeline,
-  playAllCharacters,
-  stopAllCharacters,
   stopActiveCharacter,
-  pauseAllCharacters,
-  resumeAllCharacters,
   scrubAllTimeline,
   getAllTimelineDuration,
-  startGlobalClock,
-  pauseGlobalClock,
   keyObjectAttachmentById,
   removeObjectAttachmentKeyById,
   reapplyAddBonesGroups,
@@ -78,11 +72,10 @@ import {
   getObjectRootById,
   startObjectAnimation,
   pauseObjectAnimation,
-  resumeObjectAnimation,
-  isObjectAnimationPaused,
   stopObjectAnimation,
   scrubObjectAnimation,
 } from '../three/objects.js'
+import { playAll, pauseAll, stopAll, scrubAll } from '../three/globalTransport.js'
 import { getCameraKeyValue } from '../three/cameras.js'
 import { getLightKeyValue } from '../three/lights.js'
 
@@ -1361,60 +1354,21 @@ export default function AnimationPanel() {
   // (this one's included) — lets several characters perform their own clips
   // at the same time.
   function onPlayAll() {
-    const store = useStore.getState()
-    const reachedFirstClipEnd =
-      store.stopAtFirstClipEnd &&
-      store.playback === 'paused' &&
-      store.globalTime >= getAllTimelineDuration({ stopAtFirstClipEnd: true }) - 1e-3
-    if (reachedFirstClipEnd) {
-      stopAllCharacters()
-      stopObjectAnimation()
-    }
-    // Paused part-way (via Pause all)? Pick up where everything left off
-    // rather than restarting every clip from 0.
-    const charactersResumed = !reachedFirstClipEnd && store.playback === 'paused' ? resumeAllCharacters() : 0
-    const objectResumed = !reachedFirstClipEnd && isObjectAnimationPaused() ? (resumeObjectAnimation() > 0 ? 1 : 0) : 0
-    if (charactersResumed + objectResumed > 0) {
-      startGlobalClock(false)
-      setKfMsg('Resumed all animation.')
-      return
-    }
-    const { started: charactersStarted, minDuration } = playAllCharacters({
-      stopAtFirstClipEnd: store.stopAtFirstClipEnd,
-    })
-    const objectStarted = startObjectAnimation() > 0 ? 1 : 0
-    const started = charactersStarted + objectStarted
-    if (started > 0) {
-      startGlobalClock(true, {
-        duration: store.stopAtFirstClipEnd && charactersStarted ? minDuration : undefined,
-        stopAtFirstClipEnd: store.stopAtFirstClipEnd,
-      })
-    }
-    setKfMsg(
-      started > 1
-        ? `Playing ${started} active animation tracks.`
-        : started === 1
-          ? 'Playing the current scene animation.'
-          : 'Nothing to play — pick a clip or create object motion first.',
-    )
+    setKfMsg(playAll())
   }
 
   function onPauseAll() {
-    pauseGlobalClock()
-    pauseAllCharacters()
-    pauseObjectAnimation()
-    setKfMsg('Paused all animation.')
+    setKfMsg(pauseAll())
   }
 
   function onStopAll() {
-    stopAllCharacters() // also resets the all-animation playhead
-    stopObjectAnimation()
+    stopAll()
   }
 
   // Drag the all-animation playhead: every character and object jumps to that
   // time and holds there (paused).
   function onScrubAll(t) {
-    scrubAllTimeline(t)
+    scrubAll(t)
   }
 
   function onScrub(t) {

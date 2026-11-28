@@ -14,7 +14,7 @@ const APP_SETTINGS_FIELDS = [
   'undoLimit', 'cameraIgnoresUndo', 'settingsVersion',
   'exportScale', 'exportImageResolution', 'exportVideoResolution', 'exportAspect',
   'exportVideoFps', 'exportVideoQuality', 'exportVideoFormat', 'showTargetFrameRateInPreview',
-  'showGrid', 'showGround', 'solidBackground', 'backgroundColor', 'shadows', 'showStats',
+  'showGrid', 'showGround', 'solidBackground', 'backgroundColor', 'shadows', 'showStats', 'showTimelineBar',
   'performanceMode', 'performanceBackgroundObjects', 'performanceLowPoly',
   'performanceResolution', 'performanceEffects', 'autoDecimate', 'importTextureLimit', 'edgeSmoothing', 'qualityPreset',
   'windEnabled', 'windDirection', 'windStrength', 'windFluctuation',
@@ -423,6 +423,7 @@ export const useStore = create((set) => ({
   night: { ...DEFAULT_NIGHT },
   settingsVersion: 3, // bump when a default changes in a way saved settings should pick up
   showStats: false, // FPS / memory readout overlay
+  showTimelineBar: true, // play / scrub strip under the viewport
   windEnabled: false,
   windDirection: [1, 0, 0],
   windStrength: 5,
@@ -459,6 +460,7 @@ export const useStore = create((set) => ({
       return Object.keys(values).length ? { shadows: normalizeShadows({ ...s.shadows, ...values }) } : {}
     }),
   setShowStats: (showStats) => set({ showStats }),
+  setShowTimelineBar: (showTimelineBar) => set({ showTimelineBar }),
   setWindEnabled: (windEnabled) => set({ windEnabled: !!windEnabled }),
   setWindDirection: (windDirection) =>
     set({

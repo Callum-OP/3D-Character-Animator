@@ -98,6 +98,7 @@ import {
   pickLightId,
 } from './lights.js'
 import StatsOverlay from '../panels/StatsOverlay.jsx'
+import TimelineBar from '../panels/TimelineBar.jsx'
 import ViewportContextMenu from '../panels/ViewportContextMenu.jsx'
 import { createRightClickGesture, resolveContextTarget, selectContextTarget, getContextMenuItems, runContextMenuAction } from './contextMenu.js'
 
@@ -1128,6 +1129,8 @@ function Viewport() {
       {mode === 'object' && objectMode === 'scale' && selectedObjectId != null && selectedObjectIds.length <= 1 && selectedCameraId == null && selectedLightId == null && (
         <ViewportScaleDial key={selectedObjectId} id={selectedObjectId} />
       )}
+
+      <TimelineBar />
 
       {hasSceneContent && !shotActive && (
         <div className="zoom-toolbar" aria-label="Viewport camera controls">

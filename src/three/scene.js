@@ -1665,6 +1665,11 @@ export function startGlobalClock(fromStart, options = {}) {
 
 let globalClockLoop = true
 
+// True while Play all's shared playhead is running (the timeline bar follows the active character instead when not).
+export function isGlobalClockRunning() {
+  return globalClock
+}
+
 export function pauseGlobalClock() {
   globalClock = false
 }

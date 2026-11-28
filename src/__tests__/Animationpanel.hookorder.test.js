@@ -1,5 +1,5 @@
 import { describe, it, vi, expect } from 'vitest'
-import { render, screen, fireEvent, act } from '@testing-library/react'
+import { render, screen, fireEvent, act, within } from '@testing-library/react'
 import React from 'react'
 
 // Regression test for a real black-screen crash: AnimationPanel used to call
@@ -120,7 +120,8 @@ describe('AnimationPanel stays mounted across modelInfo going to null', () => {
     expect(screen.getByText('Object movement')).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Edit keyframes' })).toBeNull()
     expect(screen.getByText('All animation')).toBeTruthy()
-    expect(screen.getByRole('button', { name: /Play all/ })).toBeTruthy()
+    // (The viewport is mocked here; with the real one the timeline widget also offers Play all, so look in the panel.)
+    expect(within(document.querySelector('.sidebar')).getByRole('button', { name: /Play all/ })).toBeTruthy()
   })
 
   it('shows object animation controls only while a non-character object is selected', () => {
@@ -267,7 +268,8 @@ describe('AnimationPanel stays mounted across modelInfo going to null', () => {
     fireEvent.click(screen.getByText('Animate'))
 
     expect(screen.getByRole('button', { name: 'Play' })).toBeTruthy()
-    expect(screen.queryByRole('button', { name: /Play all/i })).toBeNull()
+    // The panel has only the object's own transport here (the timeline widget in the viewport still offers Play all).
+    expect(within(document.querySelector('.sidebar')).queryByRole('button', { name: /Play all/i })).toBeNull()
   })
 
   it('keeps detailed character keyframe controls available in an advanced disclosure', () => {
