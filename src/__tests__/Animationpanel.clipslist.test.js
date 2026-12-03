@@ -81,6 +81,46 @@ describe('Clips on this character', () => {
     expect(screen.queryByText('Delete clip')).toBeNull()
     expect(screen.queryByText('Rename')).toBeNull()
     expect(screen.getByText('Trim…')).toBeTruthy()
+    expect(screen.queryByText('Mirror upper body ↔')).toBeNull()
+    expect(screen.queryByText('Mirror lower body ↔')).toBeNull()
+    expect(screen.getAllByText('Mirror second half')).toHaveLength(2)
+    expect(screen.getByRole('button', { name: 'Whole body' }).getAttribute('aria-pressed')).toBe('true')
+    fireEvent.click(screen.getByRole('button', { name: 'Above hips' }))
+    expect(screen.getByRole('button', { name: 'Above hips' }).getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByRole('button', { name: 'Whole body' }).getAttribute('aria-pressed')).toBe('false')
+  })
+
+  it('creates and selects a grounded copy of the active clip', () => {
+    const root = new THREE.Group()
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 2, 1), new THREE.MeshBasicMaterial())
+    root.add(mesh)
+    setAnimationModel({ root, bones: [], meshes: [mesh], clips: [new THREE.AnimationClip('Walk', 1, [])] }, 1)
+    setup()
+    fireEvent.click(rowOf('Walk'))
+    fireEvent.click(screen.getByRole('button', { name: 'Ground clip' }))
+    expect(useStore.getState().activeClipName).toBe('Walk (grounded)')
+    expect(useStore.getState().importedClipNames).toContain('Walk (grounded)')
+    expect(rowOf('Walk')).toBeTruthy()
+    expect(new THREE.Box3().setFromObject(root, true).min.y).toBeCloseTo(0)
+  })
+
+  it('uses the selected body region for the clip row continuation action', () => {
+    const root = new THREE.Group()
+    const hips = new THREE.Bone()
+    hips.name = 'Hips'
+    const left = new THREE.Bone()
+    left.name = 'LeftArm'
+    const right = new THREE.Bone()
+    right.name = 'RightArm'
+    hips.add(left, right)
+    root.add(hips)
+    const track = new THREE.QuaternionKeyframeTrack('LeftArm.quaternion', [0, 1], [0, 0, 0, 1, 0, 0, 0.3, 0.953939])
+    setAnimationModel({ root, bones: [hips, left, right], meshes: [], clips: [new THREE.AnimationClip('Walk', 1, [track])] }, 1)
+    setup()
+    fireEvent.click(screen.getByRole('button', { name: 'Above hips' }))
+    fireEvent.click(within(rowOf('Walk')).getByLabelText('Clip options'))
+    fireEvent.click(within(screen.getByRole('menu')).getByText('Mirror second half'))
+    expect(useStore.getState().activeClipName).toBe('Walk (second half mirrored, upper body)')
   })
 
   it('renames inline and keeps the renamed clip selected', () => {
@@ -124,7 +164,7 @@ describe('Clips on this character', () => {
     expect(combine.disabled).toBe(true)
   })
 
-  it('keeps selection consistent when clips are renamed or deleted with the row button', () => {
+  it('keeps selection consistent when clips are renamed or deleted from the menu', () => {
     setup()
     fireEvent.click(screen.getByLabelText('Select Wave for combining'))
     fireEvent.click(screen.getByLabelText('Select Jump for combining'))
@@ -135,15 +175,59 @@ describe('Clips on this character', () => {
     expect(screen.getByLabelText('Select Big wave for combining').checked).toBe(true)
     expect(screen.queryByLabelText('Delete Walk')).toBeNull()
     window.confirm.mockReturnValueOnce(false)
-    fireEvent.click(screen.getByLabelText('Delete Jump'))
+    fireEvent.click(within(rowOf('Jump')).getByLabelText('Clip options'))
+    fireEvent.click(screen.getByText('Delete clip'))
     expect(rowOf('Jump')).toBeTruthy()
     expect(screen.getByRole('button', { name: /^Combine/ }).disabled).toBe(false)
-    fireEvent.click(screen.getByLabelText('Delete Jump'))
+    fireEvent.click(within(rowOf('Jump')).getByLabelText('Clip options'))
+    fireEvent.click(screen.getByText('Delete clip'))
     expect(rowOf('Jump')).toBeUndefined()
     expect(screen.getByRole('button', { name: /^Combine/ }).disabled).toBe(true)
     expect(useStore.getState().activeClipName).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Clear selection' }))
     expect(screen.getByLabelText('Select Big wave for combining').checked).toBe(false)
+  })
+
+  it('deletes checked imported clips together, keeping built-in clips and selecting a survivor', () => {
+    setup()
+    fireEvent.click(rowOf('Jump'))
+    fireEvent.click(screen.getByLabelText('Select Wave for combining'))
+    fireEvent.click(screen.getByLabelText('Select Walk for combining'))
+    fireEvent.click(screen.getByLabelText('Select Jump for combining'))
+    window.confirm.mockReturnValueOnce(false)
+    fireEvent.click(screen.getByLabelText('Delete Wave'))
+    expect(useStore.getState().importedClipNames).toEqual(['Wave', 'Jump'])
+    expect(screen.getByLabelText('Select Wave for combining').checked).toBe(true)
+    fireEvent.click(screen.getByLabelText('Delete Wave'))
+    expect(window.confirm).toHaveBeenLastCalledWith(expect.stringContaining('Built-in clips cannot be deleted'))
+    expect(useStore.getState().importedClipNames).toEqual([])
+    expect(getCharacterClipDuration(1, 'Wave')).toBe(0)
+    expect(getCharacterClipDuration(1, 'Jump')).toBe(0)
+    expect(useStore.getState().activeClipName).toBe('Walk')
+    expect(screen.getByLabelText('Select Walk for combining').checked).toBe(true)
+    expect(screen.getByRole('button', { name: /^Combine/ }).disabled).toBe(true)
+  })
+
+  it('deletes only an unchecked row, leaving checked clips selected', () => {
+    setup()
+    fireEvent.click(screen.getByLabelText('Select Wave for combining'))
+    fireEvent.click(screen.getByLabelText('Select Walk for combining'))
+    fireEvent.click(screen.getByLabelText('Delete Jump'))
+    expect(useStore.getState().importedClipNames).toEqual(['Wave'])
+    expect(screen.getByLabelText('Select Wave for combining').checked).toBe(true)
+    expect(screen.getByLabelText('Select Walk for combining').checked).toBe(true)
+  })
+
+  it('returns to editable animation when all clips including the active clip are deleted', () => {
+    setup()
+    act(() => useStore.setState({ modelInfo: { ...useStore.getState().modelInfo, clipNames: [] } }))
+    fireEvent.click(rowOf('Jump'))
+    fireEvent.click(screen.getByLabelText('Select Wave for combining'))
+    fireEvent.click(screen.getByLabelText('Select Jump for combining'))
+    fireEvent.click(screen.getByLabelText('Delete Wave'))
+    expect(useStore.getState().importedClipNames).toEqual([])
+    expect(useStore.getState().activeClipName).toBeNull()
+    expect(useStore.getState().playbackSource).toBe('edit')
   })
 
   it('clears combine selection when changing characters, even if clip names overlap', () => {

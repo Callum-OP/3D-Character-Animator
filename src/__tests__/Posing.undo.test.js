@@ -162,4 +162,37 @@ describe('bone posing: undo/redo and rest-relative editing', () => {
     expect(getBoneEulerDelta(left.name).y).toBeCloseTo(5, 0)
     expect(getBoneEulerDelta(right.name).y).toBeCloseTo(-35, 0)
   })
+
+  it.each(['upper', 'lower'])('mirrors only the %s body and can undo it', (region) => {
+    const root = new THREE.Bone()
+    root.name = 'Hips'
+    const spine = new THREE.Bone()
+    spine.name = 'Spine'
+    const leftArm = new THREE.Bone()
+    leftArm.name = 'LeftArm'
+    const rightArm = new THREE.Bone()
+    rightArm.name = 'RightArm'
+    const leftLeg = new THREE.Bone()
+    leftLeg.name = 'LeftUpLeg'
+    const rightLeg = new THREE.Bone()
+    rightLeg.name = 'RightUpLeg'
+    root.add(spine, leftLeg, rightLeg)
+    spine.add(leftArm, rightArm)
+    root.updateMatrixWorld(true)
+    setPoseModel({ root, bones: [root, spine, leftArm, rightArm, leftLeg, rightLeg] })
+    for (const [name, y] of [['Hips', 12], ['Spine', 20], ['LeftArm', 30], ['RightArm', -5], ['LeftUpLeg', 40], ['RightUpLeg', -10]]) {
+      setBoneEulerDelta(name, { x: 0, y, z: 0 })
+    }
+
+    mirrorPose(region)
+    expect(getBoneEulerDelta('Hips').y).toBeCloseTo(12)
+    expect(getBoneEulerDelta('Spine').y).toBeCloseTo(region === 'upper' ? -20 : 20)
+    expect(getBoneEulerDelta('LeftArm').y).toBeCloseTo(region === 'upper' ? 5 : 30)
+    expect(getBoneEulerDelta('RightArm').y).toBeCloseTo(region === 'upper' ? -30 : -5)
+    expect(getBoneEulerDelta('LeftUpLeg').y).toBeCloseTo(region === 'lower' ? 10 : 40)
+    expect(getBoneEulerDelta('RightUpLeg').y).toBeCloseTo(region === 'lower' ? -40 : -10)
+    undo()
+    expect(getBoneEulerDelta('LeftArm').y).toBeCloseTo(30)
+    expect(getBoneEulerDelta('LeftUpLeg').y).toBeCloseTo(40)
+  })
 })

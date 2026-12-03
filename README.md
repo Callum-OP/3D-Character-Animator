@@ -18,6 +18,12 @@ mocap retargeting, allows mesh-level edits for accessories and clothing, and add
   manipulate them with gizmos, save/load/reset poses as JSON, switch gizmo space,
   filter deform bones, and undo edits with a consistent pose history. Hand poses
   and curl controls support recognised finger rigs, including Mixamo Y Bot FBX rigs.
+  In Pose mode, Move bends recognized limbs without stretching their bones, keeping
+  hands and feet near their starting positions where possible. **Limit hip movement**
+  stops the hips at the limbs' reach; **Let limbs follow** allows further movement,
+  bringing hands and feet along when needed. Tick **Lock hip movement** to
+  restore the previous hip Move behaviour. Library poses with
+  hip movement can be reapplied to the same rig, but not retargeted to a different rig.
 - **Mesh editing** — work in Mesh mode to move, rotate, and scale individual
   parts such as eyes, hair, clothing, accessories, and facial features. Each mesh
   part has its own transform controls, reset tools, pivot behaviour, and trackable
@@ -198,7 +204,13 @@ Vite build sets `base: '/3D-Character-Animator/'` (see `vite.config.js`). Local
    Duplicate clip names on a character are automatically numbered, including
    clips restored from projects and imported from BVH, Pose Finder, or clip files.
    In **Manage clips**, select clips in playback order to combine them; use the
-   row menu for clip tools or × to delete an imported or generated clip.
+   row menu for clip tools or × to delete an imported or generated clip. Press ×
+   on a checked clip to delete all checked imported or generated clips; built-in
+   clips are kept.
+   **Ground clip** creates a copy that keeps the character's lowest visible mesh
+   point at the ground level during playback and scrubbing, including when it
+   would otherwise be below the floor. The setting is saved with the clip and
+   project; BVH exports sample it at the export frame rate.
    BVH exports include an Animare rest-pose comment after the motion data so
    reimporting preserves the first pose and joint orientations. The motion
    data remains standard BVH, but some other readers may reject the trailing

@@ -6,17 +6,30 @@ import {
   selectClip,
   selectEdit,
   getClipEditKeys,
+  getClipInPlacePreference,
   markClipKeysAdopted,
+  isClipKeysAdopted,
+  rebakeClipFromKeys,
+  stashEditorKeys,
   describeClipBoneMismatch,
 } from './animation.js'
 
 // Choosing which clip the active character plays. The Animate panel and the title bar's
 // Animation menu both go through here, so picking a clip does exactly the same thing from either.
 
+// Keep the editor's current keyframes as a clip (and list it) before they get replaced. Returns the clip's name,
+// or null when the editor held nothing.
+export function keepEditorKeys(label) {
+  const st = useStore.getState
+  const name = stashEditorKeys(st().animData, st().animDuration, label)
+  if (name && !st().importedClipNames.includes(name)) st().addImportedClipName(name)
+  return name
+}
+
 // A clip made with "Save as clip" remembers the keyframes it was built from. Selecting it loads
 // those keys back into the editor so edits rebuild the clip rather than only touching a live
-// overlay. Returns true when the editor now mirrors the clip's keys. Never silently throws away
-// unsaved keyframes: it asks first.
+// overlay. Returns true when the editor now mirrors the clip's keys. Never throws away unsaved
+// keyframes: they are kept as a clip of their own when they are replaced.
 export function adoptClipKeys(name) {
   const st = useStore.getState
   const keys = name ? getClipEditKeys(name) : null
@@ -26,22 +39,31 @@ export function adoptClipKeys(name) {
   }
   const cur = st().animData
   const fingerprint = (tracks, root) => JSON.stringify([tracks || {}, root || []])
-  if (fingerprint(cur.tracks, cur.root) !== fingerprint(keys.tracks, keys.root)) {
-    const hasCurrent = Object.keys(cur.tracks || {}).length > 0 || (cur.root || []).length > 0
-    if (
-      hasCurrent &&
-      !confirmDialog(
-        `“${name}” remembers its own keyframes. Load them into the editor? This replaces the keyframes currently in “Edit keyframes” (they are not saved as a clip).`,
-      )
-    ) {
-      markClipKeysAdopted(null)
-      return false
+  const hasCurrent = Object.keys(cur.tracks || {}).length > 0 || (cur.root || []).length > 0
+  // The editor already holds this clip's keys as its working copy, so anything keyed there since is newer than what
+  // the clip remembers. Fold it into the clip; loading the remembered keys would silently undo that work.
+  if (isClipKeysAdopted(name) && hasCurrent) {
+    if (fingerprint(cur.tracks, cur.root) !== fingerprint(keys.tracks, keys.root)) {
+      const times = [...Object.values(cur.tracks || {}).flat(), ...(cur.root || [])].map((k) => k.time)
+      rebakeClipFromKeys(name, {
+        tracks: cur.tracks,
+        root: cur.root,
+        duration: Math.max(keys.duration || 0, ...times),
+      })
     }
+    return true
+  }
+  const identical = fingerprint(cur.tracks, cur.root) === fingerprint(keys.tracks, keys.root)
+  if (!identical) {
+    // No question to answer: whatever the editor held is kept as its own clip first, so nothing is lost,
+    // and the clip you picked is always the one you are editing.
+    if (hasCurrent) keepEditorKeys('Editor keys')
     runWithoutHistoryCapture(() => {
       st().setAnimData({ ...cur, tracks: keys.tracks, root: keys.root })
     })
   }
-  markClipKeysAdopted(name)
+  // Identical keys: the editor's contents did not change, so the undo history stays valid.
+  markClipKeysAdopted(name, { sameContents: identical })
   return true
 }
 
@@ -49,6 +71,8 @@ export function adoptClipKeys(name) {
 // for the clip (or null) so the caller can show it. `loop` / `speed` default to the store's.
 export function switchToClip(name, { loop, speed } = {}) {
   const st = useStore.getState
+  const rememberedInPlace = getClipInPlacePreference(name)
+  if (rememberedInPlace != null) st().setRemoveClipMovement(rememberedInPlace)
   const opts = { loop: loop ?? st().loop, speed: speed ?? st().speed }
   st().setActiveClipName(name)
   stop()

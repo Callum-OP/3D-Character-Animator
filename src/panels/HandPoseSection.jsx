@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import { FINGERS } from '../three/handPose.js'
 import { beginHandAdjust, setHandCurl, endHandAdjust, saveCurrentHandPose } from '../three/poseLibraryActions.js'
 
@@ -45,9 +45,6 @@ export default function HandPoseSection({ onMessage, compact = false, onPreviewC
   const reportPreview = (nextSide = side, nextCurl = curl, nextSpread = spread) => {
     onPreviewChange?.({ side: nextSide, curl: nextCurl, spread: nextSpread })
   }
-  useEffect(() => {
-    reportPreview(side, curl, spread)
-  }, [side, curl, spread])
 
   return (
     <div className="hand-controls">

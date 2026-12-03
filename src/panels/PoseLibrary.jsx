@@ -5,7 +5,7 @@ import { useStore } from '../store.js'
 import { listPresets, presetThumb, loadPresetPoseText, loadPresetText } from '../three/poseLibraryPresets.js'
 import {
   listEntries, deleteEntry, renameEntry, exportLibraryJSON, importLibraryJSON, isPersistent,
-  getRenderedThumb, putRenderedThumb,
+  getRenderedThumb, putRenderedThumb, listTypes, addType, renameType, deleteType, setEntryCategory,
 } from '../three/poseLibraryStore.js'
 import {
   applyBodyEntry, applyHandEntry, applyAnimationEntry, beginManualRetarget, canRetargetManually,
@@ -13,13 +13,14 @@ import {
 } from '../three/poseLibraryActions.js'
 import { analyseHands, analyticHandPose, handPoseToBoneQuats, handPosesFromBVH, rigsForSide, migrateHandPose, restQuatLookup } from '../three/handPose.js'
 import {
-  applyClipFrame, basicHandThumb, parsedBVHResolver, posedBoneBounds, representativeClipTime,
+  applyClipFrame, basicHandThumb, posedBoneBounds, representativeClipTime,
 } from '../three/poseThumb.js'
 import { animationClipFromJSON, retargetLibraryPreview, retargetPreviewBVH } from '../three/posePreviewRetarget.js'
 import HandPoseSection from './HandPoseSection.jsx'
 import RetargetEditor from './RetargetEditor.jsx'
 import { useRowMenu } from './rowMenu.jsx'
 import { confirmDialog } from '../dialogs.js'
+import { setClipMovementRemoved } from '../three/clipMovement.js'
 
 const TABS = [['body', 'Body'], ['hand', 'Hand'], ['animation', 'Animation']]
 const EMPTY = {
@@ -335,24 +336,13 @@ function PosePreview({ tab, entry, side, strength, handAdjust, previewVersion })
           }
         } else if (tab === 'body') {
           if (entry.source === 'preset') {
-            const { BVHLoader } = await import('three/examples/jsm/loaders/BVHLoader.js')
+            // Retarget the preset the same way applying it does, so the example shows what the character will get
+            // whatever rig convention the BVH was written in (copying its raw rotations only suits one convention).
             const text = await loadPresetPoseText(entry)
             if (cancelled) return
-            const parsed = new BVHLoader().parse(text)
-            const sourceName = parsedBVHResolver(parsed)
-            for (const track of parsed.clip.tracks) {
-              const match = /^(.+)\.(quaternion|position)$/.exec(track.name)
-              if (!match) continue
-              const bone = findPreviewBone(preview.root, sourceName(match[1]))
-              if (!bone) continue
-              if (match[2] === 'quaternion') {
-                const values = track.values
-                bone.quaternion.set(values[0] || 0, values[1] || 0, values[2] || 0, values[3] ?? 1)
-              } else if (match[2] === 'position') {
-                const values = track.values
-                bone.position.set(values[0] || 0, values[1] || 0, values[2] || 0)
-              }
-            }
+            const clip = await retargetPreviewBVH(text, preview.root, entry.name)
+            if (cancelled) return
+            if (!applyClipFrame(preview.root, clip, 0, (name) => findPreviewBone(preview.root, name))) throw new Error('No pose bones matched the example rig')
           } else if (entry.data?.rig) {
             const clip = retargetLibraryPreview(entry, preview.root)
             if (!applyClipFrame(preview.root, clip, 0, (name) => findPreviewBone(preview.root, name))) throw new Error('No pose bones matched the example rig')
@@ -468,7 +458,8 @@ function Card({ entry, rendered, onApply, onDelete, onRename, onPreview, onMenu 
     }
     const load = async () => {
       try {
-        const cached = await getRenderedThumb(entry.id)
+        const cacheKey = entry.source === 'preset' ? `${entry.id}:${entry.url}` : entry.id
+        const cached = await getRenderedThumb(cacheKey)
         if (cached) {
           show(cached)
           return
@@ -476,7 +467,7 @@ function Card({ entry, rendered, onApply, onDelete, onRename, onPreview, onMenu 
         const { renderedPoseThumb } = await import('../three/renderedPoseThumb.js')
         const blob = await renderedPoseThumb(entry)
         if (!live) return
-        await putRenderedThumb(entry.id, blob)
+        await putRenderedThumb(cacheKey, blob)
         show(blob)
       } catch {
         if (live) setImage(null)
@@ -517,13 +508,14 @@ function Card({ entry, rendered, onApply, onDelete, onRename, onPreview, onMenu 
           />
         ) : <span className="pl-name">{entry.name}</span>}
         <span className="pl-sub">
-          {entry.source === 'preset' ? (entry.category || 'Preset') : 'Mine'}
+          {entry.source === 'preset' ? (entry.category || 'Preset') : (entry.category ? `Mine · ${entry.category}` : 'Mine')}
           {duration ? ` · ${duration.toFixed(1)}s` : ''}
         </span>
       </button>
       {entry.source === 'mine' && (
         <span className="pl-card-tools">
           <button title="Rename" onClick={() => setEditing(true)}>✎</button>
+          <button title="Change type" aria-label="Change type" onClick={(e) => onMenu?.(e, entry)}>🏷</button>
           <button title="Delete" className="danger" onClick={() => onDelete(entry)}>×</button>
         </span>
       )}
@@ -542,12 +534,17 @@ export default function PoseLibrary({ onOpenPoseFinder }) {
   const [query, setQuery] = useState('')
   const [source, setSource] = useState('all')
   const [category, setCategory] = useState('all')
-  const [keepHands, setKeepHands] = useState(true)
+  const [keepHands, setKeepHands] = useState(false)
   const [side, setSide] = useState('both')
   const [strength, setStrength] = useState(100)
   const [msg, setMsg] = useState(null)
   const [saveName, setSaveName] = useState('')
   const [manage, setManage] = useState(false)
+  const removeClipMovement = useStore((s) => s.removeClipMovement)
+  const [typesVersion, setTypesVersion] = useState(0)
+  const [saveType, setSaveType] = useState('')
+  const [newType, setNewType] = useState(null) // { entry? } while a new type's name is being typed
+  const [newTypeName, setNewTypeName] = useState('')
   const fileRef = useRef(null)
   const [previewEntry, setPreviewEntry] = useState(null)
   const [handAdjust, setHandAdjust] = useState(null)
@@ -592,7 +589,8 @@ export default function PoseLibrary({ onOpenPoseFinder }) {
     })) : []
     return [...mine.filter((e) => e.kind === tab), ...basics, ...presets]
   }, [tab, mine])
-  const categories = useMemo(() => [...new Set(items.map((i) => i.category).filter(Boolean))], [items])
+  const userTypes = useMemo(() => (tab ? listTypes(tab) : []), [tab, typesVersion])
+  const categories = useMemo(() => [...new Set([...items.map((i) => i.category).filter(Boolean), ...userTypes])], [items, userTypes])
   const q = query.trim().toLowerCase()
   const shown = items.filter((i) =>
     (source === 'all' || (source === 'mine' ? i.source === 'mine' : i.source !== 'mine')) &&
@@ -649,13 +647,30 @@ export default function PoseLibrary({ onOpenPoseFinder }) {
     ...(canRetargetManually(entry)
       ? [{ id: 'retarget', label: 'Retarget manually…', disabled: !hasCharacter }]
       : []),
-    ...(entry.source === 'mine' ? [{ separator: true }, { id: 'delete', label: 'Delete', danger: true }] : []),
+    ...(entry.source === 'mine' ? [
+      { separator: true },
+      { id: 'type:', label: `${entry.category ? '\u2003' : '✓ '}No type` },
+      ...categories.map((c) => ({ id: `type:${c}`, label: `${entry.category === c ? '✓ ' : '\u2003'}${c}` })),
+      { id: 'type-new', label: 'New type…' },
+      { separator: true },
+      { id: 'delete', label: 'Delete', danger: true },
+    ] : []),
   ]
   const onCardMenu = (e, entry) => rowMenu.openAt(e, menuItems(entry), (id) => {
     if (id === 'apply') onApply(entry)
     else if (id === 'retarget') onStartRetarget(entry)
     else if (id === 'delete') onDelete(entry)
+    else if (id === 'type-new') { setNewType({ entry }); setNewTypeName('') }
+    else if (id.startsWith('type:')) setEntryCategory(entry.id, id.slice(5)).then(refresh)
   })
+  const onAddType = () => {
+    const name = addType(tab, newTypeName, categories)
+    if (!name) return
+    setTypesVersion((v) => v + 1)
+    if (newType?.entry) setEntryCategory(newType.entry.id, name).then(refresh)
+    else setSaveType(name)
+    setNewType(null); setNewTypeName('')
+  }
   const onSave = (fn) => run(async () => { const e = await fn(); await refresh(); setSource('all'); setSaveName(''); return `Saved “${e.name}” to the library.` })
   const onDelete = (e) => { if (confirmDialog(`Delete “${e.name}” from your library?`)) deleteEntry(e.id).then(refresh) }
   const onRename = (e, name) => { if (name && name.trim()) renameEntry(e.id, name.trim()).then(refresh) }
@@ -696,15 +711,23 @@ export default function PoseLibrary({ onOpenPoseFinder }) {
             ))}
           </div>
         )}
-        {tab === 'body' && (
-          <label className="pl-check" title="Body poses leave the fingers as they are, so a hand pose you picked stays put">
-            <input type="checkbox" checked={keepHands} onChange={(e) => setKeepHands(e.target.checked)} /> Keep current hand poses
+        <div className="pl-checks">
+          {tab === 'body' && (
+            <label className="pl-check" title="Body poses leave the fingers as they are, so a hand pose you picked stays put">
+              <input type="checkbox" checked={keepHands} onChange={(e) => setKeepHands(e.target.checked)} /> Keep current hand poses
+            </label>
+          )}
+          <label className="pl-check" title="Use a rendered example character instead of stick figures. Images are cached locally.">
+            <input type="checkbox" checked={renderedCards} onChange={(e) => setRenderedCards(e.target.checked)} />
+            Rendered cards
           </label>
-        )}
-        <label className="pl-check" title="Use a rendered example character instead of stick figures. Images are cached locally.">
-          <input type="checkbox" checked={renderedCards} onChange={(e) => setRenderedCards(e.target.checked)} />
-          Rendered cards
-        </label>
+          {tab === 'animation' && (
+            <label className="pl-check" title="Clips that travel (walking, sliding, vaulting…) keep moving through the scene. Turn off to play them on the spot. This is the same setting as “Remove built-in movement” in Animate.">
+              <input type="checkbox" checked={!removeClipMovement} onChange={(e) => setClipMovementRemoved(!e.target.checked)} />
+              Keep movement
+            </label>
+          )}
+        </div>
         {tab === 'hand' && (
           <div className="pl-hand-apply">
             <div className="seg">
@@ -764,20 +787,26 @@ export default function PoseLibrary({ onOpenPoseFinder }) {
       {tab === 'hand' && (
         <details className="pl-sliders">
           <summary>Hand sliders (open ↔ fist)</summary>
-          <HandPoseSection onMessage={setMsg} onPreviewChange={(value) => {
-            setSide(value.side)
-            setHandAdjust(value)
-          }} />
+          <HandPoseSection onMessage={setMsg} onPreviewChange={setHandAdjust} />
         </details>
       )}
 
       <div className="pl-foot">
-        <input className="pl-search" placeholder="Name for what you save (optional)" value={saveName} onChange={(e) => setSaveName(e.target.value)} />
-                {tab === 'body' && <button className="btn" disabled={!hasCharacter} onClick={() => onSave(() => saveCurrentBodyPose(nameOrUndefined()))}>Save current pose</button>}
-        {tab === 'hand' && (<>
-          <button className="btn" disabled={!hasCharacter} onClick={() => onSave(() => saveCurrentHandPose('L', nameOrUndefined()))}>Save left hand</button>
-          <button className="btn" disabled={!hasCharacter} onClick={() => onSave(() => saveCurrentHandPose('R', nameOrUndefined()))}>Save right hand</button>
-        </>)}
+        <input className="pl-search pl-save-name" placeholder="Name for what you save (optional)" value={saveName} onChange={(e) => setSaveName(e.target.value)} />
+        <select
+          className="pl-type" aria-label="Type to file what you save under" title="Type to file what you save under"
+          value={saveType}
+          onChange={(e) => { if (e.target.value === '__new__') { setNewType({}); setNewTypeName('') } else setSaveType(e.target.value) }}
+        >
+          <option value="">No type</option>
+          {categories.map((c) => <option key={c} value={c}>{c}</option>)}
+          <option value="__new__">＋ New type…</option>
+        </select>
+                {tab === 'body' && <button className="btn" disabled={!hasCharacter} onClick={() => onSave(() => saveCurrentBodyPose(nameOrUndefined(), saveType))}>Save current pose</button>}
+        {tab === 'hand' && (<div className="pl-foot-row">
+          <button className="btn" disabled={!hasCharacter} onClick={() => onSave(() => saveCurrentHandPose('L', nameOrUndefined(), saveType))}>Save left hand</button>
+          <button className="btn" disabled={!hasCharacter} onClick={() => onSave(() => saveCurrentHandPose('R', nameOrUndefined(), saveType))}>Save right hand</button>
+        </div>)}
         {tab === 'animation' && onOpenPoseFinder && (
           <button
             className="btn secondary"
@@ -787,11 +816,38 @@ export default function PoseLibrary({ onOpenPoseFinder }) {
             Make from video…
           </button>
         )}
-        {tab === 'animation' && <button className="btn" disabled={!activeClipName} title={activeClipName ? '' : 'Pick a clip in Animate first'} onClick={() => onSave(() => saveClipToLibrary(activeClipName, nameOrUndefined()))}>Save current clip</button>}
+        {tab === 'animation' && <button className="btn" disabled={!activeClipName} title={activeClipName ? '' : 'Pick a clip in Animate first'} onClick={() => onSave(() => saveClipToLibrary(activeClipName, nameOrUndefined(), saveType))}>Save current clip</button>}
         <button className={'pl-dots' + (manage ? ' active' : '')} title="More: import / export library" aria-label="More options" aria-pressed={manage} onClick={() => setManage((m) => !m)}>⋯</button>
       </div>
+      {newType && (
+        <div className="pl-foot">
+          <input
+            className="pl-search" autoFocus placeholder={newType.entry ? `New type for “${newType.entry.name}”` : 'Name for the new type'}
+            value={newTypeName} maxLength={30} onChange={(e) => setNewTypeName(e.target.value)}
+            onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter') onAddType(); if (e.key === 'Escape') setNewType(null) }}
+          />
+          <button className="btn" disabled={!newTypeName.trim()} onClick={onAddType}>Add type</button>
+          <button className="btn secondary" onClick={() => setNewType(null)}>Cancel</button>
+        </div>
+      )}
       {manage && (
         <div className="pl-manage">
+          <b>Your {tab} types</b>
+          {userTypes.length === 0 && <span>None yet. Add one with “New type…” next to Save, then file saves under it, or use a card’s ✎ menu to change its type.</span>}
+          {userTypes.map((t) => (
+            <div className="pl-foot" key={t}>
+              <input
+                className="pl-search" defaultValue={t} maxLength={30} aria-label={`Rename type ${t}`}
+                onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter') e.currentTarget.blur() }}
+                onBlur={(e) => {
+                  const next = e.currentTarget.value
+                  if (next.trim() && next.trim() !== t) renameType(tab, t, next).then((n) => { if (!n) e.currentTarget.value = t; setTypesVersion((v) => v + 1); refresh() })
+                }}
+              />
+              <button className="btn secondary danger" title="Delete this type (what is filed under it is kept)"
+                onClick={() => { if (confirmDialog(`Delete the type “${t}”? What is filed under it stays in your library.`)) deleteType(tab, t).then(() => { setTypesVersion((v) => v + 1); if (category === t) setCategory('all'); refresh() }) }}>Delete</button>
+            </div>
+          ))}
           <b>Backup</b>
           <div className="pl-foot">
             <button className="btn secondary" onClick={onExport}>Export library</button>

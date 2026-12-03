@@ -76,7 +76,9 @@ export async function saveFramesZip(name = 'render', onProgress) {
 // The current animation as a .bvh file.
 export function saveBVH(name = 'render') {
   const s = useStore.getState()
-  const text = exportAnimationBVH(s.animData, s.animFps, s.animDuration, s.activeClipName, s.playbackSource)
+  const text = exportAnimationBVH(s.animData, s.animFps, s.animDuration, s.activeClipName, s.playbackSource, {
+    inPlace: s.removeClipMovement,
+  })
   if (!text) return { ok: false, message: 'Nothing to export — make an in-app animation first.' }
   download(new Blob([text], { type: 'text/plain' }), `${name}.bvh`)
   return { ok: true, message: 'Animation exported as .bvh.' }

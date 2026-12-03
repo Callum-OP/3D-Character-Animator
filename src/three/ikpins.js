@@ -631,6 +631,12 @@ export function solveTwoBone(root, mid, tip, target, state) {
   const a = (l1 * l1 - l2 * l2 + reach * reach) / (2 * reach)
   const h = Math.sqrt(Math.max(0, l1 * l1 - a * a))
 
+  // A requested elbow/knee position selects the closest bend about the new reach axis.
+  if (state?.bendTarget) {
+    const requestedBend = state.bendTarget.clone().sub(_A)
+    requestedBend.addScaledVector(_u, -requestedBend.dot(_u))
+    if (requestedBend.lengthSq() > 1e-10) _bend.copy(requestedBend)
+  }
   // bend direction made perpendicular to the new reach axis
   _bend.addScaledVector(_u, -_bend.dot(_u))
   if (_bend.lengthSq() < 1e-10) {

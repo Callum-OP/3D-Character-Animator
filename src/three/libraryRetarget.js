@@ -133,7 +133,7 @@ export function retargetLibraryClip(json, rig, model, slotsOverride = null) {
     name: clip.name,
     useSourceRest: true,
   }
-  return retargetParsed(parsed, model, names, hip, clip.name).clip
+  return retargetParsed(parsed, model, names, hip, clip.name, { preserveFootRest: true }).clip
 }
 
 export function libraryPoseClip(bones) {

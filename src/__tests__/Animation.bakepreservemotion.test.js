@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest'
 import * as THREE from 'three'
-import { initAnimation, setAnimationModel, bakeClipToTracks } from '../three/animation.js'
+import {
+  initAnimation, setAnimationModel, bakeClipToTracks, normalizeBakedPosePositions,
+} from '../three/animation.js'
 
 // Build a minimal skinned model: root -> Hips (root bone) -> Spine, with a
 // clip that both rotates Spine and translates Hips forward over 1s (a stand-in
@@ -110,5 +112,34 @@ describe('bakeClipToTracks preserveMotion', () => {
     const last = res.root[res.root.length - 1]
     const travelled = last.pos[2] - first.pos[2]
     expect(travelled).toBeGreaterThan(4)
+  })
+
+  it('removes the captured root-bone position after travel is moved to root keys', () => {
+    initAnimation({ requestRender: () => {} })
+    const model = buildFakeModel()
+    setAnimationModel(model, 'test-char-root-rebase')
+    const hips = model.bones[0]
+    const restY = hips.position.y
+    const baked = bakeClipToTracks('Walk', 24, 1, true)
+    const sourcePose = [
+      { name: 'Hips', quat: [0, 0, 0, 1], pos: [0, 0, 2.5] },
+      { name: 'Spine', quat: [0, 0, 0, 1], pos: [0, 0, 0] },
+    ]
+
+    const normalized = normalizeBakedPosePositions('Walk', sourcePose, 0.5, baked)
+    expect(normalized[0].pos).toEqual([0, restY, 0])
+    expect(normalized[1]).toBe(sourcePose[1])
+  })
+
+  it('keeps an intentional hip-position edit relative to the source motion', () => {
+    initAnimation({ requestRender: () => {} })
+    const model = buildFakeModel()
+    setAnimationModel(model, 'test-char-root-edit')
+    const baked = bakeClipToTracks('Walk', 24, 1, true)
+    const pose = [{ name: 'Hips', quat: [0, 0, 0, 1], pos: [0, -0.4, 2.5] }]
+
+    const normalized = normalizeBakedPosePositions('Walk', pose, 0.5, baked)
+    expect(normalized[0].pos[1]).toBeCloseTo(-0.4, 6)
+    expect(normalized[0].pos[2]).toBeCloseTo(0, 6)
   })
 })

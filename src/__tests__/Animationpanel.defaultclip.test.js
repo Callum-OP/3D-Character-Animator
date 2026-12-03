@@ -77,10 +77,10 @@ describe('Default clip', () => {
     expect(useStore.getState().playback).toBe('paused')
   })
 
-  it('the "Play a clip" tab no longer strands you with nothing selected', () => {
+  it('always shows the clip status, and a fresh character says nothing is keyed yet', () => {
     setup({ playbackSource: 'edit' })
-    fireEvent.click(screen.getByRole('button', { name: 'Play a clip' }))
-    expect(useStore.getState().playbackSource).toBe('edit')
+    const status = screen.getByRole('status', { name: 'Clip status' })
+    expect(status.textContent).toMatch(/nothing keyed yet/i)
     expect(useStore.getState().activeClipName).toBeNull()
   })
 

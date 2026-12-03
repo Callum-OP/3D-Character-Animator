@@ -172,6 +172,7 @@ import {
   disposeDetachedAnimationEntry,
   isAnyPlaying,
   updateAnimation,
+  groundAnimationCharacters,
   scrub,
   selectClip,
   selectEdit,
@@ -956,6 +957,7 @@ function renderOnce({ cameraOnly = false } = {}) {
   updateFlattenerGuides() // the chin line, when it is switched on
   if (!cameraOnly && !state.continuous) settleSoftCloth() // not playing: the clean pose
   followIdleClothPose() // keep enabled-but-not-draping cloth tracking the body/gizmo, not frozen
+  if (!cameraOnly) groundAnimationCharacters()
   updateBoneHelpers() // park bone dots on their (possibly just-moved) bones
   updateMeshEditHelpers() // keep the part-selection box hugging its mesh
   updateLightSources() // ghost source sphere on the selected light + size-driven shadow softness
@@ -1226,6 +1228,7 @@ export function setContinuousRender(on, reason = 'anim') {
         stepDangleLive(animationDelta) // swing any dangle (hair/accessory) bones under gravity
         stepSoftCloth(animationDelta) // soft cloth / swing zones on parts (after every pose change above)
         updateCamTransition(animationDelta) // glide any in-progress camera cut
+        resyncObjectGizmo() // keep a character's model gizmo attached to its moving animated root
         renderOnce()
       } catch (err) {
         console.error('Render tick failed, skipping this frame:', err)
@@ -1243,6 +1246,7 @@ export function setContinuousRender(on, reason = 'anim') {
 // Move the playhead.
 export function scrubTimeline(t) {
   scrub(t)
+  resyncObjectGizmo()
 }
 
 // After keyframes change behind the engine's back (undo/redo), re-bake the
@@ -2023,6 +2027,7 @@ function cloneCharacterModel(source) {
     materials: null,
     info,
     __poseRestQuats: poseRestQuats,
+    __poseRestPositions: source.__poseRestPositions ? remapBoneMap(source.__poseRestPositions) : undefined,
     __animRest: animRest,
     __rigAdds: (source.__rigAdds || []).map(cloneRigEntry),
   }
@@ -3876,6 +3881,8 @@ function collectSettings() {
     showGrid: s.showGrid,
     showGround: s.showGround,
     limbLimits: s.limbLimits,
+    lockHipMovement: s.lockHipMovement,
+    hipMovementMode: s.hipMovementMode,
     solidBackground: s.solidBackground,
     backgroundColor: s.backgroundColor,
     shadows: s.shadows,
@@ -4263,7 +4270,7 @@ export async function applyProjectData(record) {
     'lightIntensity', 'lightAzimuth', 'lightElevation', 'defaultLightingEnabled',
     'envLightingEnabled', 'envLightingIntensity',
     'outlineEnabled', 'outlineWidth', 'outlineColor', 'outlineOpacity', 'softenEnabled', 'softenAmount',
-    'showGrid', 'showGround', 'limbLimits', 'solidBackground', 'backgroundColor', 'autoDecimate',
+    'showGrid', 'showGround', 'limbLimits', 'lockHipMovement', 'hipMovementMode', 'solidBackground', 'backgroundColor', 'autoDecimate',
     'animFps', 'animDuration', 'boneViewMode',
   ]) {
     if (st[k] !== undefined) patch[k] = st[k]

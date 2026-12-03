@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import { buildNameMatch, buildSlotMapping, mergeNames, parseBVH, retargetParsed } from './bvh.js'
 import { libraryPoseClip, retargetLibraryClip } from './libraryRetarget.js'
+import { stripHorizontalRootMotion } from './clipInPlace.js'
 
 export function previewModelFromRoot(root) {
   const bones = []
@@ -25,8 +26,8 @@ export async function retargetPreviewBVH(text, root, name = 'Preview') {
     quaternion: bone.quaternion.clone(),
   }))
   try {
-    const { clip } = await retargetParsed(parsed, model, names, hip, name)
-    return clip
+    const { clip } = await retargetParsed(parsed, model, names, hip, name, { preserveFootRest: true })
+    return stripHorizontalRootMotion(clip, root) // previews show the move on the spot so the character stays in the picture
   } finally {
     for (const item of before) {
       item.bone.position.copy(item.position)
@@ -42,5 +43,5 @@ export function animationClipFromJSON(json) {
 
 export function retargetLibraryPreview(entry, root) {
   const json = entry.kind === 'body' ? libraryPoseClip(entry.data.bones) : entry.data.clip
-  return retargetLibraryClip(json, entry.data.rig, previewModelFromRoot(root))
+  return stripHorizontalRootMotion(retargetLibraryClip(json, entry.data.rig, previewModelFromRoot(root)), root)
 }

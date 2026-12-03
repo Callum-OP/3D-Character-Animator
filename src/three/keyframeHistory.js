@@ -8,6 +8,7 @@ import {
 } from './undoHistory.js'
 import { refreshEditPlayback } from './scene.js'
 import { scrubObjectAnimation } from './objects.js'
+import { getEditorOwnerToken, onEditorOwnerChange } from './animation.js'
 
 // Undo/redo for keyframes — both the character timeline (joint/root/part/
 // camera/light/morph keys, cuts) and object motion keys.
@@ -81,6 +82,7 @@ function record(s, prev) {
     now - lastRecord.at < COALESCE_MS &&
     top.historyOrder === getHistorySequence() &&
     top.characterId === s.activeCharacterId &&
+    top.owner === getEditorOwnerToken() &&
     stacks.redo.length === 0
   ) {
     // Same gesture: keep the original "before", extend the "after".
@@ -97,6 +99,7 @@ function record(s, prev) {
   const batch = {
     entries: [],
     characterId: s.activeCharacterId,
+    owner: getEditorOwnerToken(),
     char: charChanged ? { before: charSnap(prev), after: charSnap(s) } : null,
     obj: objChanged ? { before: objSnap(prev), after: objSnap(s) } : null,
   }
@@ -110,6 +113,25 @@ export function startKeyframeHistory() {
   unsubscribe = useStore.subscribe(record)
 }
 startKeyframeHistory()
+
+// A step recorded while the editor held another clip's keys (or its own scratch animation) would,
+// if replayed now, put that other animation's keys into the clip on screen — and the clip would be
+// rebuilt from them (it "turns into the previous clip"). Steps only apply to what they were made on.
+function isStale(batch) {
+  if (!batch.char) return false
+  const s = useStore.getState()
+  return batch.characterId === s.activeCharacterId && batch.owner !== getEditorOwnerToken()
+}
+
+function dropStale() {
+  for (const stack of [stacks.undo, stacks.redo]) {
+    for (let i = stack.length - 1; i >= 0; i--) {
+      if (isStale(stack[i])) stack.splice(i, 1)[0].discard?.()
+    }
+  }
+  lastRecord = { batch: null, at: 0 }
+}
+onEditorOwnerChange(dropStale)
 
 function applyBatch(batch, which) {
   const s = useStore.getState()
@@ -154,6 +176,7 @@ function applyBatch(batch, which) {
 }
 
 export function undo() {
+  dropStale()
   const batch = stacks.undo.pop()
   if (!batch) return
   applyBatch(batch, 'before')
@@ -162,6 +185,7 @@ export function undo() {
 }
 
 export function redo() {
+  dropStale()
   const batch = stacks.redo.pop()
   if (!batch) return
   applyBatch(batch, 'after')

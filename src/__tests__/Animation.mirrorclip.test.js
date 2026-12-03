@@ -138,4 +138,5 @@ describe('mirrorClip', () => {
     setAnimationModel(model, 'mirror-test-char-2')
     expect(mirrorClip('Nope', 24)).toBeNull()
   })
+
 })

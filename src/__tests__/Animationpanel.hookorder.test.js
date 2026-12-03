@@ -166,17 +166,17 @@ describe('AnimationPanel stays mounted across modelInfo going to null', () => {
 
     expect(screen.getByText('Character movement')).toBeTruthy()
     expect(screen.getByRole('button', { name: /Key position/ })).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Play a clip' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Edit keyframes' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Edit keyframes' })).toBeTruthy()
+    expect(screen.getByLabelText('Character motion clip')).toBeTruthy()
+    expect(screen.getByRole('status', { name: 'Clip status' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'New animation' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Import BVH…' })).toBeTruthy()
     expect(screen.getByRole('button', { name: '▶ Play' }).disabled).toBe(false)
 
     act(() => useStore.getState().setSelectedObjectId(11))
     expect(screen.getByText('Object movement')).toBeTruthy()
     expect(screen.queryByRole('button', { name: /Key position/ })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Play a clip' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Edit keyframes' })).toBeNull()
+    expect(screen.queryByLabelText('Character motion clip')).toBeNull()
+    expect(screen.queryByRole('status', { name: 'Clip status' })).toBeNull()
   })
 
   it('selects a position key by clicking its row and lets its time be edited', () => {
@@ -298,7 +298,6 @@ describe('AnimationPanel stays mounted across modelInfo going to null', () => {
     expect(screen.getByLabelText('Frames per second')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Insert blank frames' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'New animation' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Save as clip…' })).toBeTruthy()
   })
 
   it('starts a clean keyframe animation while keeping imported clips available', () => {
@@ -330,7 +329,7 @@ describe('AnimationPanel stays mounted across modelInfo going to null', () => {
     expect(useStore.getState().animDuration).toBe(2)
     expect(useStore.getState().activeClipName).toBeNull()
     expect(useStore.getState().playbackSource).toBe('edit')
-    expect(screen.getByRole('button', { name: 'Play a clip' })).toBeTruthy()
+    expect(screen.getByLabelText('Character motion clip')).toBeTruthy()
   })
 
   it('keeps clip renaming in Manage clips and groups extra character actions', () => {

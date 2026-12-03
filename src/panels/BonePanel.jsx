@@ -215,6 +215,10 @@ export default function BonePanel() {
   const setPartRigBodyFollow = useStore((s) => s.setPartRigBodyFollow)
   const rotationSnap = useStore((s) => s.rotationSnap)
   const limbLimits = useStore((s) => s.limbLimits)
+  const lockHipMovement = useStore((s) => s.lockHipMovement)
+  const setLockHipMovement = useStore((s) => s.setLockHipMovement)
+  const hipMovementMode = useStore((s) => s.hipMovementMode)
+  const setHipMovementMode = useStore((s) => s.setHipMovementMode)
   const playback = useStore((s) => s.playback)
 
   const poseClipboard = useStore((s) => s.poseClipboard)
@@ -241,7 +245,14 @@ export default function BonePanel() {
   )
 
   const fileInputRef = useRef(null)
+  const hipMovementSelectRef = useRef(null)
   const [poseMsg, setPoseMsg] = useState(null)
+
+  useEffect(() => {
+    if (hipMovementSelectRef.current && hipMovementSelectRef.current.value !== hipMovementMode) {
+      hipMovementSelectRef.current.value = hipMovementMode
+    }
+  }, [hipMovementMode])
 
   // Copy the current pose (e.g. from a scrubbed mocap frame) and paste it
   // elsewhere — onto another frame of your own animation, say.
@@ -411,6 +422,23 @@ export default function BonePanel() {
       {poseMsg && <div className="pose-msg">{poseMsg}</div>}
 
       <div className="pose-toggles">
+        <label className="toggle-row" style={{ padding: 0 }} title="Keep hip movement locked to its previous IK behaviour. When unlocked, Move bends the torso and limbs while keeping hands and feet in place where possible.">
+          <input type="checkbox" checked={lockHipMovement} onChange={(e) => setLockHipMovement(e.target.checked)} />
+          Lock hip movement
+        </label>
+        <label className="toggle-row" style={{ padding: 0 }} title="Stop the hips when the limbs reach their limit, or allow the hands and feet to follow beyond that range.">
+          Hip movement
+          <select
+            ref={hipMovementSelectRef}
+            aria-label="Hip movement range"
+            defaultValue={hipMovementMode}
+            onChange={(e) => setHipMovementMode(e.target.value)}
+            disabled={lockHipMovement}
+          >
+            <option value="limit">Limit hip movement</option>
+            <option value="follow">Let limbs follow</option>
+          </select>
+        </label>
         <label
           className="toggle-row"
           style={{ padding: 0 }}

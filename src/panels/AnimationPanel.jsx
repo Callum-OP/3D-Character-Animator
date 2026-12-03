@@ -5,6 +5,7 @@ import EditableValue from './EditableValue.jsx'
 import RetargetEditor from './RetargetEditor.jsx'
 import LockInPlaceSection from './LockInPlaceSection.jsx'
 import ShapeKeyPicker from './ShapeKeyPicker.jsx'
+import ReplaceForwardControl from './ReplaceForwardControl.jsx'
 import { useRowMenu, RowMenuButton, RowName } from './rowMenu.jsx'
 import { applyKeyClick, isTimeSelected, pruneSelection, timesToDelete } from './keySelection.js'
 import {
@@ -23,6 +24,10 @@ import {
   bakeClipToTracks,
   trimClip,
   mirrorClip,
+  mirrorSecondHalf,
+  mirrorAndExtend,
+  blendClipFrames,
+  groundClip,
   combineClips,
   clipFromTracks,
   addGeneratedClip,
@@ -34,12 +39,18 @@ import {
   describeClipBoneMismatch,
   updateRootMotionTrack,
   getClipEditKeys,
+  getClipInPlacePreference,
   rebakeClipFromKeys,
   isClipKeysAdopted,
+  markClipKeysAdopted,
   overlayForClip,
+  setScratchOrigin,
 } from '../three/animation.js'
 import { runWithoutHistoryCapture } from '../three/undoHistory.js'
-import { adoptClipKeys, switchToClip, switchToEditAnimation } from '../three/clipSwitch.js'
+import { keyCharacterPosition } from '../three/keyPosition.js'
+import { describeEditing, saveWorking, saveAsNew, suggestedClipName, markEditorSaved, forgetEditorOrigin } from '../three/clipSave.js'
+import { adoptClipKeys, keepEditorKeys, switchToClip, switchToEditAnimation } from '../three/clipSwitch.js'
+import { setClipMovementRemoved } from '../three/clipMovement.js'
 import { recordOverrideEdit } from '../three/materialHistory.js'
 import {
   listRecentClips,
@@ -50,7 +61,7 @@ import {
   saveClipAs,
   hasFileSystemAccess as hasClipFileSystemAccess,
 } from '../three/clipLibrary.js'
-import { getBoneQuaternion, getPosedBones, applyPose } from '../three/posing.js'
+import { getBoneKeyPoses, getPosedBones, applyPose } from '../three/posing.js'
 import { saveClipToLibrary } from '../three/poseLibraryActions.js'
 import {
   getCurrentModel,
@@ -93,51 +104,6 @@ function rootTravels(keys) {
     if (d > maxDist) maxDist = d
   }
   return maxDist > 0.01
-}
-
-function sampleRootKey(keys, time) {
-  if (!keys?.length) return null
-  if (time <= keys[0].time) return keys[0]
-  if (time >= keys[keys.length - 1].time) return keys[keys.length - 1]
-  let index = 0
-  while (index < keys.length - 1 && keys[index + 1].time < time) index++
-  const first = keys[index]
-  const second = keys[index + 1]
-  const alpha = (time - first.time) / (second.time - first.time || 1)
-  const quat = new THREE.Quaternion(...first.quat).slerp(new THREE.Quaternion(...second.quat), alpha)
-  return {
-    time,
-    pos: first.pos.map((value, axis) => value + (second.pos[axis] - value) * alpha),
-    quat: quat.toArray(),
-  }
-}
-
-function mergeRootMotionTracks(existing, baked) {
-  if (!baked?.length) return existing || []
-  const bakedKeys = [...baked].sort((a, b) => a.time - b.time)
-  if (!existing?.length) return bakedKeys
-  const existingKeys = [...existing].sort((a, b) => a.time - b.time)
-  const times = [...new Set([...existingKeys, ...bakedKeys].map((key) => key.time))].sort((a, b) => a - b)
-  const bakedStart = bakedKeys[0].pos
-  return times.map((time) => {
-    const original = sampleRootKey(existingKeys, time)
-    const motion = sampleRootKey(bakedKeys, time)
-    return {
-      time,
-      pos: original
-        ? original.pos.map((value, axis) => value + motion.pos[axis] - bakedStart[axis])
-        : motion.pos,
-      quat: original?.quat || motion.quat,
-    }
-  })
-}
-
-function captureCurrentPose() {
-  return (getCurrentModel()?.bones || []).map((bone) => ({
-    name: bone.name,
-    quat: bone.quaternion.toArray(),
-    pos: bone.position.toArray(),
-  }))
 }
 
 // The character's shape-key layout right now, as [{ meshIndex, list: [{ morphName, value }] }]
@@ -604,6 +570,7 @@ function ObjectMovementEditor({ onScrub, onCharacterKeyframe, onCharacterTrackCh
           >
             {rippleRootEdit ? '✓ ' : ''}Carry edits forward
           </button>
+          <ReplaceForwardControl />
         </div>
 
         <label className="toggle-row" style={{ marginTop: 8 }}>
@@ -996,9 +963,12 @@ export default function AnimationPanel() {
   const [clipBoneWarning, setClipBoneWarning] = useState(null) // set when a selected/imported clip doesn't match this model's bones
   const [recentClips, setRecentClips] = useState([])
   const [trimOpen, setTrimOpen] = useState(false)
+  const [blendCount, setBlendCount] = useState(1) // frames added between each pair of keys by the blend tools
+  const [mirrorRegion, setMirrorRegion] = useState('whole')
   const [trimRange, setTrimRange] = useState([0, 0]) // [start, end] seconds
   const [toolsOpen, setToolsOpen] = useState(false) // collapses the less-common clip tools
-  const [combineSel, setCombineSel] = useState([]) // clip names picked for Combine, in order
+  const [saveNaming, setSaveNaming] = useState(null) // { name } while the Save as… name form is open
+  const [combineSel, setCombineSel] = useState([]) // checked clip names, in combine order
   const [combineMatchGround, setCombineMatchGround] = useState(true) // keep feet on the same ground level across clips
   const [combineInPlace, setCombineInPlace] = useState(false) // strip horizontal hip travel from the combined clip
   const [bvhBusy, setBvhBusy] = useState(false)
@@ -1215,6 +1185,8 @@ export default function AnimationPanel() {
   // The clip source is available if there are baked clips, imported mocap, OR a
   // skeleton to import mocap onto.
   const hasClips = clipNames.length > 0
+  // What the editor is holding and whether it is saved (see three/clipSave.js)
+  const editing = describeEditing({ playbackSource: source, activeClipName, animData, importedClipNames })
   if (!hasClips && !hasBones) {
     return (
       <>
@@ -1239,6 +1211,8 @@ export default function AnimationPanel() {
     const ok = rebakeClipFromKeys(activeClipName, {
       tracks: store.animData.tracks,
       root: store.animData.root,
+      meshes: store.animData.meshes,
+      morphs: store.animData.morphs,
       duration,
     })
     if (ok) store.setDuration(duration)
@@ -1298,28 +1272,16 @@ export default function AnimationPanel() {
   }
 
   function onRemoveClipMovementToggle(on) {
-    const wasPlaying = st().playback === 'playing'
-    const time = st().currentTime
-    st().setRemoveClipMovement(on)
-    if (source !== 'clip' || !activeClipName) return
-    stop()
-    st().setPlayback('stopped')
-    const d = selectActiveClip(activeClipName, { loop, speed }, st().animData, on)
-    st().setDuration(d)
-    scrubTimeline(time)
-    st().setCurrentTime(time)
-    if (wasPlaying) {
-      if (play()) st().setPlayback('playing')
-      else st().setPlayback('paused')
-    } else {
-      st().setPlayback('paused')
-    }
+    setClipMovementRemoved(on)
   }
 
   function onPlay() {
     if (source === 'edit') {
-      const d = selectEdit(animData, animDuration, { loop, speed })
-      st().setDuration(d)
+      if (playback === 'stopped' || !hasActiveAction()) {
+        const d = selectEdit(animData, animDuration, { loop, speed })
+        st().setDuration(d)
+        scrubTimeline(Math.min(st().currentTime, d))
+      }
     } else if (!activeClipName) {
       return
     } else if (playback === 'stopped' || !hasActiveAction()) {
@@ -1408,33 +1370,17 @@ export default function AnimationPanel() {
   // body pose AND its current shape-key (face) layout — same idea as keying a
   // pose, so there's no separate shape-key step to remember. Returns how many
   // shape-key values were keyed.
-  function onCharacterKeyframe({ time, pos, quat }) {
-    // Read the live values first: re-arming the clip below scrubs the character.
+  function onCharacterKeyframe({ time }) {
+    // Read the live shape-key values first: re-arming the clip below scrubs the character.
     const shapes = captureShapeKeys()
     // No clip chosen = the default clip (a legacy/loaded project may still say 'clip').
     if (source === 'clip' && !activeClipName) st().setPlaybackSource('edit')
     const shapeCount = shapes.reduce((n, e) => n + e.list.length, 0)
-    if (source === 'clip' && activeClipName) {
-      if (isClipKeysAdopted(activeClipName)) {
-        // The clip remembers its keys: add to them and rebuild the clip (a key
-        // past the end lengthens it) instead of converting it to a bake.
-        st().addRootKeyframe(time, pos, quat, st().rippleRootEdit)
-        st().addKeyframesAtTime(captureCurrentPose(), time, st().rippleRootEdit)
-        st().addShapeKeysAtTime(shapes, time)
-        rebakeAdoptedClip(time)
-        updateRootMotionTrack(st().animData.root)
-        refreshCharacterAtTime(time)
-        return shapeCount
-      }
-      // The pose is read now, before the bake re-arms the clip and puts the character back on the clip's own pose.
-      onBake({ keyPosition: { time, pos, quat, shapes, pose: captureCurrentPose() }, time })
-      return shapeCount
+    // One rule for every kind of clip (see three/keyPosition.js): only what you changed by hand is keyed.
+    const result = keyCharacterPosition({ time, shapes, preserveMotion, loop, speed })
+    if (result?.keptAs) {
+      setBvhMsg(`Your previous editor keyframes were kept as the clip “${result.keptAs}”.`)
     }
-    st().addRootKeyframe(time, pos, quat, st().rippleRootEdit)
-    st().addKeyframesAtTime(captureCurrentPose(), time, st().rippleRootEdit)
-    st().addShapeKeysAtTime(shapes, time)
-    updateRootMotionTrack(st().animData.root)
-    refreshCharacterAtTime(time)
     return shapeCount
   }
 
@@ -1479,10 +1425,12 @@ export default function AnimationPanel() {
 
   function onAddKey() {
     if (!selectedBoneName) return
-    const quat = getBoneQuaternion(selectedBoneName)
-    if (!quat) return
+    const poses = getBoneKeyPoses(selectedBoneName)
+    if (!poses.length) return
     const t = snap(insertTime)
-    st().addKeyframe(selectedBoneName, t, quat, st().rippleRootEdit)
+    keyCharacterPosition({
+      time: t, preserveMotion, loop, speed, keyPlacement: false, onlyBones: poses.map((item) => item.name),
+    })
     setKfMsg(
       `Saved “${selectedBoneName}” at ${t.toFixed(2)}s. Now move the time slider, change the pose, add another keyframe — then Play.`,
     )
@@ -1495,7 +1443,9 @@ export default function AnimationPanel() {
       return
     }
     const t = snap(insertTime)
-    st().addKeyframesAtTime(posed, t, st().rippleRootEdit)
+    keyCharacterPosition({
+      time: t, preserveMotion, loop, speed, keyPlacement: false, onlyBones: posed.map((item) => item.name),
+    })
     setKfMsg(`Saved ${posed.length} posed joint(s) at ${t.toFixed(2)}s${st().rippleRootEdit ? ', carrying the changes onto later keys' : ''}.`)
   }
 
@@ -1507,6 +1457,7 @@ export default function AnimationPanel() {
     if (!n || n <= 0) return
     const t = snap(insertTime)
     st().insertBlankFrames(t, n)
+    refreshCharacterAtTime(t)
     setKfMsg(
       `Inserted ${n} blank frame${n === 1 ? '' : 's'} (${(n / animFps).toFixed(2)}s) at ${t.toFixed(2)}s — everything after that time shifted later.`,
     )
@@ -1613,7 +1564,8 @@ export default function AnimationPanel() {
     setRagdollMsg(`Flop! Saved as the clip “${name}” — replay it any time from the clip list.`)
   }
 
-  function onBake({ keyPosition = null, time = currentTime } = {}) {
+  function onBake({ time = currentTime } = {}) {
+    if (activeClipName) setScratchOrigin(activeClipName) // so Save can put the keys back into this clip
     if (!activeClipName) return
     const res = bakeClipToTracks(activeClipName, animFps, duration || undefined, preserveMotion)
     if (!res) return
@@ -1630,11 +1582,18 @@ export default function AnimationPanel() {
     const nextData = {
       ...base,
       tracks: res.tracks,
-      root: gotRoot ? mergeRootMotionTracks(base.root, res.root) : base.root,
+      // If the editor already has the clip's placement track, the bake sampled
+      // that same motion. Adding it again turns every later frame into travel
+      // plus travel, which is the teleport/jump users see after round-tripping
+      // a clip and editing its model root.
+      root: gotRoot && !(base.root && base.root.length) ? res.root : base.root,
     }
     const editDuration = Math.max(res.duration, ...collectKeyframes(nextData).map((key) => key.time))
     const editTime = Math.min(time, editDuration)
     stop()
+    // Baking replaces the editor's keyframes with this clip's, so keep any others as a clip rather than lose them.
+    const sameKeys = JSON.stringify([animData.tracks, animData.root]) === JSON.stringify([nextData.tracks, nextData.root])
+    const keptAs = sameKeys ? null : keepEditorKeys(activeClipName)
     st().setAnimData(nextData)
     st().setAnimDuration(editDuration)
     st().setPlaybackSource('edit')
@@ -1646,44 +1605,25 @@ export default function AnimationPanel() {
     st().setCurrentTime(editTime)
     st().setInsertTime(editTime)
 
-    if (keyPosition) {
-      st().addRootKeyframe(keyPosition.time, keyPosition.pos, keyPosition.quat, st().rippleRootEdit)
-      st().addKeyframesAtTime(keyPosition.pose || captureCurrentPose(), keyPosition.time, st().rippleRootEdit)
-      st().addShapeKeysAtTime(keyPosition.shapes, keyPosition.time)
-      const keyedData = st().animData
-      updateRootMotionTrack(keyedData.root)
-      selectEdit(keyedData, editDuration, { loop, speed })
-      scrubTimeline(keyPosition.time)
-      st().setCurrentTime(keyPosition.time)
-      st().setInsertTime(keyPosition.time)
-    }
-
     setBvhMsg(
-      keyPosition
-        ? `Baked the clip and saved its current pose and character position at ${keyPosition.time.toFixed(2)}s.`
-        : gotRoot
+      (keptAs ? `Your previous editor keyframes were kept as the clip “${keptAs}”. ` : '') +
+      (gotRoot
         ? `Baked ${Object.keys(res.tracks).length} moving track(s) to keyframes, plus its original movement (${res.root.length} root key(s)) — it'll still walk forward.`
         : preserveMotion
           ? `Baked ${Object.keys(res.tracks).length} moving track(s) to keyframes. No root/hip travel was found in this clip to carry over.`
-          : `Baked ${Object.keys(res.tracks).length} moving track(s) to keyframes.`,
+          : `Baked ${Object.keys(res.tracks).length} moving track(s) to keyframes.`),
     )
   }
 
-  function onEditKeyframes() {
-    if (source === 'edit') return
-    if (activeClipName) {
-      onBake()
-      return
-    }
-    onSourceChange('edit')
-  }
-
   function onNewAnimation() {
-    if (allKeyframes.length && !confirmDialog('Start a new animation? This clears the current editable keyframes but keeps your clips.')) {
+    if (editing.dirty && !confirmDialog('You have changes that are not saved to a clip. Start a new animation and discard them?')) {
       return
     }
     if (playback !== 'stopped') stop()
+    markClipKeysAdopted(null) // the cleared editor no longer holds any clip's keys
     st().clearAnim()
+    forgetEditorOrigin()
+    markEditorSaved()
     st().setPlaybackSource('edit')
     st().setActiveClipName(null)
     st().setAnimDuration(2)
@@ -1696,41 +1636,41 @@ export default function AnimationPanel() {
     setKfMsg('New animation ready. Pose the character at the playhead, then add a keyframe.')
   }
 
-  // Bridge back the other way: turn what you've keyframed in "Make your own"
-  // into a real clip, so it immediately has the same Save/Export/Trim/Combine
-  // tools as anything under "Play a clip".
-  function onSaveAsClip() {
-    const nameGuess = activeClipName ? `${activeClipName} (edited)` : 'My clip'
-    // Carry animData.root (hand-keyed position keys, or a preserveMotion
-    // bake's captured travel) into the saved clip itself — otherwise it only
-    // exists as a live overlay tied to this editing session and gets lost
-    // the moment the clip is saved to a file and reopened later (see
-    // clipFromTracks).
-    // Mesh-transform (Mesh mode) and shape-key (morph) edits ride along too —
-    // see clipFromTracks — so they come back if this clip is reopened later,
-    // including on a different character (whatever meshes/morphs it doesn't
-    // have are just skipped).
-    const name = clipFromTracks(animData.tracks, animDuration, nameGuess, animData.root, animData.meshes, animData.morphs)
-    if (!name) return
-    const extra = []
-    if (hasAny(animData.meshes)) extra.push('mesh edits')
-    if (hasAny(animData.morphs, true)) extra.push('shape keys')
-    stop()
-    armClip(name)
+  // --- saving ------------------------------------------------------------------
+  // Save: put the working keys back into the clip they came from (one of your own clips), or into a
+  // new clip. Save as…: always a new clip, named in the little form below the buttons.
+  function afterSave(res) {
+    setSaveNaming(null)
+    setClipBoneWarning(null)
     setKfMsg(
-      extra.length
-        ? `Saved as the clip “${name}” (including ${extra.join(' and ')}) — find it under Play a clip, with the same tools.`
-        : `Saved as the clip “${name}” — find it under Play a clip, with the same tools.`,
+      res.mode === 'updated'
+        ? `Saved your changes into the clip “${res.name}”.`
+        : `Saved as the clip “${res.name}”. Keep editing — every change goes into it.`,
     )
   }
 
-  function onSaveEditToLibrary() {
-    const name = clipFromTracks(animData.tracks, animDuration, activeClipName ? `${activeClipName} (edited)` : 'My clip', animData.root, animData.meshes, animData.morphs)
+  function onSave() {
+    // A new animation with nothing to go back into needs a name first.
+    if (editing.kind === 'working' && !editing.originOwned) {
+      setSaveNaming({ name: suggestedClipName(editing) })
+      return
+    }
+    const res = saveWorking({ loop, speed })
+    if (res) afterSave(res)
+  }
+
+  function onConfirmSaveAs() {
+    const name = (saveNaming?.name || '').trim()
     if (!name) return
-    stop()
-    armClip(name)
+    const res = saveAsNew(name, { loop, speed })
+    if (res) afterSave(res)
+  }
+
+  function onSaveEditToLibrary() {
+    const name = editing.kind === 'saved-clip' ? editing.clip : saveAsNew(undefined, { loop, speed })?.name
+    if (!name) return
     saveClipToLibrary(name)
-      .then((e) => setKfMsg(`Saved as the clip “${name}” and added “${e.name}” to the Pose Library.`))
+      .then((e) => setKfMsg(`“${name}” is saved and “${e.name}” was added to the Pose Library.`))
       .catch((e) => setKfMsg(e.message))
   }
 
@@ -1752,25 +1692,39 @@ export default function AnimationPanel() {
 
   // Delete an imported/generated clip from this character. Clips built into the
   // model file come back on every load, so they're not offered for deletion.
-  function onDeleteClip(name) {
+  function onDeleteClip(name, useSelection = false) {
     if (!importedClipNames.includes(name)) return
-    if (!confirmDialog(`Delete the clip “${name}” from this character? This can't be undone.`)) return
-    const wasActive = st().activeClipName === name
-    const remaining = clipNames.filter((n) => n !== name)
-    const next = remaining[Math.max(0, clipNames.indexOf(name) - 1)] || null
-    if (wasActive) stop() // nothing may still be playing the clip that's about to go
-    removeClip(name)
-    st().removeImportedClipName(name)
-    setCombineSel((sel) => sel.filter((n) => n !== name))
-    if (trimTarget === name) setTrimOpen(false)
-    if (renamingClip === name) setRenamingClip(null)
-    if (wasActive) {
+    const names = useSelection && combineSel.includes(name)
+      ? combineSel.filter((n) => importedClipNames.includes(n))
+      : [name]
+    const skippedBuiltIn = useSelection && combineSel.includes(name) && combineSel.length > names.length
+    const prompt = names.length === 1
+      ? `Delete the clip “${name}” from this character? This can't be undone.`
+      : `Delete ${names.length} selected clips from this character? This can't be undone.`
+    if (!confirmDialog(prompt + (skippedBuiltIn ? ' Built-in clips cannot be deleted.' : ''))) return
+    const active = st().activeClipName
+    if (names.includes(active)) stop()
+    const deleted = names.filter((n) => {
+      if (!removeClip(n)) return false
+      st().removeImportedClipName(n)
+      return true
+    })
+    const deletedSet = new Set(deleted)
+    setCombineSel((sel) => sel.filter((n) => !deletedSet.has(n)))
+    if (deletedSet.has(trimTarget)) setTrimOpen(false)
+    if (deletedSet.has(renamingClip)) setRenamingClip(null)
+    if (deletedSet.has(active)) {
       // Land on a neighbouring clip so the Manage clips list stays open, or on the
       // character's own editable animation when this was the last clip.
+      const activeIndex = clipNames.indexOf(active)
+      const remaining = clipNames.filter((n) => !deletedSet.has(n))
+      const next = clipNames.slice(0, activeIndex).reverse().find((n) => !deletedSet.has(n)) || remaining[0]
       if (next) onClipChange(next)
       else onUseDefaultClip()
     }
-    setBvhMsg(`Deleted “${name}”.`)
+    const failed = names.filter((n) => !deletedSet.has(n))
+    if (failed.length) setBvhMsg(`Could not delete: ${failed.join(', ')}.${deleted.length ? ` Deleted ${deleted.length} clip(s).` : ''}`)
+    else setBvhMsg(deleted.length === 1 ? `Deleted “${deleted[0]}”.` : `Deleted ${deleted.length} clips.`)
   }
 
   // Make sure `name` is the clip on screen before a tool that works on the active clip runs.
@@ -1787,6 +1741,11 @@ export default function AnimationPanel() {
       { separator: true },
       { id: 'trim', label: 'Trim…' },
       { id: 'mirror', label: 'Mirror left ↔ right' },
+      { id: 'mirror-half', label: 'Mirror second half' },
+      { id: 'mirror-extend', label: 'Mirror and add to end' },
+      { separator: true },
+      { id: 'blend-poses', label: 'Blend poses between frames' },
+      { id: 'blend-movement', label: 'Blend movement between frames' },
       ...(imported ? [{ separator: true }, { id: 'delete', label: 'Delete clip', danger: true }] : []),
     ]
     const run = (id) => {
@@ -1795,6 +1754,10 @@ export default function AnimationPanel() {
       else if (id === 'save') onSaveClipAs(name)
       else if (id === 'trim') onOpenTrim(name)
       else if (id === 'mirror') onMirrorClip(name)
+      else if (id === 'mirror-half') onMirrorContinue(name, true)
+      else if (id === 'mirror-extend') onMirrorContinue(name, false)
+      else if (id === 'blend-poses') onBlendClip(name, { pose: true, movement: false })
+      else if (id === 'blend-movement') onBlendClip(name, { pose: false, movement: true })
     }
     if (fromButton) clipMenu.openFromButton(e, items, run)
     else clipMenu.openAt(e, items, run)
@@ -1812,6 +1775,8 @@ export default function AnimationPanel() {
   // Bring a freshly-registered clip (from a file) straight into the
   // transport, paused on frame 0 — mirrors what BVH retarget/ragdoll do.
   function armClip(name) {
+    const rememberedInPlace = getClipInPlacePreference(name)
+    if (rememberedInPlace != null) st().setRemoveClipMovement(rememberedInPlace)
     st().addImportedClipName(name)
     st().setPlaybackSource('clip')
     st().setActiveClipName(name)
@@ -1942,6 +1907,46 @@ export default function AnimationPanel() {
     setBvhMsg(`Created “${newName}” — the whole clip flipped left ↔ right. The original clip is untouched.`)
   }
 
+  function onBlendClip(clipName, channels) {
+    if (!clipName) return
+    const res = blendClipFrames(clipName, channels, blendCount)
+    if (!res) {
+      setBvhMsg("Couldn't blend that clip.")
+      return
+    }
+    if (!res.name) {
+      setBvhMsg(`Nothing to blend in “${clipName}” — it has no ${channels.pose ? 'pose' : 'movement'} keys with a gap between them.`)
+      return
+    }
+    armClip(res.name)
+    setBvhMsg(`Created “${res.name}” with ${res.added} new frame${res.added === 1 ? '' : 's'} blended in. The original clip is untouched.`)
+  }
+
+  function onGroundClip() {
+    try {
+      const name = groundClip(activeClipName, getGroundY())
+      armClip(name)
+      setBvhMsg(`Created “${name}” — the lowest visible part stays on the ground. The original clip is untouched.`)
+    } catch (err) {
+      setBvhMsg(`Could not ground the clip: ${err.message || String(err)}`)
+    }
+  }
+
+  function onMirrorContinue(clipName, half) {
+    if (!clipName) return
+    const newName = half ? mirrorSecondHalf(clipName, animFps, mirrorRegion) : mirrorAndExtend(clipName, animFps, mirrorRegion)
+    if (!newName) {
+      setBvhMsg(mirrorRegion === 'whole' ? "Couldn't mirror that clip." : `Couldn't mirror that clip or identify its ${mirrorRegion} body bones.`)
+      return
+    }
+    armClip(newName)
+    setBvhMsg(
+      half
+        ? `Created “${newName}” — the first half, then its ${mirrorRegion === 'whole' ? 'mirror image' : `mirrored ${mirrorRegion} body`}. The original clip is untouched.`
+        : `Created “${newName}” — the clip continued with its ${mirrorRegion === 'whole' ? 'mirror image' : `mirrored ${mirrorRegion} body`}. The original clip is untouched.`,
+    )
+  }
+
   // --- combine -----------------------------------------------------------
 
   function toggleCombineSel(name) {
@@ -1988,25 +1993,6 @@ export default function AnimationPanel() {
         Play a clip as-is, edit its poses, or start a new animation. Character movement is a separate track on the same playhead.
       </p>
 
-      <div className="seg">
-        <button
-          className={'seg-btn' + (source === 'clip' ? ' active' : '')}
-          disabled={!hasClips && !hasBones}
-          onClick={() => onSourceChange('clip')}
-          title="Choose and play a built-in or imported motion clip"
-        >
-          Play a clip
-        </button>
-        <button
-          className={'seg-btn' + (source === 'edit' ? ' active' : '')}
-          disabled={!hasBones || (source === 'clip' && playing)}
-          onClick={onEditKeyframes}
-          title={activeClipName ? 'Convert the selected clip to editable keyframes; the original clip remains available' : 'Create or edit motion using keyframes'}
-        >
-          Edit keyframes
-        </button>
-      </div>
-
       <div className="clip-source-row">
         <ClipSelect
           value={activeClipName}
@@ -2015,20 +2001,135 @@ export default function AnimationPanel() {
           onChange={handleClipSelect}
         />
         {hasBones && (
-          <button className="btn secondary" onClick={() => bvhRef.current?.click()} disabled={bvhBusy}>
-            {bvhBusy ? 'Importing…' : 'Import BVH…'}
+          <button
+            className="btn secondary"
+            aria-label="New animation"
+            title="Start a new, empty animation"
+            onClick={onNewAnimation}
+          >
+            ＋ New
           </button>
         )}
-        <button className="btn secondary" onClick={onOpenClip}>Open clip…</button>
-        <input ref={bvhRef} type="file" accept=".bvh" style={{ display: 'none' }} onChange={onPickBVH} />
-        <input
-          ref={clipFileRef}
-          type="file"
-          accept=".3dclip,.json,application/json"
-          style={{ display: 'none' }}
-          onChange={onImportClipFile}
-        />
       </div>
+
+      {hasBones && (
+        <div className={'clip-status clip-status-' + editing.kind} role="status" aria-label="Clip status">
+          <div className="clip-status-text">
+            {editing.kind === 'empty' && (
+              <>New animation — nothing keyed yet. Pose the character, then press <b>Key position</b>.</>
+            )}
+            {editing.kind === 'playing' && (
+              <>Playing “{editing.clip}”. Key a frame to start editing it — the clip itself only changes when you save.</>
+            )}
+            {editing.kind === 'saved-clip' && (
+              <>Editing “{editing.clip}” — every change is saved into the clip automatically.</>
+            )}
+            {editing.kind === 'working' && (
+              <>
+                {editing.origin ? <>Editing a copy of “{editing.origin}”</> : <>New animation</>}
+                {' — '}
+                {editing.dirty ? <b className="clip-unsaved">● unsaved changes</b> : <>saved</>}
+              </>
+            )}
+          </div>
+
+          {editing.kind === 'working' && (
+            <div className="clip-save-row">
+              <button
+                className="btn"
+                onClick={onSave}
+                disabled={!editing.canSave}
+                title={
+                  editing.originOwned
+                    ? `Put these changes back into “${editing.origin}”`
+                    : 'Save this animation as a clip you can pick, combine and export'
+                }
+              >
+                Save
+              </button>
+              <button
+                className="btn secondary"
+                onClick={() => setSaveNaming({ name: suggestedClipName(editing) })}
+                title="Save these changes as a new clip and leave the original alone"
+              >
+                Save as…
+              </button>
+            </div>
+          )}
+
+          {editing.kind === 'saved-clip' && (
+            <div className="clip-save-row">
+              <button
+                className="btn"
+                onClick={() => onSaveClipAs(editing.clip)}
+                title="Write this clip to a .3dclip file you can keep or share"
+              >
+                Save to file…
+              </button>
+              <button
+                className="btn secondary"
+                onClick={() => setSaveNaming({ name: suggestedClipName(editing) })}
+                title="Make a copy of the clip as it is now, under a new name"
+              >
+                Save as copy…
+              </button>
+            </div>
+          )}
+
+          {saveNaming && (
+            <div className="clip-save-row">
+              <input
+                className="text-input"
+                aria-label="Clip name"
+                autoFocus
+                value={saveNaming.name}
+                onChange={(e) => setSaveNaming({ name: e.target.value })}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') onConfirmSaveAs()
+                  if (e.key === 'Escape') setSaveNaming(null)
+                }}
+              />
+              <button className="btn" onClick={onConfirmSaveAs} disabled={!saveNaming.name.trim()}>
+                Save clip
+              </button>
+              <button className="btn secondary" onClick={() => setSaveNaming(null)}>
+                Cancel
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      <details className="anim-disclosure" style={{ marginTop: 6 }}>
+        <summary>Add or open clips</summary>
+        <div className="anim-disclosure-content">
+          <div className="clip-source-row">
+            {hasBones && (
+              <button className="btn secondary" onClick={() => bvhRef.current?.click()} disabled={bvhBusy}>
+                {bvhBusy ? 'Importing…' : 'Import BVH…'}
+              </button>
+            )}
+            <button className="btn secondary" onClick={onOpenClip} title="Open a clip saved earlier (.3dclip)">
+              Open clip file…
+            </button>
+          </div>
+          {editing.kind !== 'empty' && editing.kind !== 'playing' && (
+            <div className="clip-source-row" style={{ marginTop: 6 }}>
+              <button className="btn secondary" onClick={onSaveEditToLibrary} title="Keep this animation in the Pose Library (titlebar)">
+                📚 Add to Pose Library
+              </button>
+            </div>
+          )}
+        </div>
+      </details>
+      <input ref={bvhRef} type="file" accept=".bvh" style={{ display: 'none' }} onChange={onPickBVH} />
+      <input
+        ref={clipFileRef}
+        type="file"
+        accept=".3dclip,.json,application/json"
+        style={{ display: 'none' }}
+        onChange={onImportClipFile}
+      />
 
       {source === 'clip' && activeClipName && (
         <label
@@ -2061,14 +2162,6 @@ export default function AnimationPanel() {
         </div>
       )}
 
-      {source === 'edit' && hasBones && (
-        <div className="kf-actions" style={{ marginTop: 8 }}>
-          <button className="btn secondary" onClick={onNewAnimation}>
-            New animation
-          </button>
-        </div>
-      )}
-
       {selectedSceneObject && (
         <ObjectMovementEditor
           onScrub={onScrub}
@@ -2077,7 +2170,7 @@ export default function AnimationPanel() {
         />
       )}
 
-      {source === 'clip' && !mapping && (
+      {!mapping && (
         <>
           {clipBoneWarning && activeClipName && (
             <div className="pose-msg pose-msg-warn">⚠ {clipBoneWarning}</div>
@@ -2109,7 +2202,7 @@ export default function AnimationPanel() {
                 Clips on this character ({clipNames.length})
               </div>
               <div className="kf-help">
-                Tick two or more clips in the order you want them to play to combine them.
+                Tick clips in playback order to combine them, or press × on a checked clip to delete the checked imported clips.
               </div>
               <div className="kf-list" style={{ maxHeight: 220 }}>
                 {clipNames.map((name, i) => {
@@ -2153,10 +2246,10 @@ export default function AnimationPanel() {
                           type="button"
                           className="obj-del"
                           aria-label={`Delete ${name}`}
-                          title="Delete clip"
+                          title={pos !== -1 ? 'Delete checked imported clips' : 'Delete clip'}
                           onClick={(e) => {
                             e.stopPropagation()
-                            onDeleteClip(name)
+                            onDeleteClip(name, true)
                           }}
                         >
                           ×
@@ -2204,6 +2297,89 @@ export default function AnimationPanel() {
                     Clear selection
                   </button>
                 )}
+              </div>
+
+              <div className="field-label" style={{ marginTop: 10 }}>
+                Edit the selected clip{activeClipName ? ` (${activeClipName})` : ''}
+              </div>
+              <div className="kf-help">
+                Each button makes a new clip and leaves the original untouched.
+              </div>
+              <div className="kf-actions" style={{ marginTop: 4 }}>
+                <button
+                  className="btn secondary"
+                  disabled={!activeClipName}
+                  onClick={onGroundClip}
+                  title="Keep the lowest visible point of the character on the ground throughout this clip."
+                >
+                  Ground clip
+                </button>
+              </div>
+              <label className="slider-row" title="How many frames to add between each pair of keys">
+                <span className="slider-label">Frames to add between keys</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={8}
+                  step={1}
+                  value={blendCount}
+                  onChange={(e) => setBlendCount(Math.min(8, Math.max(1, Math.round(Number(e.target.value)) || 1)))}
+                  style={{ width: 56 }}
+                />
+              </label>
+              <div className="kf-actions" style={{ marginTop: 4 }}>
+                <button
+                  className="btn secondary"
+                  disabled={!activeClipName}
+                  onClick={() => onBlendClip(activeClipName, { pose: true, movement: false })}
+                  title="Add frames between the keys on a smooth curve, so joints ease from one pose to the next. Where the character travels is not changed."
+                >
+                  Blend poses
+                </button>
+                <button
+                  className="btn secondary"
+                  disabled={!activeClipName}
+                  onClick={() => onBlendClip(activeClipName, { pose: false, movement: true })}
+                  title="Add frames between the keys on a smooth curve for position and facing, so travel flows. The poses are not changed."
+                >
+                  Blend movement
+                </button>
+              </div>
+              <div className="field-label" style={{ marginTop: 8 }}>Mirror continuation</div>
+              <div className="kf-help">Choose which body part to mirror in the continuation. Upper and lower body leave the hips unmirrored.</div>
+              <div className="seg" role="group" aria-label="Body part to mirror">
+                {[
+                  ['whole', 'Whole body'],
+                  ['upper', 'Above hips'],
+                  ['lower', 'Below hips'],
+                ].map(([region, label]) => (
+                  <button
+                    key={region}
+                    className={'seg-btn' + (mirrorRegion === region ? ' active' : '')}
+                    aria-pressed={mirrorRegion === region}
+                    onClick={() => setMirrorRegion(region)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <div className="kf-actions" style={{ marginTop: 4 }}>
+                <button
+                  className="btn secondary"
+                  disabled={!activeClipName}
+                  onClick={() => onMirrorContinue(activeClipName, true)}
+                  title="Mirror the chosen body part from the first half into the second half."
+                >
+                  Mirror second half
+                </button>
+                <button
+                  className="btn secondary"
+                  disabled={!activeClipName}
+                  onClick={() => onMirrorContinue(activeClipName, false)}
+                  title="Add a continuation of the clip with the chosen body part mirrored left ↔ right."
+                >
+                  Mirror and add to end
+                </button>
               </div>
 
               {trimOpen && trimTarget && (
@@ -2546,8 +2722,8 @@ export default function AnimationPanel() {
         </label>
       </div>
 
-      {/* In-app keyframe editor */}
-      {source === 'edit' && hasBones && (
+      {/* In-app keyframe editor — works the same whatever clip is selected */}
+      {hasBones && (
         <div className="keyframe-editor">
           <div className="field-label" style={{ marginTop: 4 }}>
             Keyframes {playback !== 'stopped' && '(press Stop to edit)'}
@@ -2582,25 +2758,10 @@ export default function AnimationPanel() {
             >
               {rippleRootEdit ? '✓ ' : ''}Carry edits forward
             </button>
+            <ReplaceForwardControl />
           </div>
 
-          <button
-            className="btn secondary"
-            style={{ marginTop: 8 }}
-            onClick={onSaveAsClip}
-            title="Save the animation you created or edited as a new reusable clip."
-          >
-            Save as clip…
-          </button>
-          <button
-            className="btn secondary"
-            style={{ marginTop: 8, marginLeft: 6 }}
-            onClick={onSaveEditToLibrary}
-            title="Turn this animation into a clip and keep it in the Pose Library (titlebar)"
-          >
-            📚 Save to library
-          </button>
-
+          {editing.kind !== 'playing' && (
           <details className="anim-disclosure">
             <summary>Advanced keyframe tools</summary>
             <div className="anim-disclosure-content">
@@ -2719,12 +2880,13 @@ export default function AnimationPanel() {
               )}
 
               <div className="kf-actions" style={{ marginTop: 8 }}>
-                <button className="btn secondary danger" onClick={() => st().clearAnim()}>
+                <button className="btn secondary danger" disabled={source !== 'edit'} onClick={() => st().clearAnim()}>
                   Clear
                 </button>
               </div>
             </div>
           </details>
+          )}
         </div>
       )}
 

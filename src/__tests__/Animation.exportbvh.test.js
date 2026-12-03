@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import * as THREE from 'three'
-import { initAnimation, setAnimationModel, selectClip, stop, exportAnimationBVH } from '../three/animation.js'
+import { initAnimation, setAnimationModel, selectClip, stop, exportAnimationBVH, markClipKeysAdopted } from '../three/animation.js'
 import { parseBVH, buildNameMatch, buildSlotMapping, mergeNames, retargetParsed } from '../three/bvh.js'
 
 // Minimal humanoid-ish rig: Hips -> LeftUpLeg -> LeftFoot
@@ -324,6 +324,7 @@ describe('exportAnimationBVH', () => {
     initAnimation(refs)
     setAnimationModel(model, 'test-char-facing')
     selectClip('Idle')
+    markClipKeysAdopted('Idle') // the editor's position keys belong to this clip, so they are exported with it
 
     const expectedPosition = new THREE.Vector3()
     hips.getWorldPosition(expectedPosition)
@@ -359,6 +360,31 @@ describe('exportAnimationBVH', () => {
     expect(actualPosition.z).toBeCloseTo(4, 3)
     expect(root.position.toArray()).toEqual([2, 0, 3])
     expect(root.rotation.y).toBeCloseTo(Math.PI / 2)
+  })
+
+  it("does not layer another clip's editor movement keys onto the exported clip", () => {
+    const root = new THREE.Group()
+    const hips = new THREE.Bone()
+    hips.name = 'Hips'
+    hips.position.y = 1
+    root.add(hips)
+    const skinnedMesh = new THREE.SkinnedMesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial())
+    skinnedMesh.bind(new THREE.Skeleton([hips]))
+    root.add(skinnedMesh)
+    const travel = new THREE.VectorKeyframeTrack('Hips.position', [0, 1], [0, 1, 0, 0, 1, 5])
+    const clip = new THREE.AnimationClip('Sprint', 1, [travel])
+    initAnimation(refs)
+    setAnimationModel({ root, bones: [hips], skinnedMeshes: [skinnedMesh], meshes: [], skeleton: skinnedMesh.skeleton, clips: [clip], info: {} }, 'test-char-doubletravel')
+    selectClip('Sprint')
+    markClipKeysAdopted(null)
+
+    const rootKeys = [
+      { time: 0, pos: [0, 0, 0], quat: [0, 0, 0, 1] },
+      { time: 1, pos: [0, 0, 5], quat: [0, 0, 0, 1] },
+    ]
+    const text = exportAnimationBVH({ tracks: {}, root: rootKeys, meshes: {}, cameras: {}, cuts: [], morphs: {}, lights: {} }, 10, 1, 'Sprint', 'clip')
+    const frames = text.split('MOTION')[1].split('\n').filter((l) => /^-?\d/.test(l.trim()) && l.trim().split(/\s+/).length > 3)
+    expect(Number(frames[frames.length - 1].trim().split(/\s+/)[2])).toBeCloseTo(5, 3)
   })
 
   it('keeps a mirrored (negative-scale) limb from twisting backward on export', async () => {

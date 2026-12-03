@@ -11,7 +11,7 @@ import {
 } from './posing.js'
 import { POSE_FORMAT } from './poses.js'
 import {
-  poseFromBVHText, stop as stopAnimation, exportClipJSON, addGeneratedClip, selectClip,
+  poseFromBVHText, pause as pauseAnimation, exportClipJSON, addGeneratedClip, selectClip,
   getLibraryRig, prepareLibraryClip, retargetLibraryPose, beginLibraryMapping, beginBVHTextMapping,
 } from './animation.js'
 import { importBVHAuto } from './scene.js'
@@ -31,7 +31,8 @@ import { fingerInfo } from './fingers.js'
 import { animationThumbFromClipJSON, bodyThumb, handThumbFromBones } from './poseThumb.js'
 import { loadPresetPoseText, loadPresetText } from './poseLibraryPresets.js'
 import { bvhInfo } from './bvhText.js'
-import { putEntry } from './poseLibraryStore.js'
+import { cleanTypeName, putEntry } from './poseLibraryStore.js'
+import { libraryRigsMatch } from './libraryRetarget.js'
 
 // ---------------------------------------------------------------------------
 // What the Pose Library does to the character: apply a saved or preset pose / hand pose / clip, and save what is on
@@ -69,10 +70,10 @@ function requireHands(side) {
 // Playback owns the bones while it runs, so a pose put on top of it would be overwritten next frame.
 function stopPlaybackForPosing() {
   const s = useStore.getState()
-  if (s.playback !== 'stopped') {
-    stopAnimation()
-    s.setPlayback('stopped')
-    s.setCurrentTime(0)
+  // Pause, never stop: stopping resets the rig to its rest pose (T-pose), wiping the frame being edited.
+  if (s.playback === 'playing') {
+    pauseAnimation()
+    s.setPlayback('paused')
   }
 }
 
@@ -110,6 +111,14 @@ export async function beginManualRetarget(entry) {
 // Resolves with { applied, skipped, label }.
 export async function applyBodyEntry(entry, { keepHands = true, slots = null } = {}) {
   let bones
+  let positionOffsets
+  if (entry.source !== 'preset' && entry.data.positionOffsets) {
+    const sameRig = !slots && libraryRigsMatch(entry.data.rig, getLibraryRig())
+    if (!sameRig && Object.keys(entry.data.positionOffsets).length) {
+      throw new Error('This pose contains hip movement and can only be applied to its original rig.')
+    }
+    if (sameRig) positionOffsets = entry.data.positionOffsets
+  }
   if (entry.source === 'preset') {
     const text = await loadPresetPoseText(entry)
     bones = await poseFromBVHText(text, entry.name, { slots })
@@ -129,7 +138,7 @@ export async function applyBodyEntry(entry, { keepHands = true, slots = null } =
     throw new Error('This older library pose has no source rig and cannot be retargeted. Save it again from its original character.')
   }
   stopPlaybackForPosing()
-  const { applied, missing } = applyPose({ format: POSE_FORMAT, bones })
+  const { applied, missing } = applyPose({ format: POSE_FORMAT, bones, ...(positionOffsets ? { positionOffsets } : {}) })
   return { applied, skipped: missing.length, label: entry.name }
 }
 
@@ -167,7 +176,7 @@ export async function applyAnimationEntry(entry, { slots = null } = {}) {
     let base = entry.name
     let n = 2
     while (s.importedClipNames.includes(base)) base = `${entry.name} (${n++})`
-    const { name } = await importBVHAuto(new File([text], `${base}.bvh`), slots ? { slots } : undefined)
+    const { name } = await importBVHAuto(new File([text], `${base}.bvh`), { ...(slots ? { slots } : {}), preserveFootRest: true })
     return { name, label: entry.name }
   }
   const { clip, retargeted } = prepareLibraryClip(entry.data.clip, entry.data.rig, { slots })
@@ -176,7 +185,7 @@ export async function applyAnimationEntry(entry, { slots = null } = {}) {
   s.addImportedClipName(name)
   s.setPlaybackSource('clip')
   s.setActiveClipName(name)
-  const d = selectClip(name, { loop: s.loop, speed: s.speed }, useStore.getState().animData)
+  const d = selectClip(name, { loop: s.loop, speed: s.speed, inPlace: s.removeClipMovement }, useStore.getState().animData)
   s.setDuration(d)
   s.setCurrentTime(0)
   s.setPlayback('paused')
@@ -217,8 +226,13 @@ function cleanName(name, fallback) {
   return n || fallback
 }
 
-// Save the character's current pose. Resolves with the stored entry.
-export async function saveCurrentBodyPose(name) {
+function typeField(category) {
+  const clean = cleanTypeName(category)
+  return clean ? { category: clean } : {}
+}
+
+// Save the character's current pose (filed under `category`, a type, when given). Resolves with the stored entry.
+export async function saveCurrentBodyPose(name, category) {
   const pose = getPose()
   if (!Object.keys(pose.bones).length) throw new Error('Load a character first.')
   const bones = getPoseBones()
@@ -226,13 +240,14 @@ export async function saveCurrentBodyPose(name) {
   return putEntry({
     kind: 'body',
     name: cleanName(name, 'My pose'),
+    ...typeField(category),
     thumb: bodyThumb(bones),
-    data: { bones: pose.bones, rig: getLibraryRig() },
+    data: { bones: pose.bones, positionOffsets: pose.positionOffsets, rig: getLibraryRig() },
   })
 }
 
 // Save the current left or right hand. Resolves with the stored entry.
-export async function saveCurrentHandPose(side, name) {
+export async function saveCurrentHandPose(side, name, category) {
   const rig = getHandRigs().find((r) => r.side === side)
   if (!rig) throw new Error(side === 'L' ? 'This character has no left hand with fingers.' : 'This character has no right hand with fingers.')
   const pose = captureHandPose(rig)
@@ -240,18 +255,20 @@ export async function saveCurrentHandPose(side, name) {
   return putEntry({
     kind: 'hand',
     name: cleanName(name, side === 'L' ? 'My left hand' : 'My right hand'),
+    ...typeField(category),
     thumb: handThumbFromBones(getPoseBones(), getBoneRestQuaternion, side),
     data: { poses: { [side]: pose } },
   })
 }
 
 // Save the clip with this name (it must be one of the character's clips). Resolves with the stored entry.
-export async function saveClipToLibrary(clipName, name) {
+export async function saveClipToLibrary(clipName, name, category) {
   const json = exportClipJSON(clipName)
   if (!json) throw new Error('Pick a clip first.')
   return putEntry({
     kind: 'animation',
     name: cleanName(name, clipName),
+    ...typeField(category),
     thumb: animationThumbFromClipJSON(json, getPoseBones()),
     data: { clip: json, rig: getLibraryRig() },
   })

@@ -49,6 +49,8 @@ import {
   setRotationSnapDeg,
   setPosingEnabled,
   setBoneGizmoMode,
+  setLockHipMovement,
+  setHipMovementMode,
   setBoneViewMode,
   setShowAllPartHighlights,
   setIgnorePhysicsParts,
@@ -237,6 +239,7 @@ function Viewport() {
   const containerRef = useRef(null)
   const emptyModelInputRef = useRef(null)
   const [dragOver, setDragOver] = useState(false)
+  const [mirrorOpen, setMirrorOpen] = useState(false)
   const [symmetriseOpen, setSymmetriseOpen] = useState(false)
   const [meshSymOpen, setMeshSymOpen] = useState(false)
   const [meshSymMsg, setMeshSymMsg] = useState('')
@@ -480,6 +483,16 @@ function Viewport() {
   useEffect(() => {
     setBoneGizmoMode(boneGizmoMode)
   }, [boneGizmoMode])
+
+  const lockHipMovement = useStore((s) => s.lockHipMovement)
+  useEffect(() => {
+    setLockHipMovement(lockHipMovement)
+  }, [lockHipMovement])
+
+  const hipMovementMode = useStore((s) => s.hipMovementMode)
+  useEffect(() => {
+    setHipMovementMode(hipMovementMode)
+  }, [hipMovementMode])
 
   useEffect(() => {
     setBonesVisible(true)
@@ -738,6 +751,7 @@ function Viewport() {
             if (s.selectedIkPinId != null) s.setSelectedIkPinId(null)
             if (e.shiftKey || e.ctrlKey || e.metaKey) s.toggleObjectSelection(hitId, true)
             else s.setSelectedObjectId(hitId)
+            selectObjects(useStore.getState().selectedObjectIds)
           }
           return
         }
@@ -751,6 +765,7 @@ function Viewport() {
           if (s.selectedIkPinId != null) s.setSelectedIkPinId(null)
           if (e.shiftKey || e.ctrlKey || e.metaKey) s.toggleObjectSelection(hitId, true)
           else s.setSelectedObjectId(hitId)
+          selectObjects(useStore.getState().selectedObjectIds)
           return
         }
       }
@@ -981,15 +996,30 @@ function Viewport() {
         <div className="pose-toolbar" aria-label="Whole pose actions">
           <button
             className="pose-toolbar-btn"
-            title="Swap the character's left and right pose, including arms and legs"
-            onClick={() => mirrorPose()}
+            title="Choose which part of the pose to mirror"
+            aria-expanded={mirrorOpen}
+            onClick={() => { setMirrorOpen((open) => !open); setSymmetriseOpen(false) }}
           >
             Mirror
           </button>
+          {mirrorOpen && (
+            <div className="symmetrise-menu mirror-menu" role="menu" aria-label="Mirror pose options">
+              {[
+                ['whole', 'Mirror whole pose'],
+                ['upper', 'Mirror upper body'],
+                ['lower', 'Mirror lower body'],
+              ].map(([region, label]) => (
+                <button key={region} onClick={() => {
+                  if (mirrorPose(region) < 0) setLoadNotice(`Couldn't identify the ${region} body bones on this rig.`)
+                  setMirrorOpen(false)
+                }}>{label}</button>
+              ))}
+            </div>
+          )}
           <button
             className="pose-toolbar-btn"
             title="Make the whole character symmetrical, including centre bones like the chest"
-            onClick={() => setSymmetriseOpen((open) => !open)}
+            onClick={() => { setSymmetriseOpen((open) => !open); setMirrorOpen(false) }}
           >
             Symmetrise
           </button>

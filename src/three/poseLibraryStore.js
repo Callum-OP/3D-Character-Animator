@@ -7,8 +7,8 @@
 // is there to keep them safe (itch.io can clear browser storage).
 //
 // An entry:
-//   { id, kind: 'body' | 'hand' | 'animation', name, createdAt, thumb: { segs }, data }
-//     body:      data = { bones: { boneName: [x, y, z, w] }, rig }                 (a pose-v1 pose)
+//   { id, kind: 'body' | 'hand' | 'animation', name, category?, createdAt, thumb: { segs }, data }
+//     body:      data = { bones: { boneName: [x, y, z, w] }, positionOffsets?, rig } (a pose-v1 pose)
 //     hand:      data = { poses: { L?: hand-v1 pose, R?: hand-v1 pose } }          (see handPose.js)
 //     animation: data = { clip: <wrapped clip JSON from animation.js>, rig }
 // ---------------------------------------------------------------------------
@@ -17,7 +17,7 @@ const DB_NAME = 'animare-pose-library'
 const DB_VERSION = 2
 const STORE = 'entries'
 const THUMB_STORE = 'rendered-thumbs'
-const THUMB_CACHE_VERSION = 'base-rigged-v8'
+const THUMB_CACHE_VERSION = 'base-rigged-v12'
 export const LIBRARY_FILE_FORMAT = 'animare-pose-library-v1'
 
 const memory = new Map()
@@ -115,10 +115,109 @@ export async function renameEntry(id, name) {
   return putEntry({ ...entry, name })
 }
 
+// ---- Pose types ------------------------------------------------------------------------------------------
+// Types are the groups (Standing, Sitting, …) the library can be filtered by. The presets get theirs from their folder;
+// the user can add their own for each kind of entry and file what they save under them. A saved entry keeps its type in
+// `entry.category`. The list of types the user made is small and lives in localStorage (in memory when that is blocked).
+
+const TYPES_KEY = 'animare-pose-library-types'
+const KINDS = ['body', 'hand', 'animation']
+let memoryTypes = null
+
+function readTypes() {
+  let stored = null
+  let usable = false
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(TYPES_KEY)
+      usable = true
+      stored = raw ? JSON.parse(raw) : null
+    }
+  } catch {
+    // unreadable or blocked
+  }
+  if (!usable) stored = memoryTypes // storage is not available: what this session knows
+  const out = {}
+  for (const kind of KINDS) out[kind] = Array.isArray(stored?.[kind]) ? stored[kind].filter((t) => typeof t === 'string' && t) : []
+  return out
+}
+
+function writeTypes(types) {
+  memoryTypes = types
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(TYPES_KEY, JSON.stringify(types))
+  } catch {
+    // blocked: it stays for this session
+  }
+}
+
+export function cleanTypeName(name) {
+  return String(name || '').replace(/\s+/g, ' ').trim().slice(0, 30)
+}
+
+const sameType = (a, b) => a.toLocaleLowerCase() === b.toLocaleLowerCase()
+
+// The types the user made for one kind of entry.
+export function listTypes(kind) {
+  return readTypes()[kind] || []
+}
+
+// Add a type. `known` are other type names that already exist (the presets'), so "sitting" does not become a second
+// "Sitting". Resolves with the name to use ('' when there is nothing to add).
+export function addType(kind, name, known = []) {
+  const clean = cleanTypeName(name)
+  if (!clean || !KINDS.includes(kind)) return ''
+  const types = readTypes()
+  const existing = [...types[kind], ...known].find((t) => sameType(t, clean))
+  if (existing) {
+    if (!types[kind].some((t) => sameType(t, existing)) && !known.includes(existing)) types[kind].push(existing)
+    return existing
+  }
+  types[kind].push(clean)
+  writeTypes(types)
+  return clean
+}
+
+// File one entry under a type (or under none, with an empty name).
+export async function setEntryCategory(id, category) {
+  const entry = (await listEntries()).find((e) => e.id === id)
+  if (!entry) return null
+  const clean = cleanTypeName(category)
+  const next = { ...entry }
+  if (clean) next.category = clean
+  else delete next.category
+  return putEntry(next)
+}
+
+// Rename a type everywhere it is used. Resolves with the new name ('' if nothing changed).
+export async function renameType(kind, from, to) {
+  const clean = cleanTypeName(to)
+  if (!clean || sameType(clean, from) && clean === from) return ''
+  const types = readTypes()
+  if (types[kind].some((t) => sameType(t, clean) && !sameType(t, from))) return '' // already taken
+  types[kind] = types[kind].map((t) => (t === from ? clean : t))
+  writeTypes(types)
+  for (const entry of await listEntries(kind)) if (entry.category === from) await putEntry({ ...entry, category: clean })
+  return clean
+}
+
+// Remove a type. Entries filed under it are kept, just without a type.
+export async function deleteType(kind, name) {
+  const types = readTypes()
+  types[kind] = types[kind].filter((t) => t !== name)
+  writeTypes(types)
+  for (const entry of await listEntries(kind)) {
+    if (entry.category !== name) continue
+    const next = { ...entry }
+    delete next.category
+    await putEntry(next)
+  }
+}
+
 // ---- Library files (back up / move to another browser) ----------------------
 
 export async function exportLibraryJSON() {
-  return { format: LIBRARY_FILE_FORMAT, exportedAt: Date.now(), entries: await listEntries() }
+  return { format: LIBRARY_FILE_FORMAT, exportedAt: Date.now(), entries: await listEntries(), types: readTypes() }
 }
 
 // Add the entries of an exported library. Entries that are already here (same id) are left alone; returns how many were added.
@@ -126,6 +225,7 @@ export async function importLibraryJSON(json) {
   if (!json || json.format !== LIBRARY_FILE_FORMAT || !Array.isArray(json.entries)) {
     throw new Error('This is not a Pose Library file.')
   }
+  for (const kind of KINDS) for (const t of json.types?.[kind] || []) addType(kind, t)
   const have = new Set((await listEntries()).map((e) => e.id))
   let added = 0
   for (const entry of json.entries) {
@@ -170,6 +270,7 @@ export async function putRenderedThumb(id, blob) {
 
 // Test hook: forget everything held in memory and try IndexedDB again.
 export function resetLibraryStoreForTest() {
+  memoryTypes = null
   memory.clear()
   memoryThumbs.clear()
   persistent = true

@@ -1121,10 +1121,19 @@ export function resyncObjectGizmo() {
     if (o.pivot) o.pivot.visible = false
   }
   if (!isLiveRoot(o.selected)) o.selected = null
-  if (!o.enabled) o.transform.detach()
-  else if (o.pivotRoots.length > 1 && o.pivot) o.transform.attach(o.pivot)
-  else if (o.selected) o.transform.attach(o.selected)
-  else o.transform.detach()
+  const target = !o.enabled
+    ? null
+    : o.pivotRoots.length > 1 && o.pivot
+      ? o.pivot
+      : o.selected
+  // Do not re-run attach() on the same target every animation frame: Three's
+  // TransformControls attach path resets its live drag state. Re-attaching is
+  // only needed when selection/eligibility actually changed.
+  if (target) {
+    if (o.transform.object !== target) o.transform.attach(target)
+  } else if (o.transform.object) {
+    o.transform.detach()
+  }
   o.requestRender()
 }
 

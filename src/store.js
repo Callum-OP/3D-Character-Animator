@@ -5,7 +5,7 @@ import { create } from 'zustand'
 import { setUndoHistoryLimit } from './three/undoHistory.js'
 import { DEFAULT_NIGHT, normalizeNight, DEFAULT_SHADOWS, normalizeShadows, shadowStyleValues, shadowsFromLegacy } from './three/shadowSettings.js'
 import { normalizeVideoFps } from './three/exportSize.js'
-import { keyBone, keyTransform } from './three/carryEdits.js'
+import { keyBone, keyRoot, keyTransform, replaceFlags } from './three/carryEdits.js'
 
 // These are app-wide preferences rather than project content. They are kept
 // in their own local-storage record so opening a project cannot overwrite the
@@ -927,6 +927,8 @@ export const useStore = create((set) => ({
   setShowPhysicsPartsOnly: (showPhysicsPartsOnly) => set({ showPhysicsPartsOnly }),
   rotationSnap: false, // rotate in 15° steps (hold Shift for the opposite)
   limbLimits: true, // keep new poses (and the ragdoll) inside natural joint ranges
+  lockHipMovement: false,
+  hipMovementMode: 'limit',
   poseClipboard: null, // a copied pose ({ format:'pose-v1', bones:{...} }) for paste
   // Bumped by the posing engine on every pose edit (gizmo drag, undo, reset…)
   // so the rotation sliders can re-read the selected bone's angles.
@@ -935,6 +937,8 @@ export const useStore = create((set) => ({
   setPoseClipboard: (poseClipboard) => set({ poseClipboard }),
   setRotationSnap: (rotationSnap) => set({ rotationSnap }),
   setLimbLimits: (limbLimits) => set({ limbLimits }),
+  setLockHipMovement: (lockHipMovement) => set({ lockHipMovement }),
+  setHipMovementMode: (mode) => set({ hipMovementMode: mode === 'follow' ? 'follow' : 'limit' }),
   bumpPoseVersion: () => set((s) => ({ poseVersion: s.poseVersion + 1 })),
 
   // Pose (bone) mode's gizmo: 'rotate' is plain FK; 'translate' is an IK move
@@ -1464,6 +1468,10 @@ export const useStore = create((set) => ({
   // is at frame 20 carries every step after it along, instead of leaving
   // them planted where they were.
   rippleRootEdit: false,
+  // "Replace edits forward": instead of carrying the change, every later key takes the new value outright.
+  // Scope is 'movement' (position + facing), 'pose' (joint rotations) or 'both'. Off whenever carrying is on.
+  replaceEditsForward: false,
+  replaceEditsScope: 'both',
   // When true, dragging the character with the move gizmo while building a
   // "Make your own" clip automatically records a root keyframe at the
   // playhead — no need to remember to press "Keyframe position" afterwards.
@@ -1484,7 +1492,11 @@ export const useStore = create((set) => ({
     set((s) => ({ importedClipNames: s.importedClipNames.filter((n) => n !== name) })),
   setLoop: (loop) => set({ loop }),
   setSpeed: (speed) => set({ speed }),
-  setRippleRootEdit: (rippleRootEdit) => set({ rippleRootEdit }),
+  setRippleRootEdit: (rippleRootEdit) =>
+    set((s) => ({ rippleRootEdit, replaceEditsForward: rippleRootEdit ? false : s.replaceEditsForward })),
+  setReplaceEditsForward: (replaceEditsForward) =>
+    set((s) => ({ replaceEditsForward, rippleRootEdit: replaceEditsForward ? false : s.rippleRootEdit })),
+  setReplaceEditsScope: (replaceEditsScope) => set({ replaceEditsScope }),
   setAutoKeyMovement: (autoKeyMovement) => set({ autoKeyMovement }),
   setDuration: (duration) => set({ duration }),
   setCurrentTime: (currentTime) => set({ currentTime }),
@@ -1613,6 +1625,8 @@ export const useStore = create((set) => ({
   addRootKeyframe: (time, pos, quat, rippleAfter = false) =>
     set((s) => {
       const existing = s.animData.root || []
+      const flags = replaceFlags(s.replaceEditsForward, s.replaceEditsScope)
+      if (flags) return { animData: { ...s.animData, root: keyRoot(existing, time, { pos, quat }, flags) } }
       let root = existing.filter((k) => k.time !== time)
       if (rippleAfter) {
         const before = sampleRootPosAt(existing, time)
@@ -1738,7 +1752,7 @@ export const useStore = create((set) => ({
   // of this bone the same change the bone just got compared with what the animation had at this time.
   addKeyframe: (name, time, quat, carryAfter = false) =>
     set((s) => {
-      const keys = keyBone(s.animData.tracks[name], time, quat, null, carryAfter)
+      const keys = keyBone(s.animData.tracks[name], time, quat, null, carryAfter, replaceFlags(s.replaceEditsForward, s.replaceEditsScope))
       return { animData: { ...s.animData, tracks: { ...s.animData.tracks, [name]: keys } } }
     }),
 
@@ -1747,8 +1761,9 @@ export const useStore = create((set) => ({
   addKeyframesAtTime: (list, time, carryAfter = false) =>
     set((s) => {
       const tracks = { ...s.animData.tracks }
+      const flags = replaceFlags(s.replaceEditsForward, s.replaceEditsScope)
       for (const { name, quat, pos } of list) {
-        tracks[name] = keyBone(tracks[name], time, quat, pos, carryAfter)
+        tracks[name] = keyBone(tracks[name], time, quat, pos, carryAfter, flags)
       }
       return { animData: { ...s.animData, tracks } }
     }),

@@ -10,7 +10,7 @@ const WATCHED = [
   'rimHardEnabled', 'rimHardIntensity', 'rimHardWidth', 'rimFollowLight', 'rimFollowLightId',
   'lightIntensity', 'lightAzimuth', 'lightElevation', 'defaultLightingEnabled', 'envLightingEnabled', 'envLightingIntensity',
   'outlineEnabled', 'outlineWidth', 'outlineColor', 'outlineOpacity', 'softenEnabled', 'softenAmount',
-  'showGrid', 'showGround', 'limbLimits', 'solidBackground', 'backgroundColor', 'shadows', 'night',
+  'showGrid', 'showGround', 'limbLimits', 'lockHipMovement', 'hipMovementMode', 'solidBackground', 'backgroundColor', 'shadows', 'night',
   'performanceMode', 'performanceBackgroundObjects', 'performanceLowPoly', 'performanceResolution', 'performanceEffects',
   'autoDecimate', 'animFps', 'animDuration', 'boneViewMode', 'stopAtFirstClipEnd',
 ]

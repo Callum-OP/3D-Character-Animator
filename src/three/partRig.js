@@ -545,6 +545,7 @@ export function applyPartRig(model, meshOrMeshes, trisOrSelections, options = {}
   for (const r of meshResults) writeSkin(r.mesh, r.verts, r.newIdx, r.newW)
   model.bones.push(...created)
   if (model.__poseRestQuats) for (const b of created) model.__poseRestQuats.set(b, b.quaternion.clone())
+  if (model.__poseRestPositions) for (const b of created) model.__poseRestPositions.set(b, b.position.clone())
 
   const rootBoneNames = []
   plan.bones.forEach((b, i) => { if (b.parentLocal < 0) rootBoneNames.push(boneNames[i]) })
@@ -645,6 +646,9 @@ function attachEntry(model, entry) {
   }
   model.bones.push(...r.created)
   if (model.__poseRestQuats) for (const b of r.created) model.__poseRestQuats.set(b, b.quaternion.clone())
+  if (model.__poseRestPositions) for (const b of r.created) {
+    if (!model.__poseRestPositions.has(b)) model.__poseRestPositions.set(b, b.position.clone())
+  }
   if (!model.__rigAdds) model.__rigAdds = []
   model.__rigAdds.push(entry)
   model.__rigAdds.sort((a, b) => (a.result?.startIndex ?? Infinity) - (b.result?.startIndex ?? Infinity))

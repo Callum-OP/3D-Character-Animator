@@ -26,6 +26,7 @@ vi.mock('three/examples/jsm/loaders/GLTFLoader.js', () => ({
   },
 }))
 
+vi.mock('../three/clipMovement.js', () => ({ setClipMovementRemoved: vi.fn() }))
 vi.mock('../three/poseLibraryActions.js', () => ({
   applyBodyEntry: vi.fn(),
   applyHandEntry: vi.fn(),

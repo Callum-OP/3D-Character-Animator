@@ -41,6 +41,16 @@ const FIST_DEG = {
 // How far each finger fans out for spread = 1 (degrees about the palm normal; + turns toward the thumb side).
 const FAN_DEG = { index: 14, middle: 4, ring: -6, pinky: -16 }
 
+// A curled thumb has to go OVER the curled index and middle fingers. Rotating it about the same axis as the other
+// fingers drags it through them, so with the fingers curled the thumb is lifted out of the palm first and then bent
+// across: per thumb joint, the direction it swings toward (degrees from "across the palm" up toward "out of the
+// palm") and how far it bends at scale 1. How far a particular hand needs to bend is fitted to its own bones (see
+// fitThumbWrap), because thumbs differ in length and in where they start.
+const THUMB_WRAP = { lift: [50, 5, 20], bend: [35, 45, 25] } // lift[0] is tried at several values, see WRAP_LIFTS
+const WRAP_SCALES = [0.6, 0.7, 0.8, 0.9, 1, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 2]
+const WRAP_LIFTS = [50, 62, 75, 88] // how high the thumb base may be raised out of the palm (degrees)
+const BONE_RADIUS_PER_LENGTH = 0.36 // a finger bone is about this much thick, as a share of its length
+
 export function isHandBone(bone) {
   return !!bone && ((classifyBone(bone.name) || '').startsWith('hand') || looksLikeHand(bone))
 }
@@ -182,6 +192,7 @@ function measureFrame(rig, restQuatOf) {
     handLocal: handW.clone().invert().multiply(frameW), // palm frame in the hand bone's own axes
     bones: new Map(),
     curlAxis: new Map(),
+    tangent: new Map(), // each bone's direction in the palm frame at rest (which way it points)
   }
   for (const chain of Object.values(rig.fingers)) {
     for (const bone of chain) {
@@ -207,6 +218,7 @@ function measureFrame(rig, restQuatOf) {
       let axis = t.clone().cross(toward(finger))
       if (axis.lengthSq() < 1e-8) axis = new THREE.Vector3(1, 0, 0)
       frame.curlAxis.set(bone, axis.normalize())
+      frame.tangent.set(bone, t.clone().normalize())
     })
   }
   rig.frame = frame
@@ -293,8 +305,9 @@ export function handPoseToBoneQuats(rig, pose, amount = 1) {
 // Returned like any stored pose (in the right hand's frame), so it can be applied to either hand.
 export function analyticHandPose(rig, { curl = {}, spread = 0 } = {}) {
   const fingers = {}
+  const curlOf = (finger) => (typeof curl === 'number' ? curl : curl[finger] ?? 0)
   for (const [finger, chain] of Object.entries(rig.fingers)) {
-    const amount = typeof curl === 'number' ? curl : curl[finger] ?? 0
+    const amount = curlOf(finger)
     const table = (finger === 'thumb' ? FIST_DEG.thumb : FIST_DEG.finger)[Math.min(chain.length, 3)]
     fingers[finger] = chain.map((bone, i) => {
       const axis = rig.frame.curlAxis.get(bone)
@@ -309,7 +322,150 @@ export function analyticHandPose(rig, { curl = {}, spread = 0 } = {}) {
       return toArr(isLeft(rig) ? mirrorQ(q) : q)
     })
   }
+  const thumbAmount = curlOf('thumb')
+  if (rig.fingers.thumb?.length === 3 && thumbAmount > 0.05 && curlOf('index') >= 0.5 && curlOf('middle') >= 0.5 &&
+      rig.frame.tangent && rig.fingers.index?.length && rig.fingers.middle?.length) {
+    // thumb over the curled fingers
+    const fit = fitThumbWrap(rig, fingers, curl)
+    fingers.thumb = wrapThumb(rig, fit.scale * thumbAmount, fit.lift)
+  }
   return { format: HAND_POSE_FORMAT, frame: 2, fingers }
+}
+
+// The thumb's three rotations (right-hand frame, like any stored pose) for the wrap, at `scale` times the base bend,
+// with the first joint raised toward `lift` degrees out of the palm.
+function wrapThumb(rig, scale, lift = THUMB_WRAP.lift[0]) {
+  return rig.fingers.thumb.map((bone, i) => {
+    const phi = THREE.MathUtils.degToRad(i === 0 ? lift : THUMB_WRAP.lift[i])
+    const toward = new THREE.Vector3((isLeft(rig) ? 1 : -1) * Math.cos(phi), 0, Math.sin(phi)).normalize()
+    let axis = rig.frame.tangent.get(bone).clone().cross(toward)
+    if (axis.lengthSq() < 1e-8) axis = new THREE.Vector3(1, 0, 0)
+    const q = new THREE.Quaternion().setFromAxisAngle(axis.normalize(), THREE.MathUtils.degToRad(THUMB_WRAP.bend[i] * scale))
+    return toArr(isLeft(rig) ? mirrorQ(q) : q)
+  })
+}
+
+// How high to lift and how far to bend the wrapped thumb on THIS hand: the pose that lays its tip across the middle
+// finger without pushing into any finger. Bones are posed briefly to measure (the same way computeHandFrame measures) and put back;
+// the answer is kept per hand and finger curl, so dragging a slider does not repeat the search.
+function fitThumbWrap(rig, fingerPoses, curl) {
+  const key = ['index', 'middle', 'ring', 'pinky'].map((f) => (typeof curl === 'number' ? curl : curl[f] ?? 0).toFixed(2)).join(',')
+  const cache = rig.frame.wrapScale || (rig.frame.wrapScale = new Map())
+  if (cache.has(key)) return cache.get(key)
+  let best = { scale: 1, lift: THUMB_WRAP.lift[0] }
+  try {
+    best = searchThumbWrap(rig, fingerPoses)
+  } catch {
+    best = { scale: 1, lift: THUMB_WRAP.lift[0] }
+  }
+  cache.set(key, best)
+  return best
+}
+
+function searchThumbWrap(rig, fingerPoses) {
+  const chains = Object.entries(rig.fingers)
+  const bonesByName = new Map()
+  const subtree = []
+  rig.hand.traverse((o) => { if (o.isBone) subtree.push(o) })
+  for (const [, chain] of chains) for (const b of chain) bonesByName.set(b.name, b)
+  const saved = subtree.map((b) => b.quaternion.clone())
+  const pos = (b) => b.getWorldPosition(new THREE.Vector3())
+  const palm = () => rig.hand.getWorldQuaternion(new THREE.Quaternion()).multiply(rig.frame.handLocal).invert()
+  let best = { cost: Infinity, scale: 1, lift: THUMB_WRAP.lift[0] }
+  try {
+    for (const lift of WRAP_LIFTS) for (const scale of WRAP_SCALES) {
+      const pose = { format: HAND_POSE_FORMAT, frame: 2, fingers: { ...fingerPoses, thumb: wrapThumb(rig, scale, lift) } }
+      for (const [name, q] of Object.entries(handPoseToBoneQuats(rig, pose, 1))) bonesByName.get(name)?.quaternion.fromArray(q)
+      rig.hand.updateWorldMatrix(false, true)
+      const handPos = pos(rig.hand)
+      const toPalm = palm()
+      // capsules: [from, to, radius] per bone segment, in palm-frame coordinates
+      const segs = []
+      for (const [finger, chain] of chains) {
+        const pts = chain.map((b) => pos(b).sub(handPos).applyQuaternion(toPalm))
+        const tipBone = distinctBoneChildren(chain[chain.length - 1])[0]
+        if (tipBone) pts.push(pos(tipBone).sub(handPos).applyQuaternion(toPalm))
+        else if (pts.length > 1) pts.push(pts[pts.length - 1].clone().multiplyScalar(2).sub(pts[pts.length - 2]))
+        for (let i = 0; i + 1 < pts.length; i++) {
+          segs.push({ finger, i, a: pts[i], b: pts[i + 1], r: BONE_RADIUS_PER_LENGTH * pts[i].distanceTo(pts[i + 1]) })
+        }
+      }
+      const thumbSegs = segs.filter((sg) => sg.finger === 'thumb' && sg.i >= 1)
+      const others = segs.filter((sg) => sg.finger !== 'thumb')
+      let pen = -Infinity
+      for (const t of thumbSegs) for (const o of others) {
+        const rsum = t.r + o.r
+        if (rsum > 1e-9) pen = Math.max(pen, (rsum - segmentDistance(t.a, t.b, o.a, o.b)) / rsum)
+      }
+      // where the thumb tip lies across the hand: 0 = over the index knuckle, 1 = over the middle knuckle
+      const tip = thumbSegs[thumbSegs.length - 1]?.b
+      const idx = pos(rig.fingers.index[0]).sub(handPos).applyQuaternion(toPalm)
+      const mid = pos(rig.fingers.middle[0]).sub(handPos).applyQuaternion(toPalm)
+      const span = mid.clone().sub(idx)
+      const across = tip && span.lengthSq() > 1e-12 ? tip.clone().sub(idx).dot(span) / span.lengthSq() : 1.2
+      // the thumb has to lie OVER the curled index and middle fingers (further out of the palm than they reach), not
+      // be tucked in under them
+      let fingerTop = -Infinity
+      for (const sg of segs) {
+        if (sg.finger === 'index' || sg.finger === 'middle') fingerTop = Math.max(fingerTop, sg.a.z, sg.b.z)
+      }
+      const thumbSize = thumbSegs.length ? thumbSegs[thumbSegs.length - 1].r : 0.01
+      const under = tip && Number.isFinite(fingerTop) ? Math.max(0, fingerTop - tip.z) / Math.max(thumbSize, 1e-6) : 0
+      // no clipping first, then over the fingers with the tip across the middle finger, then the gentlest move
+      // ...and it should not be dragged back toward the wrist the way the other fingers curl
+      const thumbBase = pos(rig.fingers.thumb[0]).sub(handPos).applyQuaternion(toPalm)
+      const thumbLength = thumbSegs.reduce((sum, sg) => sum + sg.a.distanceTo(sg.b), 0) || 1
+      const retreat = tip ? Math.max(0, 0.4 * thumbLength - (tip.y - thumbBase.y)) / thumbLength : 0
+      // ...and it should fold toward the pinky side, not away from it (+x is the pinky side on a left hand, -x on a right)
+      const sign = isLeft(rig) ? 1 : -1
+      const thumbMid = pos(rig.fingers.thumb[1]).sub(handPos).applyQuaternion(toPalm)
+      const outward = Math.max(0, 0.06 * thumbLength - (thumbMid.x - thumbBase.x) * sign) / thumbLength
+      // (resting lightly against the fingers: no overlap, and not floating away from them either)
+      const cost = 8 * Math.max(0, pen - 0.04) + 1.5 * Math.max(0, -0.15 - pen) + 2 * under + 2 * retreat + 4 * outward + Math.abs(across - 1.2) * 0.5 + 0.01 * scale + 0.002 * (lift - WRAP_LIFTS[0])
+      if (cost < best.cost) best = { cost, scale, lift }
+    }
+  } finally {
+    subtree.forEach((b, i) => b.quaternion.copy(saved[i]))
+    rig.hand.updateWorldMatrix(false, true)
+  }
+  return { scale: best.scale, lift: best.lift }
+}
+
+// Closest distance between segments p1-q1 and p2-q2 (either may be a point).
+function segmentDistance(p1, q1, p2, q2) {
+  const d1 = q1.clone().sub(p1)
+  const d2 = q2.clone().sub(p2)
+  const r = p1.clone().sub(p2)
+  const a = d1.dot(d1)
+  const e = d2.dot(d2)
+  const f = d2.dot(r)
+  const EPS = 1e-12
+  let s
+  let t
+  if (a <= EPS && e <= EPS) return p1.distanceTo(p2)
+  if (a <= EPS) {
+    s = 0
+    t = THREE.MathUtils.clamp(f / e, 0, 1)
+  } else {
+    const c = d1.dot(r)
+    if (e <= EPS) {
+      t = 0
+      s = THREE.MathUtils.clamp(-c / a, 0, 1)
+    } else {
+      const b = d1.dot(d2)
+      const denom = a * e - b * b
+      s = denom > EPS ? THREE.MathUtils.clamp((b * f - c * e) / denom, 0, 1) : 0
+      t = (b * s + f) / e
+      if (t < 0) {
+        t = 0
+        s = THREE.MathUtils.clamp(-c / a, 0, 1)
+      } else if (t > 1) {
+        t = 1
+        s = THREE.MathUtils.clamp((b - c) / a, 0, 1)
+      }
+    }
+  }
+  return p1.clone().addScaledVector(d1, s).distanceTo(p2.clone().addScaledVector(d2, t))
 }
 
 // The named basics shown at the top of the Hand tab.

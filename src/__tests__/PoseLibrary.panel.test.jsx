@@ -18,12 +18,14 @@ vi.mock('../three/poseLibraryActions.js', () => ({
   ],
   beginHandAdjust: vi.fn(), setHandCurl: vi.fn(), endHandAdjust: vi.fn(),
 }))
+vi.mock('../three/clipMovement.js', () => ({ setClipMovementRemoved: vi.fn() }))
 vi.mock('../three/poseLibraryPresets.js', () => ({ listPresets: () => [], presetThumb: async () => ({ segs: [] }) }))
 
 const PoseLibrary = (await import('../panels/PoseLibrary.jsx')).default
 const actions = await import('../three/poseLibraryActions.js')
 const store = await import('../three/poseLibraryStore.js')
 const { useStore } = await import('../store.js')
+const clipSwitch = await import('../three/clipMovement.js')
 
 beforeEach(async () => {
   cleanup()
@@ -59,7 +61,7 @@ describe('Pose Library panel', () => {
     render(<PoseLibrary />)
     fireEvent.click(await screen.findByTitle('Apply “Wave”'))
     await waitFor(() => expect(actions.applyBodyEntry).toHaveBeenCalled())
-    expect(actions.applyBodyEntry.mock.calls[0][1]).toEqual({ keepHands: true })
+    expect(actions.applyBodyEntry.mock.calls[0][1]).toEqual({ keepHands: false })
     expect(await screen.findByText(/Applied “Wave”/)).toBeTruthy()
   })
 
@@ -164,7 +166,7 @@ describe('Pose Library panel', () => {
       await waitFor(() => expect(actions.applyBodyEntry).toHaveBeenCalled())
       const [entry, opts] = actions.applyBodyEntry.mock.calls.at(-1)
       expect(entry.name).toBe('Wave')
-      expect(opts.keepHands).toBe(true)
+      expect(opts.keepHands).toBe(false)
       expect(opts.slots[0]).toMatchObject({ key: 'hips', target: 'mixamorig:Hips', source: 'Spine' })
       await waitFor(() => expect(screen.queryByText(/bones → this rig/)).toBeNull())
       expect(await screen.findByText(/with your bone mapping/)).toBeTruthy()
@@ -193,5 +195,56 @@ describe('Pose Library panel', () => {
       expect(await screen.findByText(/no source rig/)).toBeTruthy()
       expect(screen.queryByText(/bones → this rig/)).toBeNull()
     })
+  })
+  it('offers Keep movement on the Animation tab only, on by default, and it flips the shared setting', async () => {
+    useStore.setState({ poseLibraryTab: 'body', removeClipMovement: false })
+    const { unmount } = render(<PoseLibrary />)
+    await screen.findByText('Save current pose')
+    expect(screen.queryByLabelText(/Keep movement/)).toBeNull()
+    unmount()
+    useStore.setState({ poseLibraryTab: 'animation', removeClipMovement: false })
+    render(<PoseLibrary onOpenPoseFinder={() => {}} />)
+    const box = await screen.findByLabelText(/Keep movement/)
+    expect(box.checked).toBe(true)
+    fireEvent.click(box)
+    expect(clipSwitch.setClipMovementRemoved).toHaveBeenLastCalledWith(true) // movement removed = Keep movement off
+  })
+
+  it('shows Keep movement off when the clips are set to play on the spot', async () => {
+    useStore.setState({ poseLibraryTab: 'animation', removeClipMovement: true })
+    render(<PoseLibrary onOpenPoseFinder={() => {}} />)
+    expect((await screen.findByLabelText(/Keep movement/)).checked).toBe(false)
+  })
+
+  it('files what you save under the chosen type, including a new one', async () => {
+    store.addType('body', 'Dance')
+    useStore.setState({ poseLibraryTab: 'body' })
+    render(<PoseLibrary />)
+    const picker = await screen.findByLabelText('Type to file what you save under')
+    expect([...picker.options].map((o) => o.value)).toEqual(['', 'Dance', '__new__'])
+    fireEvent.change(picker, { target: { value: 'Dance' } })
+    fireEvent.click(screen.getByText('Save current pose'))
+    await waitFor(() => expect(actions.saveCurrentBodyPose).toHaveBeenLastCalledWith(undefined, 'Dance'))
+    // a brand-new type
+    fireEvent.change(picker, { target: { value: '__new__' } })
+    const input = await screen.findByPlaceholderText('Name for the new type')
+    fireEvent.change(input, { target: { value: 'Mime' } })
+    fireEvent.click(screen.getByText('Add type'))
+    await waitFor(() => expect(store.listTypes('body')).toEqual(['Dance', 'Mime']))
+    fireEvent.click(screen.getByText('Save current pose'))
+    await waitFor(() => expect(actions.saveCurrentBodyPose).toHaveBeenLastCalledWith(undefined, 'Mime'))
+  })
+
+  it('lists your own types as filters and moves a saved pose between types from its menu', async () => {
+    store.addType('body', 'Dance')
+    await store.putEntry({ kind: 'body', name: 'Spin', thumb: { segs: [[10, 10, 50, 50]] }, data: { bones: {} } })
+    useStore.setState({ poseLibraryTab: 'body' })
+    render(<PoseLibrary />)
+    await screen.findByTitle('Apply “Spin”')
+    expect(screen.getByRole('button', { name: 'Dance' })).toBeTruthy()
+    fireEvent.contextMenu(screen.getByTitle('Apply “Spin”'))
+    const matches = await screen.findAllByText('Dance') // the filter chip, then the menu entry
+    fireEvent.click(matches[matches.length - 1])
+    await waitFor(async () => expect((await store.listEntries()).find((e) => e.name === 'Spin').category).toBe('Dance'))
   })
 })

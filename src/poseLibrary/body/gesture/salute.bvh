@@ -1,0 +1,368 @@
+HIERARCHY
+ROOT Hips
+{
+	OFFSET 0.000000 0.000000 0.000000
+	CHANNELS 6 Xposition Yposition Zposition Zrotation Xrotation Yrotation
+	JOINT LeftUpLeg
+	{
+		OFFSET 0.057299 -0.045661 0.028281
+		CHANNELS 3 Zrotation Xrotation Yrotation
+		JOINT LeftLeg
+		{
+			OFFSET 0.008586 -0.428777 -0.033370
+			CHANNELS 3 Zrotation Xrotation Yrotation
+			JOINT LeftFoot
+			{
+				OFFSET 0.007572 -0.365254 -0.005460
+				CHANNELS 3 Zrotation Xrotation Yrotation
+				JOINT LeftToeBase
+				{
+					OFFSET -0.000000 -0.052040 0.177663
+					CHANNELS 3 Zrotation Xrotation Yrotation
+					End Site
+					{
+						OFFSET -0.000000 -0.011244 0.038387
+					}
+				}
+			}
+		}
+	}
+	JOINT RightUpLeg
+	{
+		OFFSET -0.057299 -0.045661 0.028281
+		CHANNELS 3 Zrotation Xrotation Yrotation
+		JOINT RightLeg
+		{
+			OFFSET -0.008586 -0.428777 -0.033370
+			CHANNELS 3 Zrotation Xrotation Yrotation
+			JOINT RightFoot
+			{
+				OFFSET -0.007572 -0.365254 -0.005460
+				CHANNELS 3 Zrotation Xrotation Yrotation
+				JOINT RightToeBase
+				{
+					OFFSET 0.000000 -0.052040 0.177663
+					CHANNELS 3 Zrotation Xrotation Yrotation
+					End Site
+					{
+						OFFSET 0.000000 -0.011244 0.038387
+					}
+				}
+			}
+		}
+	}
+	JOINT Spine
+	{
+		OFFSET 0.000000 0.096962 0.004733
+		CHANNELS 3 Zrotation Xrotation Yrotation
+		JOINT Spine1
+		{
+			OFFSET 0.000000 0.113446 0.005538
+			CHANNELS 3 Zrotation Xrotation Yrotation
+			JOINT Spine2
+			{
+				OFFSET 0.000000 0.128960 0.006295
+				CHANNELS 3 Zrotation Xrotation Yrotation
+				JOINT LeftShoulder
+				{
+					OFFSET 0.040285 0.130927 -0.000533
+					CHANNELS 3 Zrotation Xrotation Yrotation
+					JOINT LeftArm
+					{
+						OFFSET 0.081790 -0.029473 -0.015497
+						CHANNELS 3 Zrotation Xrotation Yrotation
+						JOINT LeftForeArm
+						{
+							OFFSET 0.241343 -0.006405 -0.003194
+							CHANNELS 3 Zrotation Xrotation Yrotation
+							JOINT LeftHand
+							{
+								OFFSET 0.283315 0.000177 -0.000382
+								CHANNELS 3 Zrotation Xrotation Yrotation
+								JOINT LeftHandIndex1
+								{
+									OFFSET 0.121292 0.000683 0.025723
+									CHANNELS 3 Zrotation Xrotation Yrotation
+									JOINT LeftHandIndex2
+									{
+										OFFSET 0.027847 0.002058 0.000517
+										CHANNELS 3 Zrotation Xrotation Yrotation
+										JOINT LeftHandIndex3
+										{
+											OFFSET 0.024215 0.000781 0.000449
+											CHANNELS 3 Zrotation Xrotation Yrotation
+											JOINT LeftHandIndex4
+											{
+												OFFSET 0.021280 0.000687 0.000394
+												CHANNELS 3 Zrotation Xrotation Yrotation
+												End Site
+												{
+													OFFSET 0.039972 0.001290 0.000741
+												}
+											}
+										}
+									}
+								}
+								JOINT LeftHandMiddle1
+								{
+									OFFSET 0.121641 0.002319 0.004057
+									CHANNELS 3 Zrotation Xrotation Yrotation
+									JOINT LeftHandMiddle2
+									{
+										OFFSET 0.030448 0.001781 0.000565
+										CHANNELS 3 Zrotation Xrotation Yrotation
+										JOINT LeftHandMiddle3
+										{
+											OFFSET 0.026402 0.002803 0.000490
+											CHANNELS 3 Zrotation Xrotation Yrotation
+											JOINT LeftHandMiddle4
+											{
+												OFFSET 0.023221 0.001865 0.000431
+												CHANNELS 3 Zrotation Xrotation Yrotation
+												End Site
+												{
+													OFFSET 0.039865 0.003202 0.000740
+												}
+											}
+										}
+									}
+								}
+								JOINT LeftHandPinky1
+								{
+									OFFSET 0.122647 -0.004067 -0.039122
+									CHANNELS 3 Zrotation Xrotation Yrotation
+									JOINT LeftHandPinky2
+									{
+										OFFSET 0.018178 0.001069 0.000337
+										CHANNELS 3 Zrotation Xrotation Yrotation
+										JOINT LeftHandPinky3
+										{
+											OFFSET 0.015800 0.000510 0.000293
+											CHANNELS 3 Zrotation Xrotation Yrotation
+											JOINT LeftHandPinky4
+											{
+												OFFSET 0.013884 0.000448 0.000257
+												CHANNELS 3 Zrotation Xrotation Yrotation
+												End Site
+												{
+													OFFSET 0.039972 0.001289 0.000741
+												}
+											}
+										}
+									}
+								}
+								JOINT LeftHandRing1
+								{
+									OFFSET 0.122118 0.000556 -0.018611
+									CHANNELS 3 Zrotation Xrotation Yrotation
+									JOINT LeftHandRing2
+									{
+										OFFSET 0.026071 0.001741 0.000484
+										CHANNELS 3 Zrotation Xrotation Yrotation
+										JOINT LeftHandRing3
+										{
+											OFFSET 0.022608 0.002511 0.000420
+											CHANNELS 3 Zrotation Xrotation Yrotation
+											JOINT LeftHandRing4
+											{
+												OFFSET 0.019880 0.001826 0.000369
+												CHANNELS 3 Zrotation Xrotation Yrotation
+												End Site
+												{
+													OFFSET 0.039826 0.003657 0.000739
+												}
+											}
+										}
+									}
+								}
+								JOINT LeftHandThumb1
+								{
+									OFFSET 0.053190 -0.005128 0.037767
+									CHANNELS 3 Zrotation Xrotation Yrotation
+									JOINT LeftHandThumb2
+									{
+										OFFSET 0.031999 -0.001127 0.020707
+										CHANNELS 3 Zrotation Xrotation Yrotation
+										JOINT LeftHandThumb3
+										{
+											OFFSET 0.013830 -0.001014 0.022403
+											CHANNELS 3 Zrotation Xrotation Yrotation
+											JOINT LeftHandThumb4
+											{
+												OFFSET 0.009311 0.003053 0.019701
+												CHANNELS 3 Zrotation Xrotation Yrotation
+												End Site
+												{
+													OFFSET 0.016927 0.005550 0.035814
+												}
+											}
+										}
+									}
+								}
+							}
+						}
+					}
+				}
+				JOINT Neck
+				{
+					OFFSET 0.000000 0.145444 0.007100
+					CHANNELS 3 Zrotation Xrotation Yrotation
+					JOINT Head
+					{
+						OFFSET -0.000000 0.050361 0.000000
+						CHANNELS 3 Zrotation Xrotation Yrotation
+						End Site
+						{
+							OFFSET -0.000000 0.040000 0.000000
+						}
+					}
+				}
+				JOINT RightShoulder
+				{
+					OFFSET -0.040285 0.130927 -0.000533
+					CHANNELS 3 Zrotation Xrotation Yrotation
+					JOINT RightArm
+					{
+						OFFSET -0.081790 -0.029473 -0.015497
+						CHANNELS 3 Zrotation Xrotation Yrotation
+						JOINT RightForeArm
+						{
+							OFFSET -0.241343 -0.006405 -0.003194
+							CHANNELS 3 Zrotation Xrotation Yrotation
+							JOINT RightHand
+							{
+								OFFSET -0.283315 0.000177 -0.000382
+								CHANNELS 3 Zrotation Xrotation Yrotation
+								JOINT RightHandIndex1
+								{
+									OFFSET -0.121293 0.000683 0.025723
+									CHANNELS 3 Zrotation Xrotation Yrotation
+									JOINT RightHandIndex2
+									{
+										OFFSET -0.027847 0.002058 0.000517
+										CHANNELS 3 Zrotation Xrotation Yrotation
+										JOINT RightHandIndex3
+										{
+											OFFSET -0.024216 0.000781 0.000449
+											CHANNELS 3 Zrotation Xrotation Yrotation
+											JOINT RightHandIndex4
+											{
+												OFFSET -0.021280 0.000687 0.000394
+												CHANNELS 3 Zrotation Xrotation Yrotation
+												End Site
+												{
+													OFFSET -0.039972 0.001290 0.000741
+												}
+											}
+										}
+									}
+								}
+								JOINT RightHandMiddle1
+								{
+									OFFSET -0.121641 0.002319 0.004057
+									CHANNELS 3 Zrotation Xrotation Yrotation
+									JOINT RightHandMiddle2
+									{
+										OFFSET -0.030449 0.001781 0.000565
+										CHANNELS 3 Zrotation Xrotation Yrotation
+										JOINT RightHandMiddle3
+										{
+											OFFSET -0.026402 0.002803 0.000490
+											CHANNELS 3 Zrotation Xrotation Yrotation
+											JOINT RightHandMiddle4
+											{
+												OFFSET -0.023221 0.001865 0.000431
+												CHANNELS 3 Zrotation Xrotation Yrotation
+												End Site
+												{
+													OFFSET -0.039865 0.003202 0.000740
+												}
+											}
+										}
+									}
+								}
+								JOINT RightHandPinky1
+								{
+									OFFSET -0.122647 -0.004067 -0.039122
+									CHANNELS 3 Zrotation Xrotation Yrotation
+									JOINT RightHandPinky2
+									{
+										OFFSET -0.018178 0.001070 0.000337
+										CHANNELS 3 Zrotation Xrotation Yrotation
+										JOINT RightHandPinky3
+										{
+											OFFSET -0.015800 0.000510 0.000293
+											CHANNELS 3 Zrotation Xrotation Yrotation
+											JOINT RightHandPinky4
+											{
+												OFFSET -0.013884 0.000448 0.000257
+												CHANNELS 3 Zrotation Xrotation Yrotation
+												End Site
+												{
+													OFFSET -0.039972 0.001289 0.000741
+												}
+											}
+										}
+									}
+								}
+								JOINT RightHandRing1
+								{
+									OFFSET -0.122118 0.000556 -0.018611
+									CHANNELS 3 Zrotation Xrotation Yrotation
+									JOINT RightHandRing2
+									{
+										OFFSET -0.026071 0.001741 0.000484
+										CHANNELS 3 Zrotation Xrotation Yrotation
+										JOINT RightHandRing3
+										{
+											OFFSET -0.022608 0.002511 0.000420
+											CHANNELS 3 Zrotation Xrotation Yrotation
+											JOINT RightHandRing4
+											{
+												OFFSET -0.019880 0.001825 0.000369
+												CHANNELS 3 Zrotation Xrotation Yrotation
+												End Site
+												{
+													OFFSET -0.039826 0.003657 0.000739
+												}
+											}
+										}
+									}
+								}
+								JOINT RightHandThumb1
+								{
+									OFFSET -0.053190 -0.005128 0.037767
+									CHANNELS 3 Zrotation Xrotation Yrotation
+									JOINT RightHandThumb2
+									{
+										OFFSET -0.031999 -0.001127 0.020707
+										CHANNELS 3 Zrotation Xrotation Yrotation
+										JOINT RightHandThumb3
+										{
+											OFFSET -0.013830 -0.001014 0.022403
+											CHANNELS 3 Zrotation Xrotation Yrotation
+											JOINT RightHandThumb4
+											{
+												OFFSET -0.009311 0.003053 0.019701
+												CHANNELS 3 Zrotation Xrotation Yrotation
+												End Site
+												{
+													OFFSET -0.016927 0.005550 0.035814
+												}
+											}
+										}
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+}
+MOTION
+Frames: 1
+Frame Time: 0.033333
+0.000000 0.910975 -0.041712 -0.00000 0.00000 0.00000 -0.56057 -4.26763 -0.06294 -0.91942 9.28963 0.32176 2.53132 -4.95469 3.71553 -0.00000 0.00000 0.00000 0.56057 -4.26763 0.06294 0.91941 9.28963 -0.32176 -2.53132 -4.95469 -3.71553 -0.00000 0.00000 0.00000 0.00000 -2.97463 0.00000 -0.00000 -0.22000 0.00000 0.00000 -0.25000 -0.00000 13.87431 2.39693 -8.19651 -91.92571 -17.19167 11.85488 -3.96406 21.93145 -22.42169 -0.30126 11.29758 12.11528 -25.51259 0.99965 -1.66963 -31.88976 1.26655 -2.03763 -22.32682 0.76964 -1.50516 -0.00000 0.00000 0.00000 -30.29447 1.23243 -1.93593 -37.85910 1.80559 -2.24756 -26.50829 1.06490 -1.72097 -0.00000 0.00000 0.00000 -38.26141 1.71181 -2.31481 -47.82313 2.26801 -2.71922 -33.48331 1.35768 -2.11800 -0.00000 0.00000 0.00000 -34.27752 1.48431 -2.12651 -42.83709 2.15423 -2.43325 -29.99346 1.28420 -1.89701 -0.00000 0.00000 0.00000 -2.69899 1.76172 9.50923 -2.22513 3.61947 7.72173 -1.64566 1.32239 5.90202 -0.00000 0.00000 0.00000 -0.00000 2.59463 0.00000 -0.00000 1.85000 0.00000 -22.99102 3.22847 9.06254 -6.67200 4.53928 -18.53922 6.93052 -60.47809 130.79154 16.95309 -43.03622 8.18871 1.59525 0.03982 0.11598 1.99417 0.04419 0.14532 1.39593 0.03040 0.10188 -0.00000 0.00000 0.00000 6.38066 0.17127 0.45754 7.97493 0.24955 0.56493 5.58296 0.15598 0.40039 -0.00000 0.00000 0.00000 14.35441 0.45543 0.99801 17.94268 0.57301 1.23504 12.56111 0.36085 0.88424 -0.00000 0.00000 0.00000 10.36770 0.30999 0.73176 12.95786 0.44901 0.89749 9.07154 0.28054 0.64109 -0.00000 0.00000 0.00000 -0.00000 -0.00000 -0.00000 -0.00000 0.00000 -0.00000 0.00000 -0.00000 0.00000 -0.00000 0.00000 0.00000
+# AnimareRestPose {"root":[2.5487655487267365e-16,0.91097491979599,-0.041712064296007156],"rotations":[[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1],[0,0,0,1]]}

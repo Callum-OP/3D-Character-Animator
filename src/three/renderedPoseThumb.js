@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { analyseHands, analyticHandPose, handPoseToBoneQuats, handPosesFromBVH, migrateHandPose, restQuatLookup, rigsForSide } from './handPose.js'
-import { applyClipFrame, parsedBVHResolver, posedBoneBounds, representativeClipTime } from './poseThumb.js'
+import { applyClipFrame, posedBoneBounds, representativeClipTime } from './poseThumb.js'
 import { loadPresetPoseText, loadPresetText } from './poseLibraryPresets.js'
 import { retargetLibraryPreview, retargetPreviewBVH } from './posePreviewRetarget.js'
 
@@ -88,26 +88,13 @@ function reset(runtime) {
   runtime.root.updateWorldMatrix(true, true)
 }
 
-function applyBoneTracks(root, tracks, sourceName = (name) => name) {
-  for (const track of tracks) {
-    const match = /^(.+)\.(quaternion|position)$/.exec(track.name)
-    if (!match) continue
-    const bone = findBone(root, sourceName(match[1]))
-    if (!bone) continue
-    const values = track.values
-    if (match[2] === 'quaternion') bone.quaternion.set(values[0] || 0, values[1] || 0, values[2] || 0, values[3] ?? 1)
-    else bone.position.set(values[0] || 0, values[1] || 0, values[2] || 0)
-  }
-}
-
 async function applyEntry(runtime, entry) {
   const { root } = runtime
   if (entry.kind === 'body') {
     if (entry.source === 'preset') {
-      const { BVHLoader } = await import('three/examples/jsm/loaders/BVHLoader.js')
-      const parsed = new BVHLoader().parse(await loadPresetPoseText(entry))
-      const sourceName = parsedBVHResolver(parsed)
-      applyBoneTracks(root, parsed.clip.tracks, sourceName)
+      // retargeted like applying it (and like the live preview), not copied bone-for-bone
+      const clip = await retargetPreviewBVH(await loadPresetPoseText(entry), root, entry.name)
+      applyClipFrame(root, clip, 0, (name) => findBone(root, name))
     } else if (entry.data?.rig) {
       applyClipFrame(root, retargetLibraryPreview(entry, root), 0, (name) => findBone(root, name))
     } else {

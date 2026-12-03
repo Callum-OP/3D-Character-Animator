@@ -1,24 +1,25 @@
 // ---------------------------------------------------------------------------
 // Pose serialization
 //
-// A pose is just each bone's LOCAL rotation quaternion, keyed by bone name:
-//   { format: "pose-v1", bones: { [boneName]: [x, y, z, w] } }
-//
-// Storing only rotations (not positions/scales) keeps FK poses portable: a pose
-// roughly transfers between characters whose rigs share bone names. Bones missing
-// from the target rig are skipped with a console warning.
+// Rotations and optional rest-relative position offsets are keyed by bone name.
+// Older pose-v1 files have only rotations and remain supported.
 // ---------------------------------------------------------------------------
 
 export const POSE_FORMAT = 'pose-v1'
 
 // Serialize the current local rotation of each bone.
-export function poseToJSON(bones) {
+export function poseToJSON(bones, restPositions = null) {
   const out = {}
+  const positionOffsets = {}
   for (const b of bones) {
     const q = b.quaternion
     out[b.name] = [q.x, q.y, q.z, q.w]
+    const rest = restPositions?.get(b)
+    if (rest && !b.position.equals(rest)) positionOffsets[b.name] = b.position.clone().sub(rest).toArray()
   }
-  return { format: POSE_FORMAT, bones: out }
+  const pose = { format: POSE_FORMAT, bones: out }
+  if (restPositions) pose.positionOffsets = positionOffsets
+  return pose
 }
 
 // Validate the shape of a parsed pose file, throwing a legible error otherwise.
@@ -31,6 +32,10 @@ export function validatePose(json) {
     Array.isArray(json.bones)
   ) {
     throw new Error(`Not a valid pose file (expected format "${POSE_FORMAT}").`)
+  }
+  if (json.positionOffsets !== undefined && (!json.positionOffsets || typeof json.positionOffsets !== 'object' || Array.isArray(json.positionOffsets) ||
+    Object.values(json.positionOffsets).some((pos) => !Array.isArray(pos) || pos.length !== 3 || !pos.every(Number.isFinite)))) {
+    throw new Error('Not a valid pose file (invalid bone positions).')
   }
 }
 

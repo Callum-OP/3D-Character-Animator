@@ -14,7 +14,9 @@ export function bvhInfo(text) {
 }
 
 // The same BVH cut down to ONE frame (`index`, clamped into range): everything before the frame lines is kept and
-// the Frames: count is rewritten. Returns the new text.
+// the Frames: count is rewritten. Comment lines (# ...) after the frames are kept too: that is where an exported BVH
+// stores its exact rest pose ("# AnimareRestPose"), and without it a single-frame pose has nothing to be measured
+// against. Returns the new text.
 export function bvhSingleFrame(text, index = 0) {
   const lines = text.split(/\r?\n/)
   const motion = lines.findIndex((l) => /^\s*MOTION\s*$/i.test(l))
@@ -22,9 +24,11 @@ export function bvhSingleFrame(text, index = 0) {
   const framesAt = lines.findIndex((l, i) => i > motion && /^\s*Frames:/i.test(l))
   const timeAt = lines.findIndex((l, i) => i > motion && /^\s*Frame Time:/i.test(l))
   if (framesAt < 0 || timeAt < 0) return text
-  const data = lines.slice(timeAt + 1).filter((l) => l.trim().length)
+  const after = lines.slice(timeAt + 1).filter((l) => l.trim().length)
+  const data = after.filter((l) => !l.trimStart().startsWith('#'))
+  const comments = after.filter((l) => l.trimStart().startsWith('#'))
   if (!data.length) return text
   const pick = data[Math.max(0, Math.min(index, data.length - 1))]
   const head = lines.slice(0, framesAt)
-  return [...head, 'Frames: 1', lines[timeAt], pick, ''].join('\n')
+  return [...head, 'Frames: 1', lines[timeAt], pick, ...comments, ''].join('\n')
 }

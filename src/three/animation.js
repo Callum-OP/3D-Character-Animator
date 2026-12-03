@@ -1,5 +1,8 @@
 import * as THREE from 'three'
 import { makeClipNamesUnique, uniqueClipName } from './clipNames.js'
+import { blendTracks, mirrorRootContinuation } from './clipTrackEdits.js'
+import { mirrorBodyBones } from './mirrorBodyRegion.js'
+import { groundCharacter } from './clipGround.js'
 import { parseBVH, retargetParsed, buildSlotMapping, buildNameMatch, mergeNames } from './bvh.js'
 import { captureLibraryRig, libraryMapping, libraryPoseClip, libraryRigsMatch, retargetLibraryClip } from './libraryRetarget.js'
 import {
@@ -252,6 +255,13 @@ export function updateAnimation(delta) {
   activeId = uiActiveId
 }
 
+// Run after IK and simulated mesh updates, immediately before rendering.
+export function groundAnimationCharacters() {
+  for (const entry of perChar.values()) {
+    if (entry.action && entry.sourceClip?.groundY != null) groundCharacter(entry.model, entry.sourceClip.groundY)
+  }
+}
+
 // --- Source selection --------------------------------------------------------
 
 // Load a clip by name (baked or imported mocap) as the active action, paused at
@@ -392,7 +402,8 @@ export async function poseFromBVHText(text, name = 'pose', options = {}) {
   const out = {}
   try {
     restoreRest()
-    const { clip } = await retargetParsed(parsed, a.model, names, hip)
+    // feet stay flat on the floor on any rig: only the foot's turn is matched, not its pitch (rigs rest their feet at different pitches)
+    const { clip } = await retargetParsed(parsed, a.model, names, hip, undefined, { preserveFootRest: true })
     const driven = new Set()
     for (const tr of clip.tracks) {
       const m = /^(.+)\.quaternion$/.exec(tr.name)
@@ -435,6 +446,32 @@ export function addGeneratedClip(clip) {
   return name
 }
 
+// Make a separate clip so the original can still be used without grounding.
+export function groundClip(name, groundY) {
+  const clip = findClip(name)
+  if (!clip || !a.model) throw new Error('Select a clip and load a character first.')
+  if (!Number.isFinite(groundY)) throw new Error('The ground level is invalid.')
+  const root = a.model.root
+  const saved = root.position.clone()
+  try {
+    if (!groundCharacter(a.model, groundY)) {
+      throw new Error('The character has no visible mesh vertices to ground.')
+    }
+  } finally {
+    root.position.copy(saved)
+    root.updateMatrixWorld(true)
+  }
+  const grounded = clip.clone()
+  grounded.name = `${name} (grounded)`
+  grounded.charMeshTracks = cloneKeys(clip.charMeshTracks)
+  grounded.charMorphTracks = cloneKeys(clip.charMorphTracks)
+  grounded.editKeys = cloneKeys(clip.editKeys)
+  grounded.rootFromKeys = clip.rootFromKeys
+  grounded.groundY = groundY
+  grounded.savedInPlace = clip.savedInPlace
+  return addGeneratedClip(grounded)
+}
+
 // Rename an imported/generated clip (combined, trimmed, imported, ragdoll,
 // etc). Clips baked into the model file itself can't be renamed — returns
 // null in that case. Returns the final, deduped name on success.
@@ -461,7 +498,7 @@ export function removeClip(name) {
   if (i === -1) return false
   const clip = a.importedClips[i]
   if (a.sourceClip === clip) stop()
-  if (a.adoptedClip === name) a.adoptedClip = null
+  if (a.adoptedClip === name) markClipKeysAdopted(null)
   a.importedClips.splice(i, 1)
   inPlaceClipCache.delete(clip)
   return true
@@ -480,6 +517,8 @@ function wrapClipJSON(clip) {
     meshTracks: clip.charMeshTracks || null,
     morphTracks: clip.charMorphTracks || null,
     editKeys: clip.editKeys || null, // the keyframes this clip was made from — see clipFromTracks
+    groundY: clip.groundY ?? null,
+    inPlace: clip.savedInPlace ?? null,
   }
 }
 
@@ -494,6 +533,8 @@ function unwrapClipJSON(json) {
   clip.charMeshTracks = isWrapped ? json.meshTracks || null : null
   clip.charMorphTracks = isWrapped ? json.morphTracks || null : null
   clip.editKeys = isWrapped ? json.editKeys || null : null
+  if (isWrapped && Number.isFinite(json.groundY)) clip.groundY = json.groundY
+  if (isWrapped && typeof json.inPlace === 'boolean') clip.savedInPlace = json.inPlace
   // The baked position track is a copy of the remembered position keys, and
   // is only kept in step with them (see rebakeClipRoot) when this is set.
   if (clip.editKeys?.root?.length) clip.rootFromKeys = true
@@ -560,6 +601,8 @@ function bakePinsIntoClip(clip, fps) {
   baked.charMorphTracks = clip.charMorphTracks
   baked.editKeys = clip.editKeys
   baked.rootFromKeys = clip.rootFromKeys
+  baked.groundY = clip.groundY
+  baked.savedInPlace = clip.savedInPlace
   return baked
 }
 
@@ -979,6 +1022,31 @@ export function bakeClipToTracks(name, fps, duration, preserveMotion = false) {
   return sampleClipRange(clip, fps, 0, duration || clip.duration, true, { preserveMotion })
 }
 
+// A preserve-motion bake moves the animated hip/root-bone travel into animData.root.
+// A whole-pose key captured before that bake still contains the source clip's
+// absolute hip-local position. Re-inserting it unchanged applies the travel a
+// second time at just that frame, so frame 0 snaps behind/ahead of the rest of
+// the clip. Return the same pose with only the extracted root bone's position
+// rebased to its rest coordinate; any real edit relative to the source clip is
+// retained as a delta.
+export function normalizeBakedPosePositions(name, pose, time, baked) {
+  if (!baked?.rootBoneName || !Array.isArray(pose)) return pose
+  const clip = findClip(name)
+  const bone = a.model?.bones?.find((item) => item.name === baked.rootBoneName)
+  const rest = bone && a.restPos?.get(bone)
+  if (!clip || !rest) return pose
+  const positionTrack = clip.tracks.find((track) => track.name === `${baked.rootBoneName}.position`)
+  if (!positionTrack) return pose
+  const sourcePosition = new THREE.Vector3().fromArray(positionTrack.createInterpolant().evaluate(
+    Math.max(0, Math.min(time, clip.duration)),
+  ))
+  return pose.map((item) => {
+    if (item?.name !== baked.rootBoneName || !Array.isArray(item.pos)) return item
+    const edit = new THREE.Vector3().fromArray(item.pos).sub(sourcePosition)
+    return { ...item, pos: rest.clone().add(edit).toArray() }
+  })
+}
+
 // Find the bone that actually CARRIES root motion in this clip: the one with
 // a `<name>.position` track. This is the authoritative signal — far more
 // reliable than guessing from skeleton hierarchy, since some rigs nest the
@@ -1022,6 +1090,7 @@ export function trimClip(name, fps, startTime, endTime) {
   if (!res) return null
   const trimmed = buildEditClip(res.tracks, res.duration, {})
   trimmed.name = `${name} (trimmed)`
+  copyClipPresentationTracks(clip, trimmed)
   return addGeneratedClip(trimmed)
 }
 
@@ -1051,6 +1120,34 @@ export function mirrorClip(name, fps) {
   const res = sampleClipRange(clip, fps, 0, clip.duration, false)
   if (!res) return null
 
+  const mirrored = mirrorBoneTracks(res)
+  pruneStaticTracks(mirrored)
+
+  const mirroredClip = buildEditClip(mirrored, res.duration, {})
+  mirroredClip.name = `${name} (mirrored)`
+  copyClipPresentationTracks(clip, mirroredClip)
+  return addGeneratedClip(mirroredClip)
+}
+
+// Drop tracks whose rotation AND position never change, same as
+// sampleClipRange's own pruning — keeps rebuilt keyframe data small.
+function pruneStaticTracks(tracks) {
+  for (const boneName of Object.keys(tracks)) {
+    const keys = tracks[boneName]
+    if (!keys.length) {
+      delete tracks[boneName]
+      continue
+    }
+    const first = keys[0]
+    const rotates = keys.some((k) => !quatClose(k.quat, first.quat))
+    const translates = keys.some((k) => !posClose(k.pos, first.pos))
+    if (!rotates && !translates) delete tracks[boneName]
+  }
+}
+
+// Each bone's frames from `res` (sampleClipRange output), taken from its
+// opposite-side counterpart and reflected — see mirrorClip.
+function mirrorBoneTracks(res) {
   const boneNames = new Set(a.model.bones.map((b) => b.name))
   const boneByName = new Map(a.model.bones.map((b) => [b.name, b]))
   const mirrored = {}
@@ -1093,25 +1190,112 @@ export function mirrorClip(name, fps) {
     }
     mirrored[destName] = out
   }
+  return mirrored
+}
 
-  // Drop tracks whose rotation AND position never change, same as
-  // sampleClipRange's own pruning — keeps the mirrored clip's keyframe data
-  // small.
-  for (const boneName of Object.keys(mirrored)) {
-    const keys = mirrored[boneName]
-    if (!keys.length) {
-      delete mirrored[boneName]
-      continue
+// Continue a clip with its own mirror image. The part of the clip up to
+// `fraction` of its length (1 = all of it, 0.5 = the first half) is kept, and
+// that same part, flipped left ↔ right, plays straight after it. Travel
+// carries on from where the first part ended instead of jumping back. For a
+// partial mirror, the second-half operation leaves other tracks untouched;
+// extending repeats the other bones and continues travel without reflecting it.
+function mirrorContinuation(name, fps, fraction, suffix, region = 'whole') {
+  const clip = findClip(name)
+  if (!clip || !a.model || !a.restQuats || !a.restPos) return null
+  const selected = region === 'whole' ? null : mirrorBodyBones(a.model.bones, region)
+  if (selected && !selected.size) return null
+  const selectedNames = selected && new Set([...selected].map((bone) => bone.name))
+  const rootPos = a.model.root.position.clone()
+  const rootQuat = a.model.root.quaternion.clone()
+  let res
+  try {
+    if (selected) restoreRest()
+    res = sampleClipRange(clip, fps, 0, clip.duration * fraction, false)
+  } finally {
+    a.model.root.position.copy(rootPos)
+    a.model.root.quaternion.copy(rootQuat)
+  }
+  if (!res || !(res.duration > 0)) return null
+
+  const mirrored = mirrorBoneTracks(res)
+  const tracks = {}
+  for (const [boneName, first] of Object.entries(res.tracks)) {
+    if (selected && fraction === 0.5 && !selectedNames.has(boneName)) continue
+    const keys = [...first]
+    const flipped = !selected || selectedNames.has(boneName) ? mirrored[boneName] : first
+    if (flipped && flipped.length > 1) {
+      const start = first[0].pos
+      const travels = first.some((k) => !posClose(k.pos, start))
+      const end = first[first.length - 1].pos
+      for (const k of flipped.slice(1)) {
+        const pos = travels ? k.pos.map((v, i) => v + end[i] - flipped[0].pos[i]) : k.pos
+        keys.push({ time: res.duration + k.time - flipped[0].time, quat: k.quat, pos })
+      }
     }
-    const first = keys[0]
-    const rotates = keys.some((k) => !quatClose(k.quat, first.quat))
-    const translates = keys.some((k) => !posClose(k.pos, first.pos))
-    if (!rotates && !translates) delete mirrored[boneName]
+    tracks[boneName] = keys
+  }
+  if (!selected) pruneStaticTracks(tracks)
+
+  let root = null
+  const rootFrames = sampleRootTracks(clip, res, rootPos, rootQuat)
+  if (rootFrames && !(selected && fraction === 0.5)) {
+    root = [...rootFrames, ...mirrorRootContinuation(rootFrames, !selected)]
   }
 
-  const mirroredClip = buildEditClip(mirrored, res.duration, {})
-  mirroredClip.name = `${name} (mirrored)`
-  return addGeneratedClip(mirroredClip)
+  const out = buildEditClip(tracks, res.duration * 2, {}, root)
+  if (selected && fraction === 0.5) {
+    const selectedBindings = new Set([...selected].flatMap((bone) => [bone.name, bone.uuid]))
+    out.tracks.unshift(...clip.tracks.filter((track) => {
+      const parsed = THREE.PropertyBinding.parseTrackName(track.name)
+      return !selectedBindings.has(parsed.nodeName) || !['quaternion', 'position'].includes(parsed.propertyName)
+    }).map((track) => track.clone()))
+  }
+  copyClipPresentationTracks(clip, out)
+  out.name = `${name} (${suffix}${selected ? `, ${region} body` : ''})`
+  return addGeneratedClip(out)
+}
+
+// The clip's own character-placement keys (the unnamed ".position" /
+// ".quaternion" tracks), read at the same frame times `res` was sampled at.
+// Null when the clip doesn't move the model root.
+function sampleRootTracks(clip, res, basePos, baseQuat) {
+  const posTrack = clip.tracks.find((t) => t.name === '.position')
+  const quatTrack = clip.tracks.find((t) => t.name === '.quaternion')
+  if (!posTrack && !quatTrack) return null
+  const times = Object.values(res.tracks).find((keys) => keys.length)?.map((k) => k.time)
+  if (!times) return null
+  const posAt = posTrack?.createInterpolant()
+  const quatAt = quatTrack?.createInterpolant()
+  return times.map((time) => ({
+    time,
+    pos: posAt ? Array.from(posAt.evaluate(time)) : basePos.toArray(),
+    quat: quatAt ? Array.from(quatAt.evaluate(time)) : baseQuat.toArray(),
+  }))
+}
+
+// The first half of a clip followed by its mirror image — same length as the
+// original, with the second half replaced by the first half flipped.
+export function mirrorSecondHalf(name, fps, region = 'whole') {
+  return mirrorContinuation(name, fps, 0.5, 'second half mirrored', region)
+}
+
+// The whole clip followed by its mirror image, doubling its length.
+export function mirrorAndExtend(name, fps, region = 'whole') {
+  return mirrorContinuation(name, fps, 1, 'mirror extended', region)
+}
+
+// A copy of a clip with extra frames between its keys on a smooth curve (see
+// blendTracks). `channels` is { pose, movement } — blend either on its own,
+// leaving the other exactly as it was. Returns { name, added } or null.
+export function blendClipFrames(name, channels, count = 1) {
+  const clip = findClip(name)
+  if (!clip || !a.model) return null
+  const { tracks, added } = blendTracks(clip.tracks, channels, count)
+  if (!added) return { name: null, added: 0 }
+  const label = channels.pose && channels.movement ? 'blended' : channels.pose ? 'poses blended' : 'movement blended'
+  const blended = new THREE.AnimationClip(`${name} (${label})`, clip.duration, tracks)
+  copyClipPresentationTracks(clip, blended)
+  return { name: addGeneratedClip(blended), added }
 }
 
 // Turn the current in-app keyframe tracks (bone rotations only — root
@@ -1232,23 +1416,122 @@ function cloneKeys(value) {
   return JSON.parse(JSON.stringify(value ?? null))
 }
 
+function copyClipPresentationTracks(source, target) {
+  if (!source || !target) return target
+  target.charMeshTracks = cloneKeys(source.charMeshTracks)
+  target.charMorphTracks = cloneKeys(source.charMorphTracks)
+  if (source.groundY != null) target.groundY = source.groundY
+  if (source.savedInPlace != null) target.savedInPlace = source.savedInPlace
+  return target
+}
+
 // The keyframes remembered by a clip made with "Save as clip" (or reopened from
 // its file): { tracks, root, duration } as copies, or null for clips that are
 // pure baked motion (BVH imports, clips built into the model, trims, …).
 export function getClipEditKeys(name) {
+  if (!a.model || !a.bakedClips || !a.importedClips) return null
   const clip = findClip(name)
   return clip && clip.editKeys ? cloneKeys(clip.editKeys) : null
+}
+
+export function getClipInPlacePreference(name) {
+  if (!a.model || !a.bakedClips || !a.importedClips) return null
+  const clip = findClip(name)
+  return typeof clip?.savedInPlace === 'boolean' ? clip.savedInPlace : null
+}
+
+export function setClipInPlacePreference(name, inPlace) {
+  if (!a.model || !a.bakedClips || !a.importedClips) return false
+  const clip = findClip(name)
+  if (!clip) return false
+  clip.savedInPlace = !!inPlace
+  return true
 }
 
 // Record that the active character's editable keyframes (animData) now mirror
 // the keys remembered by clip `name` (or pass null once they no longer do).
 // Edits then rebuild that clip; see rebakeClipFromKeys.
-export function markClipKeysAdopted(name) {
-  a.adoptedClip = name || null
+export function markClipKeysAdopted(name, { sameContents = false } = {}) {
+  const next = name || null
+  if (sameContents) {
+    // The editor already holds exactly this clip's keys (it was just saved into the clip), so the
+    // undo history recorded on them stays valid.
+    a.adoptedClip = next
+    return
+  }
+  if ((a.adoptedClip || null) !== next) {
+    // The editor now holds a different clip's keys (or none). Undo steps recorded against the old
+    // contents must never be replayed into these ones, so the editor's contents get a new identity.
+    a.adoptedClip = next
+    a.ownerToken = ++ownerSeq
+    if (ownerListener) ownerListener()
+    return
+  }
+  a.adoptedClip = next
+}
+
+// Identity of what the editor's keyframes currently belong to (changes whenever another clip's
+// keys are loaded into the editor, or the editor goes back to being its own animation).
+let ownerSeq = 0
+let ownerListener = null
+export function getEditorOwnerToken() {
+  return a.ownerToken || 0
+}
+export function onEditorOwnerChange(fn) {
+  ownerListener = fn
 }
 
 export function isClipKeysAdopted(name) {
   return !!name && a.adoptedClip === name
+}
+
+const keysFingerprint = (tracks, root) => JSON.stringify([tracks || {}, root || []])
+
+// Before the editor's keyframes are about to be replaced (by another clip's keys, or by a fresh bake), keep them as a
+// clip of their own so the work can never be lost. Returns the name of the clip holding them: an existing clip that
+// already remembers exactly these keys, a newly saved one, or null when there was nothing to keep.
+export function stashEditorKeys(animData, duration, label) {
+  const tracks = animData?.tracks || {}
+  const root = animData?.root || []
+  if (!Object.values(tracks).some((keys) => keys?.length) && !root.length) return null
+  const fingerprint = keysFingerprint(tracks, root)
+  const same = [...a.bakedClips, ...a.importedClips].find(
+    (c) => c.editKeys && keysFingerprint(c.editKeys.tracks, c.editKeys.root) === fingerprint,
+  )
+  if (same) return same.name
+  const allTimes = [...Object.values(tracks).flat(), ...root].map((k) => k.time)
+  const length = Math.max(0.1, Number(duration) || 0, ...allTimes)
+  const name = clipFromTracks(tracks, length, `${label || 'Keyframes'} (recovered keys)`, root, animData.meshes, animData.morphs)
+  return name
+}
+
+// --- where the editor's keys came from, and whether they are saved --------------------------
+// "Working" keys are the editor's own animation (a new one, or a clip that was baked to keys).
+// `scratchOrigin` is the clip they were baked from; `savedFingerprint` is the keys as last saved.
+export function setScratchOrigin(name) {
+  a.scratchOrigin = name || null
+}
+export function getScratchOrigin() {
+  return a.scratchOrigin || null
+}
+export function setSavedFingerprint(fingerprint) {
+  a.savedFingerprint = fingerprint ?? null
+}
+export function getSavedFingerprint() {
+  return a.savedFingerprint ?? null
+}
+
+// Write the editor's keys into the existing clip `name` (an imported / made clip — never one that is
+// built into the model file) and rebuild it. From then on the clip remembers its keys, like any
+// clip made with Save, so editing it keeps updating it.
+export function commitKeysToClip(name, keys) {
+  const clip = a.importedClips.find((c) => c.name === name)
+  if (!clip || !keys) return false
+  const times = [...Object.values(keys.tracks || {}).flat(), ...(keys.root || [])].map((k) => k.time)
+  const duration = Math.max(0.1, Number(keys.duration) || 0, ...times)
+  if (!clip.editKeys) clip.editKeys = { tracks: {}, root: [], duration }
+  markClipKeysAdopted(name, { sameContents: true })
+  return rebakeClipFromKeys(name, { ...keys, duration })
 }
 
 // Rebuild a remembered-keys clip from edited keys (after a key was deleted,
@@ -1269,6 +1552,8 @@ export function rebakeClipFromKeys(name, keys) {
   clip.duration = duration
   clip.rootFromKeys = root.length > 0
   clip.editKeys = { tracks: cloneKeys(keys.tracks || {}), root: cloneKeys(root), duration }
+  if (keys.meshes !== undefined) clip.charMeshTracks = namifyMeshTracks(keys.meshes)
+  if (keys.morphs !== undefined) clip.charMorphTracks = namifyMorphTracks(keys.morphs)
   if (!a.mixer) return true
   // The live placement overlay mirrors the position keys too (see
   // updateRootMotionTrack); keep it in step so nothing keeps following a
@@ -1467,6 +1752,7 @@ function sampleClipRange(clip, fps, startTime, endTime, prune = true, opts = {})
     tracks,
     duration: span,
     root: rootKeys,
+    rootBoneName: rootBone?.name || null,
     hip: hipBone
       ? {
           name: hipBone.name,
@@ -1843,6 +2129,127 @@ export function getCurrentTime() {
   return a.action ? a.action.time : 0
 }
 
+// A whole-pose/position key captures every bone, but it must not create a
+// character-root key unless the character itself was actually moved. Otherwise
+// an unchanged, single root value can replace the clip's travel after that
+// moment and make the character jump or stick there.
+export function shouldKeyRootPlacement(pos, quat, time, animData = null, clipName = null) {
+  if (!a.model || !Array.isArray(pos) || !Array.isArray(quat)) return true
+  const rootKeys = animData?.root || []
+  const expected = new THREE.Object3D()
+  if (a.rootRest) {
+    expected.position.fromArray(a.rootRest.pos)
+    expected.quaternion.fromArray(a.rootRest.quat)
+  } else {
+    expected.position.copy(a.model.root.position)
+    expected.quaternion.copy(a.model.root.quaternion)
+  }
+
+  if (rootKeys.length) {
+    const sorted = [...rootKeys].sort((x, y) => x.time - y.time)
+    if (time >= sorted[0].time) applyRootAt(sorted, time, expected)
+  } else {
+    const clip = clipName ? findClip(clipName) : a.sourceClip
+    const posTrack = clip?.tracks.find((track) => track.name === '.position')
+    const quatTrack = clip?.tracks.find((track) => track.name === '.quaternion')
+    const boundedTime = Math.max(0, Math.min(time, clip?.duration || 0))
+    if (posTrack) expected.position.fromArray(posTrack.createInterpolant().evaluate(boundedTime))
+    if (quatTrack) expected.quaternion.fromArray(quatTrack.createInterpolant().evaluate(boundedTime))
+  }
+
+  const expectedPos = expected.position.toArray()
+  const moved = pos.some((value, axis) => Math.abs(value - expectedPos[axis]) > 1e-5)
+  const expectedQuat = expected.quaternion.toArray()
+  const turned = Math.abs(new THREE.Quaternion().fromArray(quat).dot(new THREE.Quaternion().fromArray(expectedQuat))) < 1 - 1e-5
+  return moved || turned
+}
+
+// What the character looks like on screen right now, read straight off the rig:
+// every bone's local rotation/position plus where the whole model stands. The
+// Key position flow reads this before it re-arms anything.
+export function captureLivePose() {
+  return (a.model?.bones || []).map((bone) => ({
+    name: bone.name,
+    quat: bone.quaternion.toArray(),
+    pos: bone.position.toArray(),
+  }))
+}
+
+export function captureRootPlacement() {
+  if (!a.model) return null
+  return { pos: a.model.root.position.toArray(), quat: a.model.root.quaternion.toArray() }
+}
+
+// The bone's own rest-pose local position (null when unknown).
+export function getRestBonePosition(name) {
+  const bone = a.model?.bones?.find((item) => item.name === name)
+  const rest = bone && a.restPos?.get(bone)
+  return rest ? rest.toArray() : null
+}
+
+// Where the model stands before any clip or key moves it.
+export function setRootPlacement(placement) {
+  if (!a.model || !placement) return
+  a.model.root.position.fromArray(placement.pos)
+  a.model.root.quaternion.fromArray(placement.quat)
+  a.model.root.updateMatrixWorld(true)
+}
+
+export function getRootRestPlacement() {
+  return a.rootRest ? { pos: [...a.rootRest.pos], quat: [...a.rootRest.quat] } : null
+}
+
+// What the clip on screen plays at `time` with NO hand edits applied — read from the playing
+// clip's own curves instead of by re-scrubbing the rig (a scrub to the same time does not
+// overwrite a bone the user has moved, because the mixer only writes values that changed).
+// `shown` is { pose, root } as captured off the rig; anything the clip doesn't drive keeps
+// its shown value (except the model's placement, which falls back to its rest spot).
+export function sampleDisplayedReference(time, shown) {
+  if (!a.model || !shown) return shown
+  const clip = a.clip
+  const t = clip ? Math.max(0, Math.min(time, clip.duration)) : time
+  const bonePos = new Map()
+  const boneQuat = new Map()
+  let rootPos = null
+  let rootQuat = null
+  for (const track of clip?.tracks || []) {
+    let parsed
+    try { parsed = THREE.PropertyBinding.parseTrackName(track.name) } catch { continue }
+    const value = track.createInterpolant().evaluate(t)
+    if (!parsed.nodeName) {
+      if (parsed.propertyName === 'position') rootPos = Array.from(value)
+      else if (parsed.propertyName === 'quaternion') rootQuat = Array.from(value)
+    } else if (parsed.propertyName === 'quaternion') boneQuat.set(parsed.nodeName, Array.from(value))
+    else if (parsed.propertyName === 'position') bonePos.set(parsed.nodeName, Array.from(value))
+  }
+  const pose = shown.pose.map((item) => ({
+    name: item.name,
+    quat: boneQuat.get(item.name) || item.quat,
+    pos: bonePos.get(item.name) || item.pos,
+  }))
+
+  // The character's own placement: the live position keys win, then the clip's baked ones, then rest.
+  let root = null
+  if (a.editRoot && a.editRoot.length) {
+    const probe = new THREE.Object3D()
+    applyRootAt(a.editRoot, t < a.editRoot[0].time && a.rootRest ? a.editRoot[0].time : t, probe)
+    if (t < a.editRoot[0].time && a.rootRest) {
+      probe.position.fromArray(a.rootRest.pos)
+      probe.quaternion.fromArray(a.rootRest.quat)
+    }
+    root = { pos: probe.position.toArray(), quat: probe.quaternion.toArray() }
+  } else if (rootPos || rootQuat) {
+    const rest = a.rootRest || shown.root
+    root = { pos: rootPos || rest.pos, quat: rootQuat || rest.quat }
+  } else if (a.rootRest) {
+    root = { pos: [...a.rootRest.pos], quat: [...a.rootRest.quat] }
+  }
+  if (!root) root = shown.root
+  // A grounded clip re-seats the model's height after every frame; that is not a hand edit.
+  if (a.sourceClip?.groundY != null && shown.root) root = { pos: [root.pos[0], shown.root.pos[1], root.pos[2]], quat: root.quat }
+  return { pose, root }
+}
+
 export function scrub(t) {
   if (!a.action || !a.clip) return
   a.action.time = Math.max(0, Math.min(t, a.clip.duration))
@@ -1850,6 +2257,7 @@ export function scrub(t) {
   sampleRoot(a.action.time)
   if (a.editMeshes) sampleMeshTracks(a.editMeshes, a.action.time)
   if (a.editMorphs) sampleMorphTracks(a.editMorphs, a.action.time)
+  if (a.sourceClip?.groundY != null) groundCharacter(a.model, a.sourceClip.groundY)
   if (a.editCameras) sampleCameraTracks(a.editCameras, a.action.time)
   if (a.editLights) sampleLightTracks(a.editLights, a.action.time)
   sampleCuts(a.action.time)
@@ -1928,7 +2336,8 @@ function applyRootAt(keys, t, obj) {
 // Rotations use 'ZXY' Euler order to match our BVHLoader's channel order, so
 // re-importing round-trips. Single-root skeletons only; the root joint's
 // position channels carry the character's world motion.
-export function exportAnimationBVH(animData, fps, duration, clipName, playbackSource) {
+// opts.inPlace: the clip is exported the way it plays with "remove built-in movement" on.
+export function exportAnimationBVH(animData, fps, duration, clipName, playbackSource, opts = {}) {
   if (!a.model || !a.model.bones || a.model.bones.length === 0) return null
   const bones = a.model.bones
   const boneSet = new Set(bones)
@@ -1947,7 +2356,11 @@ export function exportAnimationBVH(animData, fps, duration, clipName, playbackSo
   // disposable clip from animData.tracks for genuine in-app hand-keyframing
   // with no baked/imported clip involved at all.
   const namedClip = playbackSource === 'clip' && clipName ? findClip(clipName) : null
-  const totalDuration = namedClip ? namedClip.duration : duration
+  // Export exactly what plays: the editor's character-movement keys belong to the clip they were keyed on (see
+  // overlayForClip). Layering them onto a different clip doubled its travel (forward and up/down) in the file.
+  const exportData = namedClip ? overlayForClip(animData, clipName) : animData
+  const sourceClip = namedClip && opts.inPlace ? getInPlaceClip(namedClip) : namedClip
+  const totalDuration = sourceClip ? sourceClip.duration : duration
   if (!totalDuration || totalDuration <= 0) return null
 
   const savedBones = bones.map((bone) => ({
@@ -1976,14 +2389,19 @@ export function exportAnimationBVH(animData, fps, duration, clipName, playbackSo
 
   // --- sample the animation frame by frame, on a throwaway mixer so this
   // never disturbs whatever the live a.mixer/a.action are doing ---
-  const clip = namedClip || buildEditClip(animData.tracks, duration)
+  const clip = sourceClip || buildEditClip(animData.tracks, duration)
   const mixer = new THREE.AnimationMixer(a.model.root)
   const bvhAction = mixer.clipAction(clip)
   bvhAction.loop = THREE.LoopOnce // don't wrap when sampling the final frame
   bvhAction.clampWhenFinished = true
   bvhAction.play()
 
-  const rootKeys = (animData.root || []).slice().sort((x, y) => x.time - y.time)
+  const rootKeys = (exportData.root || []).slice().sort((x, y) => x.time - y.time)
+  const groundData = namedClip?.groundY != null ? withClipOverlay(exportData, namedClip) : null
+  const groundMeshes = hasKeys(groundData?.meshes) ? sortTracks(groundData.meshes) : null
+  const groundMorphs = hasMorphKeys(groundData?.morphs) ? sortMorphTracks(groundData.morphs) : null
+  const savedMeshes = groundMeshes ? getMeshPlaybackSnapshot() : null
+  const savedMorphs = groundMorphs ? getMorphPlaybackSnapshot(groundMorphs) : null
   const numFrames = Math.max(2, Math.round(totalDuration * fps) + 1)
   const frameTime = totalDuration / (numFrames - 1)
   const frames = []
@@ -1992,11 +2410,14 @@ export function exportAnimationBVH(animData, fps, duration, clipName, playbackSo
     const t = f * frameTime
     mixer.setTime(t)
     if (rootKeys.length) applyRootAt(rootKeys, t, a.model.root)
+    if (groundMeshes) sampleMeshTracks(groundMeshes, t)
+    if (groundMorphs) sampleMorphTracks(groundMorphs, t)
     a.model.root.updateWorldMatrix(true, true)
     if (pinBaker) {
       pinBaker.apply(a.model) // locked / pinned limbs are part of what is exported
       a.model.root.updateWorldMatrix(true, true)
     }
+    if (namedClip?.groundY != null) groundCharacter(a.model, namedClip.groundY)
     const rot = new Map()
     for (const b of bones) {
       // Rotation is taken relative to the bone's WORLD orientation (not its
@@ -2054,7 +2475,9 @@ export function exportAnimationBVH(animData, fps, duration, clipName, playbackSo
   }
   a.model.root.position.copy(savedPos)
   a.model.root.quaternion.copy(savedQuat)
-  a.model.root.updateWorldMatrix(true, true)
+  applyMeshPlaybackSnapshot(savedMeshes)
+  applyMorphPlaybackSnapshot(savedMorphs)
+  a.model.root.updateMatrixWorld(true)
 
   // --- write HIERARCHY (rest offsets), collecting the channel order ---
   const order = []
@@ -2250,6 +2673,12 @@ function activate(clip, opts, sourceClip = clip) {
   if (anyPlaying()) a.refs.suspendPosing()
   else a.refs.resumePosing()
   a.mixer.update(0) // show frame 0
+  if (sourceClip?.groundY != null) {
+    sampleRoot(0)
+    if (a.editMeshes) sampleMeshTracks(a.editMeshes, 0)
+    if (a.editMorphs) sampleMorphTracks(a.editMorphs, 0)
+    groundCharacter(a.model, sourceClip.groundY)
+  }
   a.refs.onTime(0)
   a.refs.requestRender()
 }
@@ -2276,12 +2705,16 @@ function buildEditClip(tracks, duration, morphs = {}, root = null) {
     // translate (the hip on a retargeted/mocap clip, mainly — see restPos)
     // get one too, or their contribution to foot placement/ground contact
     // would silently vanish when this clip is rebuilt from sampled data.
-    const first = sorted[0].pos
-    const translates = first && sorted.some((k) => !posClose(k.pos, first))
+    const positionKeys = sorted.filter((k) => k.pos)
+    const first = positionKeys[0]?.pos
+    const bone = a.model?.bones?.find((item) => item.name === name)
+    const restPosition = bone && a.restPos?.get(bone)
+    const translates = first && (positionKeys.some((k) => !posClose(k.pos, first)) ||
+      (restPosition && !posClose(first, restPosition.toArray())))
     if (translates) {
       const posValues = []
-      for (const k of sorted) posValues.push(k.pos[0], k.pos[1], k.pos[2])
-      kfTracks.push(new THREE.VectorKeyframeTrack(name + '.position', times, posValues))
+      for (const k of positionKeys) posValues.push(k.pos[0], k.pos[1], k.pos[2])
+      kfTracks.push(new THREE.VectorKeyframeTrack(name + '.position', positionKeys.map((k) => k.time), posValues))
     }
   }
   for (const [meshIndex, byName] of Object.entries(morphs)) {

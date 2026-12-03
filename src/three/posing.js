@@ -3,6 +3,8 @@ import { CombinedTransform } from './combinedTransform.js'
 import { markHistoryAction, pushUndoBatch, registerUndoHistory } from './undoHistory.js'
 import { poseToJSON, validatePose } from './poses.js'
 import { classifyBone, detectSide, buildSlotFallbackMap } from './bvh.js'
+import { mirrorBodyBones } from './mirrorBodyRegion.js'
+import { solveTwoBone } from './ikpins.js'
 import { followFlattener } from './flattener.js'
 import { addFlattenerUniforms } from './flattenerShader.js'
 import { showMarquee, hideMarquee, pointInRect } from './marquee.js'
@@ -18,10 +20,11 @@ import {
 //
 // - A TransformControls gizmo attaches to the selected bone. Rotate mode is
 //   plain FK: rotating a bone deforms the SkinnedMesh via the skeleton.
-//   Translate mode is a small CCD IK solver (see solveIk): the gizmo actually
+//   Translate mode is normally a small CCD IK solver (see solveIk): the gizmo actually
 //   drags an invisible proxy target, and the selected bone's ancestor chain
 //   (elbow/shoulder, knee/hip…) swings each frame to bring the bone to it,
 //   naturally capped by the chain's reach and each joint's own limb limits.
+//   The unlocked hip moves while torso and limb IK preserve the pose's extremities.
 // - Bones have no geometry, so we draw a screen-constant dot per bone (a Points
 //   cloud with sizeAttenuation off) and pick the nearest dot to the click in
 //   screen space. Dots ignore depth so occluded bones stay pickable.
@@ -184,12 +187,15 @@ const p = {
   transform: null, // TransformControls
   helper: null, // transform.getHelper() (added to scene)
   gizmoMode: 'rotate', // 'rotate' (FK) | 'translate' (IK move) | 'combined' (both) — bones have no resize gizmo
+  lockHipMovement: false,
+  hipMovementMode: 'limit',
 
   ikProxy: null, // invisible Object3D the translate gizmo actually drags
   ikChain: [], // selected bone's ancestor joints (nearest first) solved by solveIk()
   ikTipRef: null, // set only when ikChain is self-inclusive (see selectBone) — the limb's
   // actual tip (hand/foot), used as the CCD position reference instead of the effector itself
   ikDragBefore: null, // Map<Bone, Quaternion> captured at IK-drag start, for undo
+  hipDragBefore: null,
 
   model: null,
   bones: [],
@@ -212,6 +218,8 @@ const p = {
   // so it survives re-activation — it must NEVER be re-derived from the
   // bones' current rotation after the first capture (see setPoseModel).
   restQuats: new Map(),
+  restPositions: new Map(),
+  hipBone: null,
   pickable: [], // bones shown as dots / clickable (subset of bones)
   pickableNames: null, // Set of names restricting pickable, or null = all
 
@@ -302,7 +310,7 @@ export function initPosing(refs) {
       if (isMoveDrag()) applyGroupMove()
       else applyGroupRotationDelta()
     } else if (isMoveDrag()) {
-      solveIk() // drag the proxy → CCD-solve the ancestor chain toward it
+      moveSelectedTowardProxy()
     } else if (p.selected) {
       clampBoneLocal(p.selected) // keep gizmo edits inside the limb limits
     }
@@ -315,7 +323,8 @@ export function initPosing(refs) {
       if (isMoveDrag()) beginGroupMoveDrag()
       else beginGroupRotateDrag()
     } else if (isMoveDrag()) {
-      p.ikDragBefore = new Map(p.ikChain.map((b) => [b, b.quaternion.clone()]))
+      if (canMoveHip(p.selected)) p.hipDragBefore = beginHipMove(p.selected)
+      else p.ikDragBefore = new Map(p.ikChain.map((b) => [b, b.quaternion.clone()]))
     } else {
       p.dragBefore = p.selected.quaternion.clone()
     }
@@ -324,7 +333,12 @@ export function initPosing(refs) {
     if (p.selectedBones.length > 1) {
       if (isMoveDrag()) commitGroupMoveUndo()
       else commitGroupRotateUndo()
-    } else if (isMoveDrag()) commitIkDragUndo()
+    } else if (isMoveDrag()) {
+      if (p.hipDragBefore) {
+        commitHipMoveUndo(p.hipDragBefore)
+        p.hipDragBefore = null
+      } else commitIkDragUndo()
+    }
     else commitDragUndo()
     // Move + Rotate together: both layers sit on the bone, so bring the Move target back onto it
     if (p.gizmoMode === 'combined' && p.selected && p.selectedBones.length <= 1) p.selected.getWorldPosition(p.ikProxy.position)
@@ -414,6 +428,11 @@ export function setPoseModel(model) {
     for (const b of p.bones) model.__poseRestQuats.set(b, b.quaternion.clone())
   }
   p.restQuats = model.__poseRestQuats
+  if (!model.__poseRestPositions) {
+    model.__poseRestPositions = new Map()
+    for (const b of p.bones) model.__poseRestPositions.set(b, b.position.clone())
+  }
+  p.restPositions = model.__poseRestPositions
   for (const b of p.bones) p.boneMap.set(b.name, b)
   p.slotFallback = buildSlotFallbackMap(p.bones) // must be set before slotFor() is used below
   const rolesFound = new Set()
@@ -428,6 +447,7 @@ export function setPoseModel(model) {
   p.looseIk = rolesFound.size < 6
   setLimitsModel(model, slotFor) // measure the limb limits against this rest pose
   p.boneRegionMap = buildBoneRegionMap()
+  p.hipBone = p.boneMap.get(computeRegionControls().get('hips')) || null
   buildPartOverlays(model)
   if (p.bones.length === 0) return
 
@@ -505,6 +525,7 @@ export function clearPoseModel() {
   p.ikChain = []
   p.ikTipRef = null
   p.ikDragBefore = null
+  p.hipDragBefore = null
   p.suspended = false
   p.undoStack = []
   p.redoStack = []
@@ -526,6 +547,8 @@ export function clearPoseModel() {
   p.slotFallback = new Map()
   p.looseIk = false
   p.restQuats = new Map()
+  p.restPositions = new Map()
+  p.hipBone = null
   p.pickable = []
   p.pickableNames = null
   clearLimitsModel()
@@ -784,6 +807,14 @@ export function setBoneGizmoMode(mode) {
   p.requestRender()
 }
 
+export function setLockHipMovement(locked) {
+  p.lockHipMovement = !!locked
+}
+
+export function setHipMovementMode(mode) {
+  p.hipMovementMode = mode === 'follow' ? 'follow' : 'limit'
+}
+
 // Debug/test surface: the gizmo mode as posing.js currently sees it.
 // The gizmo itself, for tests.
 export function getBoneGizmoForTest() {
@@ -812,15 +843,25 @@ export function getBoneQuaternion(name) {
   return [q.x, q.y, q.z, q.w]
 }
 
-// All bones currently rotated away from their rest pose, as { name, quat }.
+export function getBoneKeyPoses(name) {
+  const bone = p.boneMap.get(name)
+  if (!bone) return []
+  const bones = bone === p.hipBone ? [bone, ...hipMoveJoints(bone)] : [bone]
+  return [...new Set(bones)].map((item) => ({
+    name: item.name, quat: item.quaternion.toArray(), pos: item.position.toArray(),
+  }))
+}
+
+// All bones currently moved or rotated away from their rest pose.
 // Used by "key all posed bones".
 export function getPosedBones() {
   const out = []
   for (const bone of p.bones) {
     const rest = p.restQuats.get(bone)
-    if (rest && !bone.quaternion.equals(rest)) {
+    const restPosition = p.restPositions.get(bone)
+    if ((rest && !bone.quaternion.equals(rest)) || (restPosition && !bone.position.equals(restPosition))) {
       const q = bone.quaternion
-      out.push({ name: bone.name, quat: [q.x, q.y, q.z, q.w] })
+      out.push({ name: bone.name, quat: [q.x, q.y, q.z, q.w], pos: bone.position.toArray() })
     }
   }
   return out
@@ -943,10 +984,21 @@ export function endBonesAdjust() {
 export function resetBone(name) {
   const bone = p.boneMap.get(name)
   const rest = bone && p.restQuats.get(bone)
-  if (!bone || !rest || bone.quaternion.equals(rest)) return
-  pushUndo([{ bone, before: bone.quaternion.clone(), after: rest.clone() }])
-  bone.quaternion.copy(rest)
+  if (!bone || !rest) return
+  const changes = []
+  const restPosition = p.restPositions.get(bone)
+  if (bone === p.hipBone && restPosition && !bone.position.equals(restPosition)) {
+    changes.push({ bone, property: 'position', before: bone.position.clone(), after: restPosition.clone() })
+    bone.position.copy(restPosition)
+  }
+  if (!bone.quaternion.equals(rest)) {
+    changes.push({ bone, before: bone.quaternion.clone(), after: rest.clone() })
+    bone.quaternion.copy(rest)
+  }
+  if (!changes.length) return
+  pushUndo(changes)
   updateBoneHelpers()
+  syncGizmoAfterPose()
   notifyPoseChange()
   p.requestRender()
 }
@@ -1114,12 +1166,19 @@ export function resetPose() {
   const changes = []
   for (const bone of p.bones) {
     const rest = p.restQuats.get(bone)
-    if (!rest || bone.quaternion.equals(rest)) continue
-    changes.push({ bone, before: bone.quaternion.clone(), after: rest.clone() })
-    bone.quaternion.copy(rest)
+    const position = p.restPositions.get(bone)
+    if (rest && !bone.quaternion.equals(rest)) {
+      changes.push({ bone, before: bone.quaternion.clone(), after: rest.clone() })
+      bone.quaternion.copy(rest)
+    }
+    if (position && !bone.position.equals(position)) {
+      changes.push({ bone, property: 'position', before: bone.position.clone(), after: position.clone() })
+      bone.position.copy(position)
+    }
   }
   if (changes.length) pushUndo(changes)
   updateBoneHelpers()
+  syncGizmoAfterPose()
   notifyPoseChange()
   p.requestRender()
 }
@@ -1263,8 +1322,10 @@ function centreLineBones(skip) {
 // correct regardless of each bone's own local axis conventions — this is
 // what fixes limbs coming out bent the wrong way (e.g. an arm pointing
 // forward ending up pointing backward after mirroring).
-export function mirrorPose() {
+export function mirrorPose(region = 'whole') {
   if (!p.model || p.bones.length === 0) return 0
+  const selected = region === 'whole' ? null : mirrorBodyBones(p.bones, region)
+  if (selected && !selected.size) return -1
   const snapshot = new Map(p.bones.map((b) => [b, b.quaternion.clone()]))
   const restWorld = computeRootRelativeWorldQuats(p.restQuats)
   const currentWorld = isolatedCurrentWorldQuats(snapshot, restWorld)
@@ -1278,11 +1339,13 @@ export function mirrorPose() {
     if (!src || src === bone) continue
     processed.add(bone)
     processed.add(src)
-    pairs.push([bone, src])
+    if (!selected || (selected.has(bone) && selected.has(src))) pairs.push([bone, src])
   }
   // Centre-line bones (spine, neck, head) have no partner: each is its own mirror, so a head turned to the
   // left ends up turned to the right.
-  for (const bone of centreLineBones(processed)) pairs.push([bone, bone])
+  for (const bone of centreLineBones(processed)) {
+    if (!selected || selected.has(bone)) pairs.push([bone, bone])
+  }
 
   // Each affected bone's new world rotation is self-contained (its own rest
   // + its counterpart's rest/current), so it doesn't matter that a bone and
@@ -1395,6 +1458,20 @@ export function applyPose(json) {
       missing.push(name)
       continue
     }
+    if (json.positionOffsets) {
+      for (const [name] of Object.entries(json.bones)) {
+        const bone = p.boneMap.get(name)
+        const rest = bone && p.restPositions.get(bone)
+        if (!rest) continue
+        const offset = json.positionOffsets[name]
+        const after = rest.clone()
+        if (offset) after.add(new THREE.Vector3().fromArray(offset))
+        if (!bone.position.equals(after)) {
+          changes.push({ bone, property: 'position', before: bone.position.clone(), after })
+          bone.position.copy(after)
+        }
+      }
+    }
     const after = new THREE.Quaternion(q[0], q[1], q[2], q[3])
     if (!bone.quaternion.equals(after)) {
       changes.push({ bone, before: bone.quaternion.clone(), after })
@@ -1406,22 +1483,24 @@ export function applyPose(json) {
   }
   if (changes.length) pushUndo(changes)
   updateBoneHelpers()
+  syncGizmoAfterPose()
   notifyPoseChange()
   p.requestRender()
   return { applied: Object.keys(json.bones).length - missing.length, missing }
 }
 
 export function getPose() {
-  return poseToJSON(p.bones)
+  return poseToJSON(p.bones, p.restPositions)
 }
 
 export function undo() {
   const batch = p.undoStack.pop()
   if (!batch) return
-  for (const { bone, before } of batch) bone.quaternion.copy(before)
+  for (const { bone, property, before } of batch) bone[property || 'quaternion'].copy(before)
   markHistoryAction(batch)
   p.redoStack.push(batch)
   updateBoneHelpers()
+  syncGizmoAfterPose()
   notifyPoseChange()
   p.requestRender()
 }
@@ -1429,10 +1508,11 @@ export function undo() {
 export function redo() {
   const batch = p.redoStack.pop()
   if (!batch) return
-  for (const { bone, after } of batch) bone.quaternion.copy(after)
+  for (const { bone, property, after } of batch) bone[property || 'quaternion'].copy(after)
   markHistoryAction(batch)
   p.undoStack.push(batch)
   updateBoneHelpers()
+  syncGizmoAfterPose()
   notifyPoseChange()
   p.requestRender()
 }
@@ -1476,6 +1556,10 @@ export function disposePosing() {
 
 function pushUndo(batch) {
   pushUndoBatch('bone', batch)
+}
+
+function syncGizmoAfterPose() {
+  if (p.enabled && !p.suspended && p.selected && p.transform) attachGizmoToSelected()
 }
 
 function notifyPoseChange() {
@@ -1526,8 +1610,215 @@ function sideKey(name) {
 export function debugMoveSelectedBoneToward(worldPos) {
   if (!p.ikProxy) return null
   p.ikProxy.position.copy(worldPos)
-  solveIk()
+  moveSelectedTowardProxy()
   return p.ikProxy.position.clone()
+}
+
+function canMoveHip(bone) {
+  return !!bone && !p.lockHipMovement && bone === p.hipBone
+}
+
+function isDescendantOf(node, ancestor) {
+  for (let parent = node.parent; parent; parent = parent.parent) {
+    if (parent === ancestor) return true
+  }
+  return false
+}
+
+function hipMoveSetup(hip) {
+  const candidates = p.bones.filter((bone) => isDescendantOf(bone, hip))
+  const find = (slot, ancestor = hip) => candidates.find((bone) =>
+    slotFor(bone) === slot && isDescendantOf(bone, ancestor))
+  const limbs = []
+  for (const side of ['L', 'R']) {
+    for (const [upper, lower, end] of [
+      ['upperLeg', 'lowerLeg', 'foot'],
+      ['upperArm', 'lowerArm', 'hand'],
+    ]) {
+      const root = find(`${upper}.${side}`)
+      const lowerBone = root && find(`${lower}.${side}`, root)
+      const endBone = root && find(`${end}.${side}`, lowerBone || root)
+      const mid = lowerBone || endBone
+      const tip = endBone || mid
+      if (root && mid && tip) limbs.push({ root, mid, tip })
+    }
+  }
+  const torso = candidates.filter((bone) => ['spine', 'chest'].includes(slotFor(bone)))
+  const neck = find('neck')
+  let tip = neck || find('head') || torso.slice().sort((a, b) => boneDepth(b) - boneDepth(a))[0]
+  function torsoChain(target) {
+    const chain = []
+    for (let bone = target?.parent; bone && bone !== hip; bone = bone.parent) {
+      if (bone.isBone && ['spine', 'chest'].includes(slotFor(bone))) chain.push(bone)
+    }
+    return chain
+  }
+  let chain = torsoChain(tip)
+  if (!chain.length) {
+    const shoulder = candidates.find((bone) => /^(shoulder|upperArm)\.[LR]$/.test(slotFor(bone) || '') && torsoChain(bone).length)
+    if (shoulder) {
+      tip = shoulder
+      chain = torsoChain(tip)
+    }
+  }
+  return { limbs, torso: chain.length ? { tip, chain } : null }
+}
+
+function hipMoveJoints(hip) {
+  const setup = hipMoveSetup(hip)
+  return [
+    ...(setup.torso?.chain || []),
+    ...setup.limbs.flatMap(({ root, mid, tip }) => [root, mid, tip]),
+  ]
+}
+
+function beginHipMove(hip) {
+  p.model.root.updateWorldMatrix(true, true)
+  const setup = hipMoveSetup(hip)
+  const anchors = [...(setup.torso ? [setup.torso] : []), ...setup.limbs]
+  for (const anchor of anchors) {
+    anchor.target = anchor.tip.getWorldPosition(new THREE.Vector3())
+    if (anchor.root) {
+      anchor.worldRotation = anchor.tip.getWorldQuaternion(new THREE.Quaternion())
+      anchor.midTarget = anchor.mid.getWorldPosition(new THREE.Vector3())
+      anchor.length = anchor.root.getWorldPosition(new THREE.Vector3()).distanceTo(anchor.midTarget) +
+        anchor.midTarget.distanceTo(anchor.target)
+      anchor.hint = new THREE.Vector3(0, 0, slotFor(anchor.root)?.startsWith('upperLeg') ? 1 : -1)
+        .transformDirection(p.model.root.matrixWorld)
+    }
+  }
+  const joints = [
+    ...(setup.torso?.chain || []),
+    ...setup.limbs.flatMap(({ root, mid, tip }) => [root, mid, tip]),
+  ]
+  return {
+    hip,
+    startWorld: hip.getWorldPosition(new THREE.Vector3()),
+    positions: new Map([hip, ...setup.limbs.flatMap(({ mid, tip }) => [mid, tip])]
+      .map((bone) => [bone, bone.position.clone()])),
+    rotations: new Map(joints.map((bone) => [bone, bone.quaternion.clone()])),
+    ...setup,
+  }
+}
+
+function hipAnchorTarget(anchor, hip, selected, offset) {
+  const movesWithSelection = selected.some((bone) => bone !== hip &&
+    (bone === anchor.tip || isDescendantOf(anchor.tip, bone)))
+  return movesWithSelection ? anchor.target.clone().add(offset) : anchor.target
+}
+
+// Allow at most one percent of a limb's length for the numerical IK residual.
+const HIP_ANCHOR_TOLERANCE = 0.01
+
+function solveHipLimb(limb, target, midTarget) {
+  const { root, mid, tip } = limb
+  if (mid === tip) {
+    ccdSolve([root], tip, target, 12, false)
+  } else {
+    const rootBefore = root.quaternion.clone()
+    const midBefore = mid.quaternion.clone()
+    const rootPosition = root.getWorldPosition(new THREE.Vector3())
+    const axis = target.clone().sub(rootPosition).normalize()
+    const perpendicular = midTarget.clone().sub(rootPosition)
+    perpendicular.addScaledVector(axis, -perpendicular.dot(axis))
+    const bends = [midTarget, midTarget.clone().addScaledVector(perpendicular, -2)]
+    const tolerance = Math.max(limb.length * HIP_ANCHOR_TOLERANCE, 1e-6)
+    let best = null
+    for (const bendTarget of bends) {
+      root.quaternion.copy(rootBefore)
+      mid.quaternion.copy(midBefore)
+      root.updateWorldMatrix(true, true)
+      solveTwoBone(root, mid, tip, target, { hint: limb.hint, bendTarget })
+      clampBoneLocal(root)
+      clampBoneLocal(mid)
+      root.updateWorldMatrix(true, true)
+      if (tip.getWorldPosition(new THREE.Vector3()).distanceTo(target) > tolerance * 0.1) {
+        ccdSolve([mid, root], tip, target, 12, false)
+      }
+      const error = tip.getWorldPosition(new THREE.Vector3()).distanceTo(target)
+      const jointError = mid.getWorldPosition(new THREE.Vector3()).distanceTo(midTarget)
+      if (!best || (error <= tolerance && best.error <= tolerance
+        ? jointError < best.jointError
+        : error < best.error)) {
+        best = { error, jointError, root: root.quaternion.clone(), mid: mid.quaternion.clone() }
+      }
+    }
+    root.quaternion.copy(best.root)
+    mid.quaternion.copy(best.mid)
+    root.updateWorldMatrix(true, true)
+  }
+  const parentRotation = tip.parent.getWorldQuaternion(new THREE.Quaternion())
+  tip.quaternion.copy(parentRotation.invert().multiply(limb.worldRotation))
+  tip.updateWorldMatrix(true, true)
+  return tip.getWorldPosition(new THREE.Vector3()).distanceTo(target) / Math.max(limb.length, 1e-6)
+}
+
+function applyHipMove(state, target, selected) {
+  const { hip } = state
+  for (const [bone, position] of state.positions) bone.position.copy(position)
+  for (const [bone, quat] of state.rotations) bone.quaternion.copy(quat)
+  const offset = target.clone().sub(state.startWorld)
+  if (offset.lengthSq() <= 1e-16) {
+    hip.updateWorldMatrix(true, true)
+    return 0
+  }
+  const localTarget = target.clone()
+  if (hip.parent) hip.parent.worldToLocal(localTarget)
+  hip.position.copy(localTarget)
+  hip.updateWorldMatrix(true, true)
+  if (state.torso) ccdSolve(state.torso.chain, state.torso.tip, hipAnchorTarget(state.torso, hip, selected, offset), IK_ITERATIONS, false)
+  let worstError = 0
+  for (const limb of state.limbs) {
+    const movesWithSelection = selected.some((bone) => bone !== hip &&
+      (bone === limb.tip || isDescendantOf(limb.tip, bone)))
+    const limbTarget = hipAnchorTarget(limb, hip, selected, offset)
+    const midTarget = movesWithSelection ? limb.midTarget.clone().add(offset) : limb.midTarget
+    worstError = Math.max(worstError, solveHipLimb(limb, limbTarget, midTarget))
+  }
+  return worstError
+}
+
+function moveHipTo(state, target, selected = []) {
+  const desired = target.clone()
+  let error = applyHipMove(state, desired, selected)
+  if (p.hipMovementMode === 'limit' && error > HIP_ANCHOR_TOLERANCE) {
+    let low = 0
+    let high = 1
+    const offset = desired.clone().sub(state.startWorld)
+    for (let i = 0; i < 9; i++) {
+      const middle = (low + high) / 2
+      error = applyHipMove(state, state.startWorld.clone().addScaledVector(offset, middle), selected)
+      if (error <= HIP_ANCHOR_TOLERANCE) low = middle
+      else high = middle
+    }
+    applyHipMove(state, state.startWorld.clone().addScaledVector(offset, low), selected)
+  }
+  updateBoneHelpers()
+  return state.hip.getWorldPosition(new THREE.Vector3())
+}
+
+function moveSelectedTowardProxy() {
+  if (canMoveHip(p.selected)) {
+    const actual = moveHipTo(p.hipDragBefore || beginHipMove(p.selected), p.ikProxy.position)
+    p.ikProxy.position.copy(actual)
+  }
+  else solveIk()
+}
+
+function hipMoveChanges(state) {
+  const changes = []
+  for (const [bone, before] of state.positions) {
+    if (!bone.position.equals(before)) changes.push({ bone, property: 'position', before, after: bone.position.clone() })
+  }
+  for (const [bone, before] of state.rotations) {
+    if (!bone.quaternion.equals(before)) changes.push({ bone, before, after: bone.quaternion.clone() })
+  }
+  return changes
+}
+
+function commitHipMoveUndo(state) {
+  const changes = hipMoveChanges(state)
+  if (changes.length) pushUndo(changes)
 }
 
 function commitDragUndo() {
@@ -1617,9 +1908,9 @@ function solveIk() {
 }
 
 // One CCD solve: swing each joint of `chain` so `posRef` heads for `target`.
-function ccdSolve(chain, posRef, target) {
+function ccdSolve(chain, posRef, target, iterations = IK_ITERATIONS, refresh = true) {
   if (!chain.length) return
-  for (let iter = 0; iter < IK_ITERATIONS; iter++) {
+  for (let iter = 0; iter < iterations; iter++) {
     for (const joint of chain) {
       posRef.getWorldPosition(_effPos)
       joint.getWorldPosition(_jPos)
@@ -1640,7 +1931,7 @@ function ccdSolve(chain, posRef, target) {
       joint.updateWorldMatrix(true, true) // so the next joint/iteration sees the new pose
     }
   }
-  updateBoneHelpers()
+  if (refresh) updateBoneHelpers()
 }
 
 // --- Group Move -------------------------------------------------------------
@@ -1648,7 +1939,7 @@ function ccdSolve(chain, posRef, target) {
 // bone gets its own IK solve toward (where it started + the pivot's offset), so
 // e.g. both hands follow one drag. Bones are solved parents-first and over two
 // passes so a selected bone sitting on another's chain still ends up on target.
-// A bone with no chain to swing (such as the hips) stays put, as in single Move.
+// The unlocked hip also solves its torso and limbs toward their initial positions.
 const _gDelta = new THREE.Vector3()
 const _gTarget = new THREE.Vector3()
 
@@ -1661,23 +1952,38 @@ function boneDepth(bone) {
 function beginGroupMoveDrag() {
   const entries = []
   const affected = new Set()
+  const movingHip = p.selectedBones.find(canMoveHip)
   for (const bone of [...p.selectedBones].sort((a, b) => boneDepth(a) - boneDepth(b))) {
-    const { chain, tipRef } = ikSetupFor(bone)
+    const setup = ikSetupFor(bone)
+    const chain = movingHip ? setup.chain.filter((joint) => joint !== movingHip) : setup.chain
+    const { tipRef } = setup
     const posRef = tipRef || bone
-    entries.push({ chain, posRef, start: posRef.getWorldPosition(new THREE.Vector3()) })
+    const hip = canMoveHip(bone) ? bone : null
+    entries.push({ chain, posRef, hip, start: (hip || posRef).getWorldPosition(new THREE.Vector3()) })
     for (const joint of chain) affected.add(joint)
   }
   const before = new Map()
   for (const joint of affected) before.set(joint, joint.quaternion.clone())
-  p.groupMove = { pivotStart: p.rotatePivot.position.clone(), entries, before }
+  const hipMove = movingHip ? beginHipMove(movingHip) : null
+  p.groupMove = { pivotStart: p.rotatePivot.position.clone(), entries, before, hipMove }
 }
 
 function applyGroupMove() {
   const g = p.groupMove
   if (!g) return
   _gDelta.copy(p.rotatePivot.position).sub(g.pivotStart)
+  if (g.hipMove) {
+    for (const [bone, quat] of g.before) bone.quaternion.copy(quat)
+    const actual = moveHipTo(g.hipMove, g.hipMove.startWorld.clone().add(_gDelta), p.selectedBones)
+    _gDelta.copy(actual).sub(g.hipMove.startWorld)
+    p.rotatePivot.position.copy(g.pivotStart).add(_gDelta)
+  }
   for (let pass = 0; pass < 2; pass++) {
-    for (const e of g.entries) ccdSolve(e.chain, e.posRef, _gTarget.copy(e.start).add(_gDelta))
+    for (const e of g.entries) {
+      if (e.hip) continue
+      _gTarget.copy(e.start).add(_gDelta)
+      ccdSolve(e.chain, e.posRef, _gTarget)
+    }
   }
 }
 
@@ -1686,7 +1992,9 @@ function commitGroupMoveUndo() {
   p.groupMove = null
   if (!g) return
   const changes = []
+  if (g.hipMove) changes.push(...hipMoveChanges(g.hipMove))
   for (const [bone, before] of g.before) {
+    if (g.hipMove?.rotations.has(bone)) continue
     const after = bone.quaternion.clone()
     if (!after.equals(before)) changes.push({ bone, before, after })
   }
@@ -1752,6 +2060,15 @@ export function simulateGroupMoveForTest(offset) {
   p.transform.dispatchEvent({ type: 'objectChange' })
   p.transform.dispatchEvent({ type: 'mouseUp' })
   p.transform.dispatchEvent({ type: 'dragging-changed', value: false })
+}
+
+export function simulateSingleMoveForTest(target) {
+  if (!p.transform || p.selectedBones.length !== 1) return
+  const control = p.transform._parts.translate
+  control.dispatchEvent({ type: 'mouseDown' })
+  p.ikProxy.position.copy(target)
+  control.dispatchEvent({ type: 'objectChange' })
+  control.dispatchEvent({ type: 'mouseUp' })
 }
 
 function onPointerDown(e) {

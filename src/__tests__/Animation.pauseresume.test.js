@@ -1,6 +1,9 @@
 import { describe, it, expect } from 'vitest'
 import * as THREE from 'three'
-import { initAnimation, setAnimationModel, selectClip, play, pause, stop, scrub, updateRootMotionTrack } from '../three/animation.js'
+import {
+  initAnimation, setAnimationModel, selectClip, selectEdit, play, pause, stop, scrub,
+  updateAnimation, updateRootMotionTrack, shouldKeyRootPlacement, getCurrentTime,
+} from '../three/animation.js'
 
 // Regression test for: "clicking a mesh/bone does nothing while a clip is
 // PAUSED (not stopped)". play() suspends posing/mesh-edit (suspendPosing()
@@ -80,6 +83,21 @@ describe('play/pause/stop hand-off to posing + mesh-edit', () => {
     expect(calls.suspend).toBe(2) // resuming playback re-suspends as before
   })
 
+  it('resumes from the paused playhead instead of resetting the action', () => {
+    const { refs } = makeRefs()
+    initAnimation(refs)
+    setAnimationModel(buildFakeModel(), 'char-pause-time')
+    selectClip('Walk', { loop: false, speed: 1 })
+    play()
+    updateAnimation(0.4)
+    pause()
+    expect(getCurrentTime()).toBeCloseTo(0.4, 5)
+    play()
+    expect(getCurrentTime()).toBeCloseTo(0.4, 5)
+    updateAnimation(0.1)
+    expect(getCurrentTime()).toBeCloseTo(0.5, 5)
+  })
+
   it('stop() still resumes exactly as it did before', () => {
     const { refs, calls } = makeRefs()
     initAnimation(refs)
@@ -157,5 +175,30 @@ describe('play/pause/stop hand-off to posing + mesh-edit', () => {
     selectClip('Walk', {}, { root: [{ time: 0, pos: [4, 0, 0], quat: [0, 0, 0, 1] }] })
     scrub(1)
     expect(model.root.position.x).toBe(4)
+  })
+
+  it('does not turn an unchanged pose key into a single root-motion key', () => {
+    const { refs } = makeRefs()
+    initAnimation(refs)
+    const model = buildFakeModel()
+    setAnimationModel(model, 'char-root-key-guard')
+    const animData = {
+      tracks: {},
+      root: [{ time: 1, pos: [8, 0, 0], quat: [0, 0, 0, 1] }],
+      meshes: {},
+      cameras: {},
+      cuts: [],
+      morphs: {},
+      lights: {},
+    }
+    selectEdit(animData, 2)
+
+    scrub(0.5)
+    expect(shouldKeyRootPlacement(model.root.position.toArray(), model.root.quaternion.toArray(), 0.5, animData, null)).toBe(false)
+    scrub(1)
+    expect(shouldKeyRootPlacement(model.root.position.toArray(), model.root.quaternion.toArray(), 1, animData, null)).toBe(false)
+
+    model.root.position.set(9, 0, 0)
+    expect(shouldKeyRootPlacement(model.root.position.toArray(), model.root.quaternion.toArray(), 1, animData, null)).toBe(true)
   })
 })

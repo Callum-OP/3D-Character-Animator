@@ -26,7 +26,7 @@ vi.mock('../three/posing.js', () => ({
 }))
 vi.mock('../three/scene.js', () => ({ importBVHAuto: vi.fn() }))
 vi.mock('../three/animation.js', () => ({
-  poseFromBVHText: vi.fn(), stop: vi.fn(), exportClipJSON: vi.fn(), addGeneratedClip: vi.fn(), selectClip: vi.fn(),
+  poseFromBVHText: vi.fn(), stop: vi.fn(), pause: vi.fn(), exportClipJSON: vi.fn(), addGeneratedClip: vi.fn(), selectClip: vi.fn(),
   getLibraryRig: vi.fn(() => ({ nodes: [] })), prepareLibraryClip: vi.fn(), retargetLibraryPose: vi.fn(),
   beginLibraryMapping: vi.fn(), beginBVHTextMapping: vi.fn(),
 }))
@@ -90,12 +90,14 @@ describe('body poses', () => {
     await actions.applyBodyEntry({ source: 'mine', name: 'Lean', data: { bones } }, { keepHands: false })
     expect(angle('mixamorig:RightHandIndex1')).toBeGreaterThan(0.4)
   })
-  it('stops playback first so the pose is not overwritten', async () => {
-    const { stop } = await import('../three/animation.js')
-    useStore.setState({ playback: 'playing' })
+  it('pauses playback (never stops/resets to T-pose) so the current frame is kept', async () => {
+    const { stop, pause } = await import('../three/animation.js')
+    useStore.setState({ playback: 'playing', currentTime: 1.5 })
     await actions.applyBodyEntry({ source: 'mine', name: 'x', data: { bones: {} } })
-    expect(stop).toHaveBeenCalled()
-    expect(useStore.getState().playback).toBe('stopped')
+    expect(pause).toHaveBeenCalled()
+    expect(stop).not.toHaveBeenCalled()
+    expect(useStore.getState().playback).toBe('paused')
+    expect(useStore.getState().currentTime).toBe(1.5)
   })
   it('saves the current pose with a thumbnail', async () => {
     const e = await actions.saveCurrentBodyPose('Idle')
@@ -248,6 +250,6 @@ describe('retargeting by hand', () => {
     useStore.setState({ importedClipNames: [] })
     globalThis.fetch = vi.fn().mockResolvedValue({ ok: true, text: async () => 'HIERARCHY' })
     await actions.applyAnimationEntry({ source: 'preset', id: 'preset:animation/run.bvh', name: 'Run', url: '/x.bvh' }, { slots })
-    expect(scene.importBVHAuto).toHaveBeenLastCalledWith(expect.anything(), { slots })
+    expect(scene.importBVHAuto).toHaveBeenLastCalledWith(expect.anything(), { slots, preserveFootRest: true })
   })
 })

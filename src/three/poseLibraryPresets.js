@@ -71,9 +71,10 @@ export async function loadPresetText(preset) {
   return text
 }
 
-// The one-frame BVH to use for a body / hand preset (frame 0).
+// The one-frame BVH to use for a body / hand preset: its final frame (the same as frame 0 in a one-frame file).
 export async function loadPresetPoseText(preset) {
-  return bvhSingleFrame(await loadPresetText(preset), 0)
+  const text = await loadPresetText(preset)
+  return bvhSingleFrame(text, Math.max(0, (bvhInfo(text)?.frames || 1) - 1))
 }
 
 // ---- Thumbnails -------------------------------------------------------------
@@ -95,7 +96,7 @@ export function presetThumb(preset) {
         try {
           const text = await loadPresetText(preset)
           const info = bvhInfo(text)
-          const mid = preset.kind === 'animation' && info ? Math.floor(info.frames / 2) : 0
+          const mid = info ? (preset.kind === 'animation' ? Math.floor(info.frames / 2) : info.frames - 1) : 0
           const parsed = await parseText(bvhSingleFrame(text, mid), preset.name)
           const thumb = thumbFromParsedBVH(parsed, preset.kind)
           return { ...thumb, duration: preset.kind === 'animation' && info ? info.duration : undefined }

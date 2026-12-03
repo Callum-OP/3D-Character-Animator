@@ -41,7 +41,8 @@ export default function HelpOverlay() {
                 X/Y/Z sliders — to bend that joint. Shift or Ctrl-click more
                 joints to rotate or move them together (Rotate / Move buttons
                 above the view). <b>Mirror</b> swaps the left and right sides
-                of a pose.
+                of a pose. Choose the whole pose, upper body or lower body;
+                the half-body choices leave the hips unchanged.
               </li>
               <li>
                 <b>Adjust its parts (optional).</b> In <b>Mesh</b> mode, click a
@@ -54,7 +55,8 @@ export default function HelpOverlay() {
                 Duration, move the playhead and press <b>Key position</b> to save
                 where the character stands, its pose and its shape keys at that
                 moment. Pick a shape key from the <b>Shape key…</b> drop-down to
-                set it with a slider.
+                set it with a slider. In <b>Manage clips</b>, choose the whole
+                body or above or below the hips for a mirrored continuation.
               </li>
               <li>
                 <b>Build the scene (optional).</b> In <b>Scene</b>, the Objects tab

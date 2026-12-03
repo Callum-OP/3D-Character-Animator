@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import * as THREE from 'three'
 import {
   initAnimation, setAnimationModel, selectClip, clipFromTracks, scrub, play, updateAnimation,
-  exportClipJSON, importClipJSON, getClipEditKeys, rebakeClipFromKeys, markClipKeysAdopted,
+  exportClipJSON, importClipJSON, getClipEditKeys, rebakeClipFromKeys, markClipKeysAdopted, stashEditorKeys,
 } from '../three/animation.js'
 
 // Regression: after "Save as clip" the poses are baked into the clip, so
@@ -46,6 +46,17 @@ function setup(id) {
 }
 
 describe('saved clips remember their keyframes', () => {
+  it('keeps unsaved editor keys as a clip, once, and never duplicates a clip that already holds them', () => {
+    const { name } = setup('ck-stash')
+    const other = { tracks: { Hips: [{ time: 0, quat: TURN }] }, root: [RK(0, 3)] }
+    expect(stashEditorKeys({ tracks: {}, root: [] }, 2, 'x')).toBeNull()
+    expect(stashEditorKeys(keys(), 2, 'x')).toBe(name)
+    const kept = stashEditorKeys(other, 2, 'Editor keys')
+    expect(kept).not.toBe(name)
+    expect(getClipEditKeys(kept).root[0].pos).toEqual([3, 0, 0])
+    expect(stashEditorKeys(other, 2, 'Editor keys')).toBe(kept)
+  })
+
   it('stores the keys on the clip', () => {
     const { name } = setup('ck-store')
     const stored = getClipEditKeys(name)

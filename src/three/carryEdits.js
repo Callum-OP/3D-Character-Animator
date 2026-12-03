@@ -52,17 +52,54 @@ export function sampleBoneKeys(keys, time) {
 
 // The keys for one bone after keying it at `time`. `quat` / `pos` are the bone's new values. Without `carry` this is
 // plain insert-or-replace. With it, every later key also takes the same change the bone just got.
-export function keyBone(existing, time, quat, pos, carry = false) {
+export function keyBone(existing, time, quat, pos, carry = false, replace = null) {
   const others = (existing || []).filter((k) => k.time !== time)
   const previousPos = (existing || []).find((k) => k.time === time)?.pos
   let keys = others
-  if (carry && others.length) {
+  if (replace) {
+    keys = replaceKeysAfter(others, time, quat, pos, replace)
+  } else if (carry && others.length) {
     const before = sampleBoneKeys(existing, time)
     if (before) keys = carryKeysAfter(others, time, before, quat, pos)
   }
   const key = { time, quat }
   if (pos || previousPos) key.pos = pos || previousPos
   return [...keys, key].sort((a, b) => a.time - b.time)
+}
+
+// "Replace edits forward" scopes: which parts of the later keys take the new values instead of keeping their own.
+// Pose is a bone's rotation; movement is where it (or the character) travels, plus the character's facing.
+export const REPLACE_SCOPES = {
+  pose: { pose: true, movement: false },
+  movement: { pose: false, movement: true },
+  both: { pose: true, movement: true },
+}
+
+// The flags for a scope name, or null when replacing is off.
+export function replaceFlags(on, scope) {
+  return on ? REPLACE_SCOPES[scope] || REPLACE_SCOPES.both : null
+}
+
+// Overwrite the chosen parts of every key after `time` with the values just keyed.
+function replaceKeysAfter(keys, time, quat, pos, flags) {
+  return sortedKeys(keys).map((key) => {
+    if (key.time <= time + TIME_EPS) return key
+    const next = { ...key }
+    if (flags.pose) next.quat = [...quat]
+    if (flags.movement && pos) next.pos = [...pos]
+    return next
+  })
+}
+
+// The character's placement keys after keying `key` ({ pos, quat }) at `time`. Placement is movement, so with
+// `flags.movement` every later key takes the new position and facing.
+export function keyRoot(existing, time, key, flags) {
+  const others = (existing || []).filter((k) => k.time !== time)
+  const keys =
+    flags && flags.movement
+      ? others.map((k) => (k.time > time + TIME_EPS ? { ...k, pos: [...key.pos], quat: [...key.quat] } : k))
+      : others
+  return [...keys, { time, pos: key.pos, quat: key.quat }].sort((x, y) => x.time - y.time)
 }
 
 // Apply the change from `before` ({ quat, pos } as the animation stood) to the new values onto every key after `time`.
