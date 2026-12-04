@@ -1,75 +1,106 @@
 import { memo, useState } from 'react'
 import { useStore } from '../store.js'
-import { lockBonesInPlace, unlockBones, unlockAll, limbBoneNames, isLockPin } from '../three/ikpins.js'
+import {
+  lockBonesInPlace, unlockBones, unlockAll, isLockPin,
+  setLockKey, removeLockKey, clearLockKeys, normalizeLockKeys, updateIkPin,
+} from '../three/ikpins.js'
 
-// Animate > Character tools: hold bones (feet, hands, anything) exactly where they are in the pose on screen,
-// position and rotation, for the whole animation. Built on the IK pins, but needs no IK setup.
-// memo: the Animate panel re-renders every playback frame, and this section's long bone <select> must not.
+const fmt = (t) => `${t.toFixed(2)}s`
+
+function KeepPoseToggle({ checked, onChange, label }) {
+  return (
+    <label className="lock-toggle" title="Move the whole body so the bone reaches its spot, instead of bending the pose to get there">
+      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} aria-label={label} />
+      <span>Keep pose (move body)</span>
+    </label>
+  )
+}
+
+// One row per locked bone: type, keep-pose toggle, and when it is on or off along the clip.
+function LockRow({ pin }) {
+  const time = useStore((s) => s.currentTime) || 0
+  const keys = normalizeLockKeys(pin.lockKeys)
+  const withRotation = !!pin.matchRotation
+  return (
+    <div className="lock-item">
+      <div className="lock-item-head">
+        <strong title={pin.boneName}>{pin.boneName}</strong>
+        <button type="button" className="btn secondary" aria-label={`Unlock ${pin.boneName}`} title="Remove this lock" onClick={() => unlockBones([pin.boneName])}>✕</button>
+      </div>
+      <select
+        value={withRotation ? 'both' : 'position'}
+        disabled={!!pin.moveBody}
+        aria-label={`Lock type for ${pin.boneName}`}
+        onChange={(e) => updateIkPin(pin.id, { matchRotation: e.target.value === 'both' })}
+      >
+        <option value="position">Position only</option>
+        <option value="both">Position and rotation</option>
+      </select>
+      <KeepPoseToggle checked={!!pin.moveBody} label={`Keep pose for ${pin.boneName}`} onChange={(v) => updateIkPin(pin.id, { moveBody: v, ...(v ? { matchRotation: false } : {}) })} />
+      <div className="lock-keys">
+        <button type="button" className="btn secondary" title="Locked from the playhead onward" onClick={() => setLockKey(pin.id, time, true)}>Lock @ {fmt(time)}</button>
+        <button type="button" className="btn secondary" title="Unlocked from the playhead onward" onClick={() => setLockKey(pin.id, time, false)}>Unlock @ {fmt(time)}</button>
+      </div>
+      <div className="lock-chips">
+        {keys.length === 0 && <span className="wind-hint">Locked for the whole clip</span>}
+        {keys.map((k) => (
+          <button
+            key={k.time}
+            type="button"
+            className="btn secondary"
+            title="Remove this key"
+            aria-label={`Remove ${k.on ? 'lock' : 'unlock'} key at ${fmt(k.time)}`}
+            onClick={() => removeLockKey(pin.id, k.time)}
+          >
+            {k.on ? 'Lock' : 'Unlock'} {fmt(k.time)} ✕
+          </button>
+        ))}
+        {keys.length > 0 && <button type="button" className="btn secondary" onClick={() => clearLockKeys(pin.id)}>Whole clip</button>}
+      </div>
+    </div>
+  )
+}
+
+// Animate > Character tools: hold a bone where it is in the pose on screen. Built on the IK pins.
+// memo: the Animate panel re-renders every playback frame, and the long bone <select> must not.
 function LockInPlaceSection() {
   const modelInfo = useStore((s) => s.modelInfo)
   const ikPins = useStore((s) => s.ikPins)
   const selectedBoneName = useStore((s) => s.selectedBoneName)
   const selectedBoneNames = useStore((s) => s.selectedBoneNames)
-  const [rotation, setRotation] = useState(true)
+  const [rotation, setRotation] = useState(false)
+  const [moveBody, setMoveBody] = useState(false)
   const [pick, setPick] = useState('')
-  const [msg, setMsg] = useState('')
 
   const bones = modelInfo?.bones || []
   const locks = (ikPins || []).filter(isLockPin)
   const selected = selectedBoneNames?.length ? selectedBoneNames : selectedBoneName ? [selectedBoneName] : []
-  const feet = limbBoneNames('foot')
-  const hands = limbBoneNames('hand')
 
-  const run = (names, label) => {
-    const r = lockBonesInPlace(names, { rotation })
-    const n = r.locked + r.relocked
-    setMsg(n ? `Locked ${label} (${n} bone${n === 1 ? '' : 's'}). Ctrl+Z undoes it.` : `Could not find ${label} on this character.`)
-  }
+  const lock = (names) => lockBonesInPlace(names, { rotation, moveBody })
 
   return (
-    <section className="wind-controls" aria-label="Lock in place" style={{ marginBottom: 10 }}>
-      <div className="wind-heading">
-        <div>
-          <strong>Lock in place</strong>
-          <div className="wind-hint">
-            Holds a bone exactly where it is in the pose you are looking at, for the whole animation. Scrub to the pose you want to keep,
-            then lock. Feet stay planted instead of sliding or floating; the legs bend to keep up.
-          </div>
-        </div>
+    <section className="wind-controls lock-panel" aria-label="Lock in place">
+      <strong>Lock in place</strong>
+      <div className="lock-seg" role="group" aria-label="Lock type">
+        <button type="button" className={`btn secondary${!rotation ? ' active' : ''}`} aria-pressed={!rotation} onClick={() => setRotation(false)}>Position only</button>
+        <button type="button" className={`btn secondary${rotation && !moveBody ? ' active' : ''}`} aria-pressed={rotation && !moveBody} disabled={moveBody} onClick={() => setRotation(true)}>Position + rotation</button>
       </div>
-      <label className="check-row" style={{ display: 'flex', gap: 8, alignItems: 'center', margin: '6px 0' }}>
-        <input type="checkbox" checked={rotation} onChange={(e) => setRotation(e.target.checked)} />
-        <span>Lock rotation too (a foot stays flat and pointing the same way)</span>
-      </label>
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-        <button type="button" className="btn secondary" disabled={!feet.length} onClick={() => run(feet, 'both feet')}>Lock both feet</button>
-        <button type="button" className="btn secondary" disabled={!hands.length} onClick={() => run(hands, 'both hands')}>Lock both hands</button>
-        <button type="button" className="btn secondary" disabled={!selected.length} onClick={() => run(selected, 'the selected bones')}>
-          Lock selected bones{selected.length ? ` (${selected.length})` : ''}
-        </button>
-      </div>
-      <div style={{ display: 'flex', gap: 8, marginTop: 8, alignItems: 'center' }}>
-        <select value={pick} onChange={(e) => setPick(e.target.value)} aria-label="Bone to lock" style={{ flex: 1, minWidth: 0 }}>
-          <option value="">Choose any bone…</option>
+      <KeepPoseToggle checked={moveBody} onChange={setMoveBody} label="Keep pose" />
+      <div className="lock-add">
+        <select value={pick} onChange={(e) => setPick(e.target.value)} aria-label="Bone to lock">
+          <option value="">Choose a bone…</option>
           {bones.map((b) => <option key={b.name} value={b.name}>{b.name}</option>)}
         </select>
-        <button type="button" className="btn secondary" disabled={!pick} onClick={() => run([pick], pick)}>Lock</button>
+        <button type="button" className="btn" disabled={!pick} onClick={() => lock([pick])}>Lock</button>
       </div>
-      {msg && <div className="pose-msg">{msg}</div>}
+      <button type="button" className="btn secondary" disabled={!selected.length} onClick={() => lock(selected)}>
+        Lock selected bones{selected.length ? ` (${selected.length})` : ''}
+      </button>
       {locks.length > 0 && (
-        <div style={{ marginTop: 10 }}>
-          <strong>Locked ({locks.length})</strong>
-          {locks.map((p) => (
-            <div key={p.id} style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 6 }}>
-              <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }} title={p.boneName}>{p.boneName}{p.matchRotation ? '' : ' (position only)'}</span>
-              <button type="button" className="btn secondary" title="Lock it at the pose on screen now" onClick={() => run([p.boneName], p.boneName)}>Re-lock here</button>
-              <button type="button" className="btn secondary" aria-label={`Unlock ${p.boneName}`} onClick={() => unlockBones([p.boneName])}>Unlock</button>
-            </div>
-          ))}
-          <div style={{ marginTop: 8 }}>
-            <button type="button" className="btn secondary" onClick={() => { unlockAll(); setMsg('') }}>Unlock all</button>
-          </div>
-        </div>
+        <>
+          {locks.map((p) => <LockRow key={p.id} pin={p} />)}
+          <button type="button" className="btn secondary" onClick={() => unlockAll()}>Remove all locks</button>
+        </>
       )}
     </section>
   )

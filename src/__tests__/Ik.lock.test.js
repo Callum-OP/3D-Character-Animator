@@ -2,7 +2,7 @@ import { beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import * as THREE from 'three'
 import { useStore } from '../store.js'
 import { initObjects } from '../three/objects.js'
-import { initIk, setIkConfig, clearIk, stepIkPins, lockBonesInPlace, unlockBones, unlockAll, limbBoneNames, isLockPin } from '../three/ikpins.js'
+import { initIk, setIkConfig, clearIk, stepIkPins, lockBonesInPlace, unlockBones, unlockAll, limbBoneNames, isLockPin, lockFactor } from '../three/ikpins.js'
 import { performUndo, performRedo } from '../three/undoPriority.js'
 import { clearUndoHistory } from '../three/undoHistory.js'
 
@@ -86,6 +86,18 @@ describe('Lock in place', () => {
     expect(wq(leg.foot).angleTo(wantRot)).toBeGreaterThan(0.1) // rotation still follows the animation
   })
 
+  it('keep pose moves the whole body instead of bending the limb, and gives the position back when unlocked', () => {
+    const wantPos = wpos(leg.foot)
+    lockBonesInPlace(['LeftFoot'], { characterId: CHAR, moveBody: true })
+    animate(leg, 1.3)
+    const posed = wq(leg.low)
+    stepIkPins()
+    expect(wpos(leg.foot).distanceTo(wantPos)).toBeLessThan(1e-4)
+    expect(wq(leg.low).angleTo(posed)).toBeLessThan(1e-6) // the pose itself is untouched
+    unlockBones(['LeftFoot'], { characterId: CHAR })
+    expect(leg.root.position.length()).toBeLessThan(1e-6)
+  })
+
   it('re-locking moves the lock to the current pose instead of adding a second pin', () => {
     lockBonesInPlace(['LeftFoot'], { characterId: CHAR })
     animate(leg, 1.0)
@@ -120,4 +132,17 @@ describe('Lock in place', () => {
   it('finds the foot bones for the quick "both feet" button', () => {
     expect(limbBoneNames('foot').sort()).toEqual(['LeftFoot', 'RightFoot'])
   })
+})
+
+describe('Lock keys', () => {
+  const cfg = (lockKeys) => ({ lock: true, lockKeys })
+  it('holds the whole clip without keys', () => expect(lockFactor(cfg([]), 3)).toBe(1))
+  it('switches on and off with a short fade', () => {
+    const c = cfg([{ time: 1, on: false }, { time: 2, on: true }])
+    expect(lockFactor(c, 0.5)).toBe(1)
+    expect(lockFactor(c, 1.5)).toBe(0)
+    expect(lockFactor(c, 2.06)).toBeCloseTo(0.5, 1)
+    expect(lockFactor(c, 3)).toBe(1)
+  })
+  it('is off before a first lock key', () => expect(lockFactor(cfg([{ time: 1, on: true }]), 0.5)).toBe(0))
 })

@@ -363,6 +363,7 @@ function createEntry(rt, characterId, pin) {
 }
 
 function removeEntry(rt, e) {
+  restoreBody(e, rt)
   if (k.selected === e) {
     k.selected = null
     if (k.transform) k.transform.detach()
@@ -690,9 +691,65 @@ const _ts = new THREE.Vector3()
 const _fwd = new THREE.Vector3()
 
 const near = (a, b) => Math.abs(a.x - b.x) + Math.abs(a.y - b.y) + Math.abs(a.z - b.z) + Math.abs(a.w - b.w) < 1e-6
+const _aq = new THREE.Quaternion()
+const _bp = new THREE.Vector3()
+const _bd = new THREE.Vector3()
 
-function solveEntry(e, rt) {
+// "Keep pose" locks move the whole character instead of bending the limb. Undo our last shift (if the animation has
+// not already overwritten the root position) so every frame starts from the animated placement.
+function restoreBody(e, rt) {
+  const root = rt.model?.root
+  if (e.bodyOut && root && root.position.distanceToSquared(e.bodyOut) < 1e-12) {
+    root.position.sub(e.bodyDelta)
+    root.updateWorldMatrix(false, true)
+  }
+  e.bodyOut = null
+}
+
+function shiftBody(e, rt, tip, target, w) {
+  const root = rt.model.root
+  tip.updateWorldMatrix(true, false)
+  tip.getWorldPosition(_bd)
+  _bd.subVectors(target, _bd).multiplyScalar(w)
+  root.updateWorldMatrix(true, false)
+  root.getWorldPosition(_bp).add(_bd)
+  if (root.parent) root.parent.worldToLocal(_bp)
+  if (!e.bodyDelta) e.bodyDelta = new THREE.Vector3()
+  e.bodyDelta.copy(_bp).sub(root.position)
+  root.position.copy(_bp)
+  root.updateWorldMatrix(false, true)
+  e.bodyOut = root.position.clone()
+}
+
+let timeSource = () => 0
+export function setIkTimeSource(fn) {
+  timeSource = typeof fn === 'function' ? fn : () => 0
+}
+
+// Lock keys switch a lock on or off along the clip: [{ time, on }]. No keys = locked the whole clip. Before the first
+// key the lock is in the opposite state to that key. Each change fades over a short blend so the limb does not pop.
+const LOCK_BLEND = 0.12
+export function normalizeLockKeys(keys) {
+  return (Array.isArray(keys) ? keys : [])
+    .filter((k) => k && Number.isFinite(k.time))
+    .map((k) => ({ time: Math.max(0, k.time), on: !!k.on }))
+    .sort((x, y) => x.time - y.time)
+}
+
+export function lockFactor(cfg, time) {
+  const keys = cfg.lockKeys
+  if (!cfg.lock || !keys || !keys.length) return 1
+  let i = -1
+  for (let j = 0; j < keys.length && keys[j].time <= time + 1e-9; j++) i = j
+  if (i < 0) return keys[0].on ? 0 : 1
+  const prev = i > 0 ? keys[i - 1].on : !keys[0].on
+  const r = Math.min(1, (time - keys[i].time) / LOCK_BLEND)
+  return (prev ? 1 : 0) + ((keys[i].on ? 1 : 0) - (prev ? 1 : 0)) * r
+}
+
+function solveEntry(e, rt, time = timeSource()) {
   const cfg = e.cfg
+  restoreBody(e, rt)
   if (!cfg.enabled || !(cfg.weight > 0) || e.pending) {
     e.base = e.out = null
     return
@@ -719,6 +776,17 @@ function solveEntry(e, rt) {
   const avg = (Math.abs(_ts.x) + Math.abs(_ts.y) + Math.abs(_ts.z)) / 3 || 1
   if (Math.abs(avg - 1) > 1e-4 || Math.abs(e.visual.scale.x * avg - 1) > 1e-3) e.visual.scale.setScalar(1 / avg)
 
+  const w = Math.min(1, cfg.weight) * lockFactor(cfg, time)
+  if (!(w > 0)) {
+    e.base = e.out = null
+    return
+  }
+  if (cfg.moveBody) {
+    e.base = e.out = null
+    shiftBody(e, rt, tip, _tp, w)
+    return
+  }
+
   const tracked = [...chain, tip]
   // The animated pose is the starting point. If nothing but this solver has touched the
   // joints since last time (the animation is paused), start again from what the animation
@@ -731,6 +799,9 @@ function solveEntry(e, rt) {
   }
   const top = chain[chain.length - 1]
   top.updateWorldMatrix(true, true)
+  // A position-only lock keeps the bone turning the way the animation turns it (in world space)
+  const keepAnimatedTurn = !!cfg.lock && !cfg.matchRotation
+  if (keepAnimatedTurn) tip.getWorldQuaternion(_aq)
 
   if (chain.length === 2) {
     if (!e.hint) e.hint = new THREE.Vector3()
@@ -744,7 +815,6 @@ function solveEntry(e, rt) {
     solveCcd(chain, tip, _tp)
   }
 
-  const w = Math.min(1, cfg.weight)
   if (w < 1) {
     chain.forEach((j, i) => {
       _nq.copy(j.quaternion)
@@ -754,11 +824,11 @@ function solveEntry(e, rt) {
   }
 
   tracked[tracked.length - 1].quaternion.copy(e.base[tracked.length - 1])
-  if (cfg.matchRotation) {
-    // turn the tip toward the marker's orientation (blended by the weight)
+  if (cfg.matchRotation || keepAnimatedTurn) {
+    // turn the tip toward the marker's orientation (or the animated one), blended by the weight
     tip.updateWorldMatrix(true, false)
     tip.getWorldQuaternion(_wq)
-    _nq.copy(_wq).slerp(_tq, w)
+    _nq.copy(_wq).slerp(keepAnimatedTurn ? _aq : _tq, w)
     if (tip.parent) tip.parent.getWorldQuaternion(_pq)
     else _pq.identity()
     tip.quaternion.copy(_pq.invert().multiply(_nq))
@@ -817,7 +887,7 @@ export function limbBoneNames(role) {
 
 // Lock the named bones where they are now. Bones that already have a lock are re-locked to the current pose.
 // One undo step. Returns { locked, relocked, missing }.
-export function lockBonesInPlace(boneNames, { characterId = useStore.getState().activeCharacterId, rotation = true } = {}) {
+export function lockBonesInPlace(boneNames, { characterId = useStore.getState().activeCharacterId, rotation = true, moveBody = false } = {}) {
   const result = { locked: 0, relocked: 0, missing: [] }
   const rt = runtimes.get(characterId)
   if (!rt) return { ...result, missing: [...new Set(boneNames || [])] }
@@ -837,7 +907,7 @@ export function lockBonesInPlace(boneNames, { characterId = useStore.getState().
       const i = next.findIndex((p) => p.boneName === name)
       if (i >= 0) {
         // keep the pin's own settings, but it is now a world-space, full-strength lock at this pose
-        next[i] = { ...next[i], enabled: true, weight: 1, lock: true, matchRotation: rotation, attachObjectId: null, ...pose }
+        next[i] = { ...next[i], enabled: true, weight: 1, lock: true, matchRotation: rotation && !moveBody, moveBody, attachObjectId: null, ...pose }
         result.relocked++
       } else {
         next.push({
@@ -847,7 +917,8 @@ export function lockBonesInPlace(boneNames, { characterId = useStore.getState().
           chainLength: lockChainLength(name),
           enabled: true,
           weight: 1,
-          matchRotation: rotation,
+          matchRotation: rotation && !moveBody,
+          moveBody,
           attachObjectId: null,
           lock: true,
           ...pose,
@@ -874,6 +945,27 @@ export function unlockAll({ characterId = useStore.getState().activeCharacterId 
   return unlockBones(names, { characterId })
 }
 
+// Key a lock on or off at a time (replacing any key at that time). With no keys a lock holds for the whole clip.
+export function setLockKey(pinId, time, on) {
+  const e = findEntry(pinId)
+  if (!e) return
+  const t = Math.max(0, Math.round(time * 1000) / 1000)
+  const keys = normalizeLockKeys(e.cfg.lockKeys).filter((k) => Math.abs(k.time - t) > 1e-3)
+  keys.push({ time: t, on: !!on })
+  updateIkPin(pinId, { lockKeys: normalizeLockKeys(keys) })
+}
+
+export function removeLockKey(pinId, time) {
+  const e = findEntry(pinId)
+  if (!e) return
+  const keys = normalizeLockKeys(e.cfg.lockKeys).filter((k) => Math.abs(k.time - time) > 1e-3)
+  updateIkPin(pinId, { lockKeys: keys })
+}
+
+export function clearLockKeys(pinId) {
+  updateIkPin(pinId, { lockKeys: [] })
+}
+
 // ---------------------------------------------------------------------------
 // Baking for exports
 //
@@ -897,8 +989,8 @@ export function hasFixedPinsForModel(model) {
   return fixedEntriesFor(model).length > 0
 }
 
-export function applyFixedPinsForModel(model) {
-  for (const [e, rt] of fixedEntriesFor(model)) solveEntry(e, rt)
+export function applyFixedPinsForModel(model, time) {
+  for (const [e, rt] of fixedEntriesFor(model)) solveEntry(e, rt, Number.isFinite(time) ? time : timeSource())
 }
 
 export function fixedPinBonesForModel(model) {

@@ -161,7 +161,7 @@ import {
   clearFlattener,
   updateFlattenerGuides,
 } from './flattener.js'
-import { initIk, disposeIk, setIkConfig, clearIk, stepIkPins, writePins as writeIkPins, applyFixedPinsForModel, fixedPinBonesForModel, hasFixedPinsForModel } from './ikpins.js'
+import { setIkTimeSource, initIk, disposeIk, setIkConfig, clearIk, stepIkPins, writePins as writeIkPins, applyFixedPinsForModel, fixedPinBonesForModel, hasFixedPinsForModel } from './ikpins.js'
 import {
   initAnimation,
   setAnimationModel,
@@ -190,6 +190,7 @@ import {
   beginBVHImport,
   applyBVHRetarget,
   setPinBaker,
+  getCurrentTime,
 } from './animation.js'
 import { startWorkingFromClip } from './clipSave.js'
 import {
@@ -706,6 +707,7 @@ export function initScene(container) {
     getSceneScale: () => state.modelRadius,
   })
   // Saved clips and exported BVH bake locked / pinned limbs in (see animation.js).
+  setIkTimeSource(getCurrentTime)
   setPinBaker({ apply: applyFixedPinsForModel, bones: fixedPinBonesForModel, any: hasFixedPinsForModel })
 
   // --- Placeable point lights (add and move light sources around the scene) ---

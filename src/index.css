@@ -4102,3 +4102,20 @@ img.pl-thumb-model { object-fit: contain; }
 .anim-extras-tabs { display: grid; grid-template-columns: repeat(2, 1fr); gap: 4px; }
 .anim-extras-tabs .seg-btn { text-align: center; }
 .anim-extras-body { margin-top: 8px; padding: 8px; border-radius: 8px; border: 1px solid var(--border, rgba(255,255,255,0.12)); }
+
+.lock-panel { display: grid; gap: 8px; min-width: 0; }
+.lock-panel * { box-sizing: border-box; }
+.lock-panel select { width: 100%; min-width: 0; max-width: 100%; }
+.lock-panel .btn { padding: 6px 8px; font-size: 12px; min-width: 0; }
+.lock-seg { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.lock-seg .btn.active { background: linear-gradient(135deg, #d14931, #bb2e64); color: #fff; }
+.lock-add { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; }
+.lock-add .btn { width: auto; }
+.lock-toggle { display: flex; align-items: center; gap: 6px; font-size: 12px; min-width: 0; }
+.lock-item { display: grid; gap: 6px; padding-top: 8px; border-top: 1px solid var(--panel-border); min-width: 0; }
+.lock-item-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: center; }
+.lock-item-head strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.lock-item-head .btn { width: auto; }
+.lock-keys { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.lock-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.lock-chips .btn { width: auto; padding: 2px 6px; font-size: 11px; }

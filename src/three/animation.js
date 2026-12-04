@@ -575,7 +575,7 @@ function bakePinsIntoClip(clip, fps) {
     const t = (f / (frames - 1)) * clip.duration
     mixer.setTime(t)
     a.model.root.updateWorldMatrix(true, true)
-    pinBaker.apply(a.model)
+    pinBaker.apply(a.model, t)
     times.push(t)
     for (const b of bones) {
       const arr = values.get(b)
@@ -2414,7 +2414,7 @@ export function exportAnimationBVH(animData, fps, duration, clipName, playbackSo
     if (groundMorphs) sampleMorphTracks(groundMorphs, t)
     a.model.root.updateWorldMatrix(true, true)
     if (pinBaker) {
-      pinBaker.apply(a.model) // locked / pinned limbs are part of what is exported
+      pinBaker.apply(a.model, t) // locked / pinned limbs are part of what is exported
       a.model.root.updateWorldMatrix(true, true)
     }
     if (namedClip?.groundY != null) groundCharacter(a.model, namedClip.groundY)
