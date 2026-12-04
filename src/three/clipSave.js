@@ -8,6 +8,8 @@ import {
   getSavedFingerprint,
   setSavedFingerprint,
   isClipKeysAdopted,
+  markClipKeysAdopted,
+  stop,
 } from './animation.js'
 import { switchToClip } from './clipSwitch.js'
 
@@ -24,6 +26,20 @@ const fingerprintOf = (data) => JSON.stringify([data?.tracks || {}, data?.root |
 
 function hasKeys(data) {
   return Object.values(data?.tracks || {}).some((keys) => keys?.length) || (data?.root || []).length > 0
+}
+
+// A clip that remembers its keys is being edited: the changes stay in the editor (as working keys that
+// know which clip they came from) until the user saves; the clip itself is not touched. Returns true
+// when the clip's keys were turned into working keys.
+export function startWorkingFromClip(name) {
+  if (!name || !isClipKeysAdopted(name)) return false
+  const stored = getClipEditKeys(name)
+  stop()
+  markClipKeysAdopted(null, { sameContents: true })
+  setScratchOrigin(name)
+  setSavedFingerprint(fingerprintOf(stored))
+  useStore.getState().setPlaybackSource('edit')
+  return true
 }
 
 export function describeEditing(state = useStore.getState()) {

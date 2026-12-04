@@ -40,7 +40,6 @@ import {
   updateRootMotionTrack,
   getClipEditKeys,
   getClipInPlacePreference,
-  rebakeClipFromKeys,
   isClipKeysAdopted,
   markClipKeysAdopted,
   overlayForClip,
@@ -50,7 +49,7 @@ import { runWithoutHistoryCapture } from '../three/undoHistory.js'
 import { recordDiscreteKeyframeEdit, setAnimDurationUndoable } from '../three/keyframeHistory.js'
 import { keyCharacterPosition } from '../three/keyPosition.js'
 import { editFrame } from '../three/frameEdit.js'
-import { describeEditing, saveWorking, saveAsNew, suggestedClipName, markEditorSaved, forgetEditorOrigin } from '../three/clipSave.js'
+import { describeEditing, saveWorking, saveAsNew, suggestedClipName, markEditorSaved, forgetEditorOrigin, startWorkingFromClip } from '../three/clipSave.js'
 import { adoptClipKeys, keepEditorKeys, switchToClip, switchToEditAnimation } from '../three/clipSwitch.js'
 import { setClipMovementRemoved } from '../three/clipMovement.js'
 import { recordOverrideEdit } from '../three/materialHistory.js'
@@ -1195,22 +1194,6 @@ export default function AnimationPanel() {
 
   // --- transport handlers ---------------------------------------------------
 
-  // Rebuild the selected (remembered-keys) clip from the editor's current keys.
-  function rebakeAdoptedClip(minDuration = 0) {
-    if (!activeClipName || !isClipKeysAdopted(activeClipName)) return false
-    const store = st()
-    const duration = Math.max(getClipEditKeys(activeClipName)?.duration || 0, minDuration)
-    const ok = rebakeClipFromKeys(activeClipName, {
-      tracks: store.animData.tracks,
-      root: store.animData.root,
-      meshes: store.animData.meshes,
-      morphs: store.animData.morphs,
-      duration,
-    })
-    if (ok) store.setDuration(duration)
-    return ok
-  }
-
   function onSourceChange(next) {
     if (next === 'clip' && !activeClipName) {
       onUseDefaultClip()
@@ -1388,20 +1371,17 @@ export default function AnimationPanel() {
       st().setPlayback('paused')
     }
     const store = st()
-    if (source === 'edit') {
+    if (source === 'clip' && activeClipName) startWorkingFromClip(activeClipName)
+    if (st().playbackSource === 'edit') {
       selectEdit(store.animData, store.animDuration, { loop, speed })
     } else if (activeClipName) {
-      // A saved clip bakes its poses into the clip itself, so the clip has to
-      // be rebuilt from the edited keys — re-selecting the old one would keep
-      // the deleted pose.
-      rebakeAdoptedClip()
       selectActiveClip(activeClipName, { loop, speed }, st().animData)
     }
     store.setPlayback('paused')
     updateRootMotionTrack(st().animData.root)
     scrubTimeline(time)
     st().setCurrentTime(time)
-    if (source === 'edit') st().setInsertTime(time)
+    if (st().playbackSource === 'edit') st().setInsertTime(time)
   }
 
   function onLoop(v) {
@@ -1638,7 +1618,7 @@ export default function AnimationPanel() {
     setKfMsg(
       res.mode === 'updated'
         ? `Saved your changes into the clip “${res.name}”.`
-        : `Saved as the clip “${res.name}”. Keep editing — every change goes into it.`,
+        : `Saved as the clip “${res.name}”.`,
     )
   }
 
@@ -2061,36 +2041,30 @@ export default function AnimationPanel() {
 
       {hasBones && (
         <>
-        {editing.kind === 'working' && (
-          <div className="clip-actions-row">
-            <button
-              className="btn"
-              onClick={onSave}
-              disabled={!editing.canSave}
-              title={editing.originOwned
+        <div className="clip-actions-row">
+          <button
+            className="btn"
+            onClick={onSave}
+            disabled={!(editing.kind === 'working' && editing.canSave)}
+            title={editing.kind !== 'working'
+              ? 'Nothing to save yet — make a change first'
+              : editing.originOwned
                 ? `Put these changes back into “${editing.origin}”`
                 : 'Save this animation as a clip you can pick, combine and export'}
-            >
-              Save
-            </button>
-            <button
-              className="btn secondary"
-              onClick={() => setSaveNaming({ name: suggestedClipName(editing) })}
-              title="Save these changes as a new clip and leave the original alone"
-            >
-              Save as…
-            </button>
-          </div>
-        )}
+          >
+            Save
+          </button>
+          <button
+            className="btn secondary"
+            onClick={() => setSaveNaming({ name: suggestedClipName(editing) })}
+            disabled={editing.kind !== 'working' && editing.kind !== 'saved-clip'}
+            title="Save as a new clip and leave the original alone"
+          >
+            Save as…
+          </button>
+        </div>
         {editing.kind === 'saved-clip' && (
           <div className="clip-save-row">
-            <button
-              className="btn secondary"
-              onClick={() => setSaveNaming({ name: suggestedClipName(editing) })}
-              title="Make a copy of the clip as it is now, under a new name"
-            >
-              Save as copy…
-            </button>
             <span className="clip-file-hint">To a file: 3D clip files ▸ Save</span>
           </div>
         )}
@@ -2128,11 +2102,11 @@ export default function AnimationPanel() {
               <>Playing “{editing.clip}”. Key a frame to start editing it — the clip itself only changes when you save.</>
             )}
             {editing.kind === 'saved-clip' && (
-              <>Editing “{editing.clip}” — every change is saved into the clip automatically.</>
+              <>Showing “{editing.clip}”. Key a frame to edit it — changes stay unsaved until you press Save.</>
             )}
             {editing.kind === 'working' && (
               <>
-                {editing.origin ? <>Editing a copy of “{editing.origin}”</> : <>New animation</>}
+                {editing.origin ? <>Editing “{editing.origin}”</> : <>New animation</>}
                 {' — '}
                 {editing.dirty ? <b className="clip-unsaved">● unsaved changes</b> : <>saved</>}
               </>

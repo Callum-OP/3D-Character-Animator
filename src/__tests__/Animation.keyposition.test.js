@@ -7,10 +7,27 @@ import {
   addGeneratedClip, isClipKeysAdopted, getClipEditKeys,
 } from '../three/animation.js'
 import { switchToClip } from '../three/clipSwitch.js'
-import { keyCharacterPosition, composeKeyedPose } from '../three/keyPosition.js'
+import { keyCharacterPosition, composeKeyedPose, blendNeighbours } from '../three/keyPosition.js'
 import { editFrame } from '../three/frameEdit.js'
 import { undo, redo } from '../three/keyframeHistory.js'
 import { clearUndoHistory } from '../three/undoHistory.js'
+
+describe('Blend nearby frames', () => {
+  it('also blends keys that sit between frames, so they do not zigzag against the blended ones', () => {
+    // keys every 1/30s (a clip baked at another rate) while the editor runs at 24fps
+    const quat = [0, 0, 0, 1]
+    const keys = Array.from({ length: 31 }, (_, i) => ({ time: i / 30, quat }))
+    const turn = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), 1).toArray()
+    const out = blendNeighbours({
+      deltas: [{ name: 'Hips', dq: turn, dp: null }], rootDelta: null, tracks: { Hips: keys }, rootKeys: [],
+      reference: null, time: 0.5, radius: 8, fps: 24, duration: 1, only: null,
+    })
+    for (const k of keys) {
+      const dist = Math.abs(k.time - 0.5) * 24
+      if (dist > 1e-6 && dist <= 8) expect(out.has(Math.round(k.time * 1e6) / 1e6)).toBe(true)
+    }
+  })
+})
 
 // A mocap-like rig (Hips carries the travel, with a start offset like Dash vault's
 // 1.14 m) and a clip that moves the hips, spine and one leg. Every scenario presses
@@ -176,7 +193,7 @@ describe('Key position never moves anything it was not asked to move', () => {
     const before = sample(model)
     pressKeyPosition(model)
     expectSame(sample(model), before)
-    expect(isClipKeysAdopted(name)).toBe(true)
+    expect(isClipKeysAdopted(name)).toBe(false)
   })
 
   it('D/E. saved to a file, reopened, selected, keyed', () => {
@@ -383,8 +400,9 @@ describe('Insert / delete frame', () => {
     showClip(name)
     scrub(20 / 24)
     editFrame('after', { time: 20 / 24, preserveMotion: true, loop: false, speed: 1 })
-    expect(isClipKeysAdopted(name)).toBe(true)
-    expect(getClipEditKeys(name).duration).toBeCloseTo(2 + 1 / 24, 4)
+    expect(isClipKeysAdopted(name)).toBe(false) // edits stay in the editor until saved
+    expect(getClipEditKeys(name).duration).toBeCloseTo(2)
+    expect(useStore.getState().animDuration).toBeCloseTo(2 + 1 / 24, 4)
   })
 
   it('undoes and redoes consecutive frame deletions separately, including duration and root keys', () => {

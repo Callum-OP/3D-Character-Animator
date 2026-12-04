@@ -20,6 +20,7 @@ import {
   setScratchOrigin,
 } from './animation.js'
 import { keepEditorKeys } from './clipSwitch.js'
+import { startWorkingFromClip } from './clipSave.js'
 
 // ---------------------------------------------------------------------------
 // Key position — ONE rule, whatever state the clip is in.
@@ -155,12 +156,19 @@ const st = () => useStore.getState()
 export function prepareEditing({ preserveMotion = true, reference = null } = {}) {
   const store = st()
   const clipName = store.playbackSource === 'clip' ? store.activeClipName : null
-  const adopted = !!clipName && isClipKeysAdopted(clipName)
-  const fromBake = !!clipName && !adopted
+  const adoptedClip = !!clipName && isClipKeysAdopted(clipName)
+  const fromBake = !!clipName && !adoptedClip
   let data = store.animData
   let baked = null
   let keptAs = null
   let editDuration = store.animDuration
+  if (adoptedClip) {
+    // Keep the edits in the editor; the clip only changes when saved.
+    editDuration = Math.max(editDuration, getClipEditKeys(clipName)?.duration || 0)
+    startWorkingFromClip(clipName)
+    st().setAnimDuration(editDuration)
+  }
+  const adopted = false
   if (fromBake) {
     // The bake lays the clip's travel on top of wherever the model stands, so bake it from where the
     // clip itself would put it — a hand move is added once, later, as a change, not baked in twice.
@@ -211,16 +219,28 @@ export function blendNeighbours({ deltas, rootDelta, tracks, rootKeys, reference
   const refByName = new Map((reference?.pose || []).map((item) => [item.name, item]))
   const id = new THREE.Quaternion()
   const perTime = new Map()
-  for (let i = 1; i <= radius + 1; i++) {
-    const w = i > radius ? 0 : 0.5 * (1 + Math.cos((Math.PI * i) / (radius + 1)))
-    for (const sign of [-1, 1]) {
-      const t = Math.round((time + sign * i * frame) * 1e6) / 1e6
+  // Every frame in range, plus any existing key that sits between frames (e.g. a clip baked at another
+  // rate): those must be blended too, or they stay unblended and zigzag against the blended frames.
+  const round = (t) => Math.round(t * 1e6) / 1e6
+  const times = new Set()
+  for (let i = 1; i <= radius + 1; i++) for (const sign of [-1, 1]) times.add(round(time + sign * i * frame))
+  const reach = (radius + 1) * frame
+  const nearTime = (t) => Math.abs(t - time) > 1e-6 && Math.abs(t - time) < reach - 1e-6
+  for (const d of deltas) {
+    if (only && !only.has(d.name)) continue
+    for (const k of tracks?.[d.name] || []) if (nearTime(k.time)) times.add(round(k.time))
+  }
+  if (rootDelta && (rootDelta.dp || rootDelta.dq)) for (const k of rootKeys || []) if (nearTime(k.time)) times.add(round(k.time))
+  for (const t of times) {
+    const i = Math.abs(t - time) / frame
+    const w = i > radius + 1e-9 ? 0 : 0.5 * (1 + Math.cos((Math.PI * i) / (radius + 1)))
+    {
       if (t < -1e-9 || t > duration + 1e-9) continue
       const list = []
       for (const d of deltas) {
         if (only && !only.has(d.name)) continue
         const tracked = !!tracks?.[d.name]?.length
-        if (i > radius && tracked) continue // already follows its curve there
+        if (i > radius + 1e-9 && tracked) continue // already follows its curve there
         const ref = refByName.get(d.name)
         const base = sampleBoneKeys(tracks?.[d.name], t) || (ref ? { quat: ref.quat, pos: null } : null)
         if (!base) continue
@@ -234,7 +254,7 @@ export function blendNeighbours({ deltas, rootDelta, tracks, rootKeys, reference
       let root = null
       if (rootDelta && (rootDelta.dp || rootDelta.dq)) {
         const hasKeys = rootKeys && rootKeys.length
-        if (!(i > radius && hasKeys)) {
+        if (!(i > radius + 1e-9 && hasKeys)) {
           const base = sampleRootKeys(rootKeys, t) || reference?.root
           if (base) {
             root = {

@@ -98,8 +98,8 @@ describe('Save in the Animate panel', () => {
     expect(st().activeClipName).toBe('Wave')
     expect(st().playbackSource).toBe('clip')
     const text = screen.getByRole('status', { name: 'Clip status' }).textContent
-    expect(text).toMatch(/Editing “Wave”/)
-    expect(screen.getByRole('button', { name: 'Save as copy…' })).toBeTruthy()
+    expect(text).toMatch(/Showing “Wave”/)
+    expect(screen.getByRole('button', { name: 'Save as…' })).toBeTruthy()
     // saving to a .3dclip file lives in its own menu
     fireEvent.click(screen.getByRole('tab', { name: '3D clip files' }))
     expect(screen.getByRole('button', { name: 'Open 3D clip…' })).toBeTruthy()

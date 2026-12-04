@@ -176,12 +176,10 @@ import {
   scrub,
   selectClip,
   selectEdit,
-  getClipEditKeys,
   getClipDuration,
   getCharacterClipDuration,
   getAnimationPlaybackSnapshot,
   restoreAnimationPlaybackSnapshot,
-  rebakeClipFromKeys,
   updateRootMotionTrack,
   play,
   pause,
@@ -193,6 +191,7 @@ import {
   applyBVHRetarget,
   setPinBaker,
 } from './animation.js'
+import { startWorkingFromClip } from './clipSave.js'
 import {
   initMeshEdit,
   setMeshEditModel,
@@ -1253,31 +1252,16 @@ export function scrubTimeline(t) {
 // active character's keyframe-edit playback so the viewport and timeline agree.
 // Leaves playback paused at the same time, or stopped at the rest pose.
 export function refreshEditPlayback() {
-  const s = useStore.getState()
   if (!state.activeCharacterId) return
-  const t = s.currentTime
-  if (s.playbackSource === 'clip') {
-    // A saved clip that remembers its keys: rebuild it from the restored keys.
-    const keys = s.activeClipName ? getClipEditKeys(s.activeClipName) : null
-    if (!keys) return
-    const ok = rebakeClipFromKeys(s.activeClipName, {
-      tracks: s.animData.tracks,
-      root: s.animData.root,
-      meshes: s.animData.meshes,
-      morphs: s.animData.morphs,
-      duration: s.animDuration,
-    })
-    if (!ok) return
-    s.setDuration(s.animDuration)
-    if (s.playback === 'stopped') return
-    updateRootMotionTrack(s.animData.root)
-    s.setPlayback('paused')
-    s.setCurrentTime(Math.min(t, s.animDuration))
-    scrub(Math.min(t, s.animDuration))
-    requestRender()
-    return
+  const before = useStore.getState()
+  const t = before.currentTime
+  const wasStopped = before.playback === 'stopped'
+  if (before.playbackSource === 'clip' && before.activeClipName) {
+    // Undo/redo changed the editor's keys: keep them as unsaved working keys rather than rewriting the clip.
+    if (!startWorkingFromClip(before.activeClipName)) return
   }
-  if (s.playbackSource !== 'edit' || s.playback === 'stopped') return
+  const s = useStore.getState()
+  if (s.playbackSource !== 'edit' || wasStopped) return
   const d = selectEdit(s.animData, s.animDuration, { loop: s.loop, speed: s.speed })
   s.setDuration(d)
   s.setPlayback('paused')
