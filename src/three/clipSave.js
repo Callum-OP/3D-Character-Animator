@@ -12,6 +12,7 @@ import {
   stop,
 } from './animation.js'
 import { switchToClip } from './clipSwitch.js'
+import { askAboutUnsavedWork } from './unsavedPrompt.js'
 
 // Saving a clip, in one place.
 //
@@ -115,6 +116,46 @@ function makeNewClip(name, keys, opts) {
   setSavedFingerprint(fingerprintOf(useStore.getState().animData))
   showClip(made, opts)
   return { name: made, mode: 'created' }
+}
+
+// The editor's keys
+// are about to be replaced (another clip picked, a new animation started). When they hold unsaved work, ask:
+// Save puts them into the clip (or a new one), Don't save drops them, Cancel stays put. Resolves true to go ahead.
+export function hasUnsavedClipEdits() {
+  const info = describeEditing()
+  return info.kind === 'working' && info.dirty
+}
+
+// Runs `go` straight away when nothing is unsaved, otherwise after the box is answered with Save / Don't save.
+export function afterClipSaveGuard(verb, go) {
+  if (!hasUnsavedClipEdits()) {
+    go()
+    return
+  }
+  confirmDiscardClipEdits(verb).then((ok) => {
+    if (ok) go()
+  })
+}
+
+export async function confirmDiscardClipEdits(verb = 'switch to another clip') {
+  const info = describeEditing()
+  if (info.kind !== 'working' || !info.dirty) return true
+  const target = info.origin ? `“${info.origin}”` : 'your animation'
+  const ok = await askAboutUnsavedWork(verb, {
+    title: `Save changes to ${target}?`,
+    save: async () => {
+      if (!saveWorking()) throw new Error("the clip couldn't be saved")
+    },
+  })
+  if (!ok) return false
+  if (describeEditing().kind === 'working' && describeEditing().dirty) {
+    // Don't save: drop the keys so they are not kept as a recovered clip.
+    markClipKeysAdopted(null)
+    useStore.getState().clearAnim()
+    forgetEditorOrigin()
+    markEditorSaved()
+  }
+  return true
 }
 
 // The editor no longer holds unsaved work (cleared, or a clip's keys were loaded).

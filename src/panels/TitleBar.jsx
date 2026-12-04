@@ -3,6 +3,7 @@ import { autoRigAvailable } from '../three/autoRig.js'
 import { openAccordion } from './Accordion.jsx'
 import { MODEL_FORMATS, saveImagePNG, saveFramesZip, saveBVH, saveSceneModel } from '../three/exportActions.js'
 import { switchToClip, switchToEditAnimation } from '../three/clipSwitch.js'
+import { afterClipSaveGuard } from '../three/clipSave.js'
 import SaveErrorDialog from './SaveErrorDialog.jsx'
 import { confirmDiscardUnsaved, markProjectSaveFailed } from '../three/projectDirty.js'
 import { useEffect, useRef, useState } from 'react'
@@ -441,8 +442,10 @@ export default function TitleBar({ onOpenSettings, onOpenPoseFinder }) {
       switchToEditAnimation({ loop, speed })
       return
     }
-    const warning = switchToClip(clipName, { loop, speed })
-    if (warning) setMsg(warning)
+    afterClipSaveGuard('switch to another clip', () => {
+      const warning = switchToClip(clipName, { loop, speed })
+      if (warning) setMsg(warning)
+    })
   }
 
   function onManageClips() {

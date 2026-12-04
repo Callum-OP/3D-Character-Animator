@@ -1,5 +1,5 @@
 import { describe, it, vi, expect } from 'vitest'
-import { render, screen, fireEvent, act, within } from '@testing-library/react'
+import { render, screen, fireEvent, act, within, waitFor } from '@testing-library/react'
 import React from 'react'
 
 // Regression test for a real black-screen crash: AnimationPanel used to call
@@ -322,7 +322,7 @@ describe('AnimationPanel stays mounted across modelInfo going to null', () => {
     expect(screen.getByRole('button', { name: 'New animation' })).toBeTruthy()
   })
 
-  it('starts a clean keyframe animation while keeping imported clips available', () => {
+  it('starts a clean keyframe animation while keeping imported clips available', async () => {
     useStore.setState({
       modelInfo: { name: 'TestChar', bones: [{ name: 'Hips', deform: true, depth: 0 }], meshCount: 1, boneCount: 1, clipNames: ['Walk'] },
       mode: 'bone',
@@ -340,14 +340,12 @@ describe('AnimationPanel stays mounted across modelInfo going to null', () => {
       },
       sceneObjects: [],
     })
-    window.confirm = vi.fn(() => true)
-
     render(React.createElement(App))
     fireEvent.click(screen.getByText('Animate'))
     fireEvent.click(screen.getByRole('button', { name: 'New animation' }))
 
-    expect(window.confirm).toHaveBeenCalled()
-    expect(useStore.getState().animData.tracks).toEqual({})
+    fireEvent.click(await screen.findByRole('button', { name: /Don.t save/ }))
+    await waitFor(() => expect(useStore.getState().animData.tracks).toEqual({}))
     expect(useStore.getState().animDuration).toBe(2)
     expect(useStore.getState().activeClipName).toBeNull()
     expect(useStore.getState().playbackSource).toBe('edit')

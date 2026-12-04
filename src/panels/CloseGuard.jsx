@@ -18,6 +18,7 @@ export default function CloseGuard() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
   const [verb, setVerb] = useState('close the app')
+  const [custom, setCustom] = useState(null) // { title, save } when the box is about something other than the project
   const openRef = useRef(false)
   const resolveRef = useRef(null)
   const name = useStore((s) => s.currentProject?.name)
@@ -33,6 +34,7 @@ export default function CloseGuard() {
         openRef.current = true
         resolveRef.current = request.resolve
         setVerb(request.verb)
+        setCustom(request.save ? { title: request.title, save: request.save } : null)
         setError(null)
         setOpen(true)
       }),
@@ -82,6 +84,11 @@ export default function CloseGuard() {
     setBusy(true)
     setError(null)
     try {
+      if (custom) {
+        await custom.save()
+        close(true)
+        return
+      }
       await saveCurrentProject()
       if (isProjectDirty()) {
         setBusy(false)
@@ -112,7 +119,7 @@ export default function CloseGuard() {
   return (
     <div className="help-backdrop" role="presentation">
       <div className="help-modal close-guard" role="alertdialog" aria-modal="true" aria-labelledby="close-guard-title">
-        <h2 id="close-guard-title">Save changes{name ? ` to “${name}”` : ''}?</h2>
+        <h2 id="close-guard-title">{custom ? custom.title : `Save changes${name ? ` to “${name}”` : ''}?`}</h2>
         <p className="help-intro">Your changes will be lost if you {verb} without saving.</p>
         {error && (
           <div className="save-error-details" role="alert">

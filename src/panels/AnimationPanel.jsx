@@ -49,7 +49,7 @@ import { runWithoutHistoryCapture } from '../three/undoHistory.js'
 import { recordDiscreteKeyframeEdit, setAnimDurationUndoable } from '../three/keyframeHistory.js'
 import { keyCharacterPosition } from '../three/keyPosition.js'
 import { editFrame } from '../three/frameEdit.js'
-import { describeEditing, saveWorking, saveAsNew, suggestedClipName, markEditorSaved, forgetEditorOrigin, startWorkingFromClip } from '../three/clipSave.js'
+import { describeEditing, saveWorking, saveAsNew, suggestedClipName, markEditorSaved, forgetEditorOrigin, startWorkingFromClip, afterClipSaveGuard } from '../three/clipSave.js'
 import { adoptClipKeys, keepEditorKeys, switchToClip, switchToEditAnimation } from '../three/clipSwitch.js'
 import { setClipMovementRemoved } from '../three/clipMovement.js'
 import { recordOverrideEdit } from '../three/materialHistory.js'
@@ -1228,7 +1228,7 @@ export default function AnimationPanel() {
       onUseDefaultClip()
       return
     }
-    setClipBoneWarning(switchToClip(name, { loop, speed }))
+    afterClipSaveGuard('switch to another clip', () => setClipBoneWarning(switchToClip(name, { loop, speed })))
   }
   clipChangeRef.current = onClipChange
 
@@ -1589,9 +1589,10 @@ export default function AnimationPanel() {
   }
 
   function onNewAnimation() {
-    if (editing.dirty && !confirmDialog('You have changes that are not saved to a clip. Start a new animation and discard them?')) {
-      return
-    }
+    afterClipSaveGuard('start a new animation', startNewAnimation)
+  }
+
+  function startNewAnimation() {
     if (playback !== 'stopped') stop()
     markClipKeysAdopted(null) // the cleared editor no longer holds any clip's keys
     st().clearAnim()

@@ -15,7 +15,9 @@ export function registerUnsavedPromptHost(fn) {
 
 // Shows the box. Resolves true when it is fine to go ahead (saved, or "Don't save") and false on Cancel.
 // `verb` finishes the sentence "Your changes will be lost if you ... without saving."
-export function askAboutUnsavedWork(verb = 'continue') {
+// `options` { title, save }: a different heading, and what Save does (an async function that throws on
+// failure) instead of saving the project.
+export function askAboutUnsavedWork(verb = 'continue', options = {}) {
   return new Promise((resolve) => {
     if (!host) {
       // No box mounted (should not happen in the app): fall back to the plain browser question.
@@ -24,6 +26,6 @@ export function askAboutUnsavedWork(verb = 'continue') {
         : true)
       return
     }
-    host({ verb, resolve })
+    host({ verb, resolve, ...options })
   })
 }
