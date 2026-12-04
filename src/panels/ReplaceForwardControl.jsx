@@ -11,24 +11,23 @@ function ReplaceForwardControl() {
     <>
       <button
         className="btn secondary"
-        onClick={() => st().setReplaceEditsForward(!on)}
+        onClick={() => on ? st().setRippleRootEdit(true) : st().setReplaceEditsForward(true)}
         aria-pressed={on}
         title="Replace every later key with what you key here, instead of carrying the change. Choose what is replaced with the list."
       >
         {on ? '✓ ' : ''}Replace edits forward
       </button>
-      {on && (
-        <select
-          className="select"
-          aria-label="What replace edits forward replaces"
-          value={scope}
-          onChange={(e) => st().setReplaceEditsScope(e.target.value)}
-        >
-          <option value="both">Movement and poses</option>
-          <option value="movement">Movement and rotation only</option>
-          <option value="pose">Poses only</option>
-        </select>
-      )}
+      <select
+        className="select"
+        aria-label="What replace edits forward replaces"
+        title="Choose what is replaced when Replace edits forward is enabled"
+        value={scope}
+        onChange={(e) => st().setReplaceEditsScope(e.target.value)}
+      >
+        <option value="both">Movement and poses</option>
+        <option value="movement">Movement and rotation only</option>
+        <option value="pose">Poses only</option>
+      </select>
     </>
   )
 }

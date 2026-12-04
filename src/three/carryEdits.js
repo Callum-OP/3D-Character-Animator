@@ -53,8 +53,8 @@ export function sampleBoneKeys(keys, time) {
 // The keys for one bone after keying it at `time`. `quat` / `pos` are the bone's new values. Without `carry` this is
 // plain insert-or-replace. With it, every later key also takes the same change the bone just got.
 export function keyBone(existing, time, quat, pos, carry = false, replace = null) {
-  const others = (existing || []).filter((k) => k.time !== time)
-  const previousPos = (existing || []).find((k) => k.time === time)?.pos
+  const others = (existing || []).filter((k) => Math.abs(k.time - time) > 1e-6)
+  const previousPos = (existing || []).find((k) => Math.abs(k.time - time) <= 1e-6)?.pos
   let keys = others
   if (replace) {
     keys = replaceKeysAfter(others, time, quat, pos, replace)
@@ -94,7 +94,7 @@ function replaceKeysAfter(keys, time, quat, pos, flags) {
 // The character's placement keys after keying `key` ({ pos, quat }) at `time`. Placement is movement, so with
 // `flags.movement` every later key takes the new position and facing.
 export function keyRoot(existing, time, key, flags) {
-  const others = (existing || []).filter((k) => k.time !== time)
+  const others = (existing || []).filter((k) => Math.abs(k.time - time) > 1e-6)
   const keys =
     flags && flags.movement
       ? others.map((k) => (k.time > time + TIME_EPS ? { ...k, pos: [...key.pos], quat: [...key.quat] } : k))
@@ -155,7 +155,7 @@ export function sampleScaleKeys(keys, time) {
 // The keys for an object or part after keying `key` ({ ...transform, scale }) at `time`. With `carry`, a change of
 // size also scales every later key by the same factor.
 export function keyTransform(existing, time, key, carry = false) {
-  const others = (existing || []).filter((k) => k.time !== time)
+  const others = (existing || []).filter((k) => Math.abs(k.time - time) > 1e-6)
   let keys = others
   if (carry && others.length && key.scale) {
     const before = sampleScaleKeys(existing, time)

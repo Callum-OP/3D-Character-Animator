@@ -274,7 +274,7 @@ export default function PoseFinderPanel({ onClose }) {
       if (result.info.feetLocked) {
         scrubTimeline(0)
         const r = lockBonesInPlace(limbBoneNames('foot'), { rotation: true })
-        lockNote = r.locked + r.relocked ? ' Both feet are locked at their first-pose position and rotation (Animate > More character tools > Lock in place); saving the clip or exporting a BVH keeps the lock.' : ' No feet were found to lock.'
+        lockNote = r.locked + r.relocked ? ' Both feet are locked at their first-pose position and rotation (Animate > Character tools > Lock in place); saving the clip or exporting a BVH keeps the lock.' : ' No feet were found to lock.'
       }
       setNotice(`Added "${name}" to the active character (${matched}/${total} bones matched) and selected it as the active clip.${lockNote}`)
     } catch (err) { setError(err.message || String(err)) }

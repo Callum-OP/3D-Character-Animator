@@ -39,12 +39,10 @@ describe('AnimationPanel stays mounted across modelInfo going to null', () => {
     render(React.createElement(App))
     fireEvent.click(screen.getByText('Animate'))
 
-    const tools = screen.getByLabelText('Character tools')
-    expect(tools.closest('details').open).toBe(false)
-    fireEvent.click(screen.getByText('More character tools'))
+    expect(screen.queryByText('Wind simulation')).toBeNull() // closed until its menu is opened
+    fireEvent.click(screen.getByRole('tab', { name: 'Character tools' }))
     expect(screen.getByText('Wind simulation')).toBeTruthy()
     expect(screen.getAllByRole('button', { name: 'Enable all collisions' })).toHaveLength(2)
-    expect(tools.closest('details').open).toBe(true)
   })
 
   it('does not crash the app when New Project is selected with the Animate panel open', async () => {
@@ -164,8 +162,8 @@ describe('AnimationPanel stays mounted across modelInfo going to null', () => {
     render(React.createElement(App))
     fireEvent.click(screen.getByText('Animate'))
 
-    expect(screen.getByText('Character movement')).toBeTruthy()
-    expect(screen.getByRole('button', { name: /Key position/ })).toBeTruthy()
+    expect(screen.getByText('Character Movement Keys')).toBeTruthy()
+    expect(screen.getByRole('button', { name: /Key Position/ })).toBeTruthy()
     expect(screen.getByLabelText('Character motion clip')).toBeTruthy()
     expect(screen.getByRole('status', { name: 'Clip status' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'New animation' })).toBeTruthy()
@@ -174,7 +172,7 @@ describe('AnimationPanel stays mounted across modelInfo going to null', () => {
 
     act(() => useStore.getState().setSelectedObjectId(11))
     expect(screen.getByText('Object movement')).toBeTruthy()
-    expect(screen.queryByRole('button', { name: /Key position/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Key Position/ })).toBeNull()
     expect(screen.queryByLabelText('Character motion clip')).toBeNull()
     expect(screen.queryByRole('status', { name: 'Clip status' })).toBeNull()
   })
@@ -272,6 +270,27 @@ describe('AnimationPanel stays mounted across modelInfo going to null', () => {
     expect(within(document.querySelector('.sidebar')).queryByRole('button', { name: /Play all/i })).toBeNull()
   })
 
+  it('keeps auto-key and position keys available for a character without bones', () => {
+    useStore.setState({
+      modelInfo: { name: 'Static', bones: [], clipNames: [] },
+      mode: 'object',
+      playbackSource: 'edit',
+      animData: {
+        tracks: {}, root: [{ time: 1, pos: [0, 0, 0], quat: [0, 0, 0, 1] }],
+        meshes: {}, cameras: {}, cuts: [], morphs: {}, lights: {},
+      },
+      sceneObjects: [{ id: 1, name: 'Static', isCharacter: true, characterId: 1 }],
+      activeCharacterId: 1,
+      selectedObjectId: 1,
+    })
+    render(React.createElement(App))
+    fireEvent.click(screen.getByText('Animate'))
+    expect(screen.getByLabelText('Auto-key changes')).toBeTruthy()
+    expect(screen.getByText('Static position')).toBeTruthy()
+    expect(screen.getByText('Character Movement Keys')).toBeTruthy()
+    expect(screen.getByText('Static position').closest('.movement-track')).toBeTruthy()
+  })
+
   it('keeps detailed character keyframe controls available in an advanced disclosure', () => {
     useStore.setState({
       modelInfo: { name: 'TestChar', bones: [{ name: 'Hips', deform: true, depth: 0 }], meshCount: 1, boneCount: 1, clipNames: [] },
@@ -285,7 +304,10 @@ describe('AnimationPanel stays mounted across modelInfo going to null', () => {
 
     const advanced = screen.getByText('Advanced keyframe tools').closest('details')
     expect(advanced.open).toBe(false)
+    expect(screen.queryByRole('button', { name: 'Key selected joint' })).toBeNull()
+    fireEvent.click(screen.getByRole('tab', { name: 'Edit current clip' }))
     expect(screen.getByRole('button', { name: 'Key selected joint' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Key whole pose' })).toBeTruthy()
     // The character has exactly one timeline slider; the separate "All animation"
     // section carries its own (shown because a character is loaded).
     expect(container.querySelectorAll('.scrub-row:not(.global-timeline .scrub-row) input[type="range"]')).toHaveLength(1)
@@ -347,12 +369,13 @@ describe('AnimationPanel stays mounted across modelInfo going to null', () => {
     fireEvent.click(screen.getByText('Animate'))
 
     expect(document.querySelector('.clip-row')).toBeNull()
-    const moreTools = screen.getByText('More character tools').closest('details')
-    expect(moreTools.open).toBe(false)
-    expect(screen.getByRole('button', { name: 'Use as pose' }).closest('details')).toBe(moreTools)
-    fireEvent.click(screen.getByText(/Manage clips/))
+    expect(screen.queryByRole('button', { name: 'Use as pose' })).toBeNull()
+    fireEvent.click(screen.getByRole('tab', { name: 'Manage clips' }))
     expect(document.querySelector('.clip-row .clip-name').textContent).toBe('Imported Walk')
     expect(screen.getByLabelText('Clip options')).toBeTruthy()
-    expect(moreTools.open).toBe(false)
+    expect(screen.queryByRole('button', { name: 'Use as pose' })).toBeNull()
+    fireEvent.click(screen.getByRole('tab', { name: 'Character tools' }))
+    expect(screen.getByRole('button', { name: 'Use as pose' })).toBeTruthy()
+    expect(document.querySelector('.clip-row')).toBeNull() // one menu open at a time
   })
 })

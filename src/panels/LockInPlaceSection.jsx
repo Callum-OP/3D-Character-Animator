@@ -2,7 +2,7 @@ import { memo, useState } from 'react'
 import { useStore } from '../store.js'
 import { lockBonesInPlace, unlockBones, unlockAll, limbBoneNames, isLockPin } from '../three/ikpins.js'
 
-// Animate > More character tools: hold bones (feet, hands, anything) exactly where they are in the pose on screen,
+// Animate > Character tools: hold bones (feet, hands, anything) exactly where they are in the pose on screen,
 // position and rotation, for the whole animation. Built on the IK pins, but needs no IK setup.
 // memo: the Animate panel re-renders every playback frame, and this section's long bone <select> must not.
 function LockInPlaceSection() {

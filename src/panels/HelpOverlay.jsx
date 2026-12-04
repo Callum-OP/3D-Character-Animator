@@ -52,7 +52,7 @@ export default function HelpOverlay() {
               <li>
                 <b>Animate it.</b> In <b>Animate</b>, play a built-in clip, import
                 motion capture (<code>.bvh</code>), or make your own: set the
-                Duration, move the playhead and press <b>Key position</b> to save
+                Duration, move the playhead and press <b>Key Position</b> to save
                 where the character stands, its pose and its shape keys at that
                 moment. Pick a shape key from the <b>Shape key…</b> drop-down to
                 set it with a slider. In <b>Manage clips</b>, choose the whole

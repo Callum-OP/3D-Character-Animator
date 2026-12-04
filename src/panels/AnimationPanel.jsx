@@ -47,7 +47,9 @@ import {
   setScratchOrigin,
 } from '../three/animation.js'
 import { runWithoutHistoryCapture } from '../three/undoHistory.js'
+import { recordDiscreteKeyframeEdit, setAnimDurationUndoable } from '../three/keyframeHistory.js'
 import { keyCharacterPosition } from '../three/keyPosition.js'
+import { editFrame } from '../three/frameEdit.js'
 import { describeEditing, saveWorking, saveAsNew, suggestedClipName, markEditorSaved, forgetEditorOrigin } from '../three/clipSave.js'
 import { adoptClipKeys, keepEditorKeys, switchToClip, switchToEditAnimation } from '../three/clipSwitch.js'
 import { setClipMovementRemoved } from '../three/clipMovement.js'
@@ -59,6 +61,7 @@ import {
   openClipFromDisk,
   openClipFromFileObject,
   saveClipAs,
+  saveClipToHandle,
   hasFileSystemAccess as hasClipFileSystemAccess,
 } from '../three/clipLibrary.js'
 import { getBoneKeyPoses, getPosedBones, applyPose } from '../three/posing.js'
@@ -313,7 +316,7 @@ function ObjectMovementEditor({ onScrub, onCharacterKeyframe, onCharacterTrackCh
     !event.ctrlKey && !event.metaKey && !event.altKey &&
     (event.key === 'x' || event.key === 'X' || event.key === 'Delete' || event.key === 'Backspace')
   function deleteCharacterKeys(times) {
-    st().deleteRootKeyframes(times)
+    recordDiscreteKeyframeEdit(() => st().deleteRootKeyframes(times))
     setSelectedKeyTimes([])
     onCharacterTrackChange?.(characterTime)
   }
@@ -471,7 +474,7 @@ function ObjectMovementEditor({ onScrub, onCharacterKeyframe, onCharacterTrackCh
                   min={0.1}
                   step={0.1}
                   value={animDuration}
-                  onChange={(event) => st().setAnimDuration(Math.max(0.1, Number(event.target.value)))}
+                  onChange={(event) => setAnimDurationUndoable(Math.max(0.1, Number(event.target.value)))}
                 />
                 s
               </label>
@@ -550,38 +553,22 @@ function ObjectMovementEditor({ onScrub, onCharacterKeyframe, onCharacterTrackCh
 
   if (isCharacter) {
     return (
-      <div className="movement-track">
-        <div className="movement-heading">Character movement</div>
-        <p className="panel-hint">
-          Move the character in the scene and key its position at the current character playhead.
-        </p>
-
-        <ShapeKeyPicker />
-
-        <div className="kf-actions">
-          <button className="btn secondary" onClick={onKeyframe} disabled={!selected || characterPlaying}>
-            Key position{characterKeys.length ? ` (${characterKeys.length})` : ''}
-          </button>
-          <button
-            className="btn secondary"
-            onClick={() => st().setRippleRootEdit(!rippleRootEdit)}
-            aria-pressed={rippleRootEdit}
-            title="Carry the change you make to every later key: the position you move the character to, and each bone you pose differently here. Later frames keep their own animation and gain the same adjustment."
-          >
-            {rippleRootEdit ? '✓ ' : ''}Carry edits forward
-          </button>
-          <ReplaceForwardControl />
-        </div>
-
-        <label className="toggle-row" style={{ marginTop: 8 }}>
-          <input
-            type="checkbox"
-            checked={autoKeyMovement}
-            onChange={(event) => st().setAutoKeyMovement(event.target.checked)}
-          />
-          Auto-key when moving the character
-        </label>
-
+      <div className={!modelInfo?.bones?.length ? 'movement-track' : undefined}>
+        {!modelInfo?.bones?.length && (
+          <>
+            <div className="movement-heading">Character Movement Keys</div>
+            <div className="kf-help">Save the character's position as it moves.</div>
+            <ShapeKeyPicker />
+            <label className="toggle-row" title="Automatically save a position key when you finish moving or turning the character.">
+              <input
+                type="checkbox"
+                checked={!!autoKeyMovement}
+                onChange={(event) => st().setAutoKeyMovement(event.target.checked)}
+              />
+              Auto-key changes
+            </label>
+          </>
+        )}
         {characterKeys.length > 0 && (
           <div className="kf-list" style={{ marginTop: 8 }}>
             {characterKeys.map((key) => (
@@ -614,7 +601,7 @@ function ObjectMovementEditor({ onScrub, onCharacterKeyframe, onCharacterTrackCh
                     max={source === 'edit' ? animDuration : duration}
                     onChange={(nextTime) => {
                       const snappedTime = Math.round(nextTime * fps) / fps
-                      st().moveRootKeyframe(key.time, snappedTime)
+                      recordDiscreteKeyframeEdit(() => st().moveRootKeyframe(key.time, snappedTime))
                       onCharacterTrackChange?.(snappedTime)
                     }}
                     format={(value) => `${value.toFixed(2)}s`}
@@ -696,7 +683,7 @@ function ObjectMovementEditor({ onScrub, onCharacterKeyframe, onCharacterTrackCh
           aria-pressed={rippleRootEdit}
           title="When you key a new size, give every later key of this object the same change in size."
         >
-          {rippleRootEdit ? '✓ ' : ''}Carry edits forward
+          {rippleRootEdit ? '✓ ' : ''}Carry 
         </button>
       </div>
 
@@ -895,6 +882,10 @@ export default function AnimationPanel() {
   const importedClipNames = useStore((s) => s.importedClipNames)
   const carryKeysAcrossClips = useStore((s) => s.carryKeysAcrossClips)
   const rippleRootEdit = useStore((s) => s.rippleRootEdit)
+  const replaceEditsForward = useStore((s) => s.replaceEditsForward)
+  const blendNearbyEdits = useStore((s) => s.blendNearbyEdits)
+  const blendNearbyFrames = useStore((s) => s.blendNearbyFrames)
+  const autoKeyMovement = useStore((s) => s.autoKeyMovement)
   const characterOrder = useStore((s) => s.characterOrder)
   const stopAtFirstClipEnd = useStore((s) => s.stopAtFirstClipEnd)
   const setStopAtFirstClipEnd = useStore((s) => s.setStopAtFirstClipEnd)
@@ -966,7 +957,8 @@ export default function AnimationPanel() {
   const [blendCount, setBlendCount] = useState(1) // frames added between each pair of keys by the blend tools
   const [mirrorRegion, setMirrorRegion] = useState('whole')
   const [trimRange, setTrimRange] = useState([0, 0]) // [start, end] seconds
-  const [toolsOpen, setToolsOpen] = useState(false) // collapses the less-common clip tools
+  const [extrasTab, setExtrasTab] = useState(null) // which of the More tools menus is open (one at a time)
+  const clipFilesRef = useRef(new Map()) // clip name -> the .3dclip file it was opened from / saved to
   const [saveNaming, setSaveNaming] = useState(null) // { name } while the Save as… name form is open
   const [combineSel, setCombineSel] = useState([]) // checked clip names, in combine order
   const [combineMatchGround, setCombineMatchGround] = useState(true) // keep feet on the same ground level across clips
@@ -1012,7 +1004,7 @@ export default function AnimationPanel() {
   const manageClipsRequested = useStore((s) => s.manageClipsRequested)
   useEffect(() => {
     if (!manageClipsRequested) return
-    setToolsOpen(true)
+    setExtrasTab('clips')
     useStore.getState().setManageClipsRequested(false)
   }, [manageClipsRequested])
 
@@ -1377,7 +1369,8 @@ export default function AnimationPanel() {
     if (source === 'clip' && !activeClipName) st().setPlaybackSource('edit')
     const shapeCount = shapes.reduce((n, e) => n + e.list.length, 0)
     // One rule for every kind of clip (see three/keyPosition.js): only what you changed by hand is keyed.
-    const result = keyCharacterPosition({ time, shapes, preserveMotion, loop, speed })
+    const result = recordDiscreteKeyframeEdit(() =>
+      keyCharacterPosition({ time, shapes, preserveMotion, loop, speed }))
     if (result?.keptAs) {
       setBvhMsg(`Your previous editor keyframes were kept as the clip “${result.keptAs}”.`)
     }
@@ -1427,10 +1420,10 @@ export default function AnimationPanel() {
     if (!selectedBoneName) return
     const poses = getBoneKeyPoses(selectedBoneName)
     if (!poses.length) return
-    const t = snap(insertTime)
-    keyCharacterPosition({
+    const t = snap(currentTime)
+    recordDiscreteKeyframeEdit(() => keyCharacterPosition({
       time: t, preserveMotion, loop, speed, keyPlacement: false, onlyBones: poses.map((item) => item.name),
-    })
+    }))
     setKfMsg(
       `Saved “${selectedBoneName}” at ${t.toFixed(2)}s. Now move the time slider, change the pose, add another keyframe — then Play.`,
     )
@@ -1442,10 +1435,10 @@ export default function AnimationPanel() {
       setKfMsg('Nothing to save — pose a joint (drag a ring) first, then add a keyframe.')
       return
     }
-    const t = snap(insertTime)
-    keyCharacterPosition({
+    const t = snap(currentTime)
+    recordDiscreteKeyframeEdit(() => keyCharacterPosition({
       time: t, preserveMotion, loop, speed, keyPlacement: false, onlyBones: posed.map((item) => item.name),
-    })
+    }))
     setKfMsg(`Saved ${posed.length} posed joint(s) at ${t.toFixed(2)}s${st().rippleRootEdit ? ', carrying the changes onto later keys' : ''}.`)
   }
 
@@ -1456,7 +1449,7 @@ export default function AnimationPanel() {
     const n = Math.round(blankFrames)
     if (!n || n <= 0) return
     const t = snap(insertTime)
-    st().insertBlankFrames(t, n)
+    recordDiscreteKeyframeEdit(() => st().insertBlankFrames(t, n))
     refreshCharacterAtTime(t)
     setKfMsg(
       `Inserted ${n} blank frame${n === 1 ? '' : 's'} (${(n / animFps).toFixed(2)}s) at ${t.toFixed(2)}s — everything after that time shifted later.`,
@@ -1674,6 +1667,47 @@ export default function AnimationPanel() {
       .catch((e) => setKfMsg(e.message))
   }
 
+  // --- the big Key position button, and the frame tools -----------------------------
+  function onKeyPositionHere() {
+    const t = snap(currentTime)
+    const shapeCount = onCharacterKeyframe({ time: t })
+    setKfMsg(
+      `Saved the pose and position at ${t.toFixed(2)}s (frame ${Math.round(t * animFps)})` +
+        (shapeCount ? ` with ${shapeCount} shape-key value${shapeCount === 1 ? '' : 's'}.` : '.'),
+    )
+  }
+
+  function onFrameEdit(op) {
+    const res = editFrame(op, { time: snap(currentTime), preserveMotion, loop, speed })
+    if (!res) {
+      setKfMsg(op === 'delete' ? 'An animation needs at least a few frames — nothing deleted.' : 'Nothing to change here.')
+      return
+    }
+    if (res.keptAs) setBvhMsg(`Your previous editor keyframes were kept as the clip “${res.keptAs}”.`)
+    setKfMsg(
+      op === 'delete'
+        ? `Deleted the frame — the animation is now ${res.frames} frames.`
+        : `Inserted a frame ${op === 'before' ? 'before' : 'after'} — the animation is now ${res.frames} frames.`,
+    )
+  }
+
+  // The clip a .3dclip file action applies to: the one being played or edited.
+  const fileClip = editing.kind === 'saved-clip' || editing.kind === 'playing' ? editing.clip : null
+  async function onSaveClipFile({ as = false } = {}) {
+    if (!fileClip) return
+    const json = exportClipJSON(fileClip)
+    if (!json) return
+    try {
+      const known = as ? null : clipFilesRef.current.get(fileClip)
+      const res = known ? await saveClipToHandle(known, json) : await saveClipAs(json, fileClip)
+      if (res?.handle) clipFilesRef.current.set(fileClip, res.handle)
+      setBvhMsg(`Saved “${res.name}”.`)
+      refreshRecentClips()
+    } catch (err) {
+      if (err?.name !== 'AbortError') setBvhMsg('Save failed: ' + (err.message || String(err)))
+    }
+  }
+
   function onCommitClipRename(oldName, text) {
     setRenamingClip(null)
     if (!(text || '').trim()) return // an empty name just cancels
@@ -1801,7 +1835,8 @@ export default function AnimationPanel() {
     const json = exportClipJSON(clipName)
     if (!json) return
     try {
-      const { name } = await saveClipAs(json, clipName)
+      const { name, handle } = await saveClipAs(json, clipName)
+      if (handle) clipFilesRef.current.set(clipName, handle)
       setBvhMsg(`Saved “${name}”.`)
       refreshRecentClips()
     } catch (err) {
@@ -1812,9 +1847,10 @@ export default function AnimationPanel() {
   async function onOpenClip() {
     try {
       if (hasClipFileSystemAccess()) {
-        const { json, name } = await openClipFromDisk()
+        const { json, name, handle } = await openClipFromDisk()
         const clipName = importClipJSON(json)
         if (!clipName) throw new Error('Load a model first.')
+        if (handle) clipFilesRef.current.set(clipName, handle)
         armClip(clipName)
         setBvhMsg(`Opened “${name}”.`)
         refreshRecentClips()
@@ -1847,9 +1883,10 @@ export default function AnimationPanel() {
 
   async function onOpenRecentClip(recent) {
     try {
-      const { json, name } = await openRecentClip(recent)
+      const { json, name, handle } = await openRecentClip(recent)
       const clipName = importClipJSON(json)
       if (!clipName) throw new Error('Load a model first.')
+      if (handle) clipFilesRef.current.set(clipName, handle)
       armClip(clipName)
       setBvhMsg(`Opened “${name}”.`)
       refreshRecentClips()
@@ -2000,7 +2037,9 @@ export default function AnimationPanel() {
           importedNames={importedClipNames}
           onChange={handleClipSelect}
         />
-        {hasBones && (
+      </div>
+      {hasBones && (
+        <div className="clip-actions-row">
           <button
             className="btn secondary"
             aria-label="New animation"
@@ -2009,14 +2048,81 @@ export default function AnimationPanel() {
           >
             ＋ New
           </button>
+          <button
+            className="btn"
+            onClick={() => bvhRef.current?.click()}
+            disabled={bvhBusy}
+            title="Import a mocap animation (.bvh) onto this character"
+          >
+            {bvhBusy ? 'Importing…' : 'Import BVH…'}
+          </button>
+        </div>
+      )}
+
+      {hasBones && (
+        <>
+        {editing.kind === 'working' && (
+          <div className="clip-actions-row">
+            <button
+              className="btn"
+              onClick={onSave}
+              disabled={!editing.canSave}
+              title={editing.originOwned
+                ? `Put these changes back into “${editing.origin}”`
+                : 'Save this animation as a clip you can pick, combine and export'}
+            >
+              Save
+            </button>
+            <button
+              className="btn secondary"
+              onClick={() => setSaveNaming({ name: suggestedClipName(editing) })}
+              title="Save these changes as a new clip and leave the original alone"
+            >
+              Save as…
+            </button>
+          </div>
         )}
-      </div>
+        {editing.kind === 'saved-clip' && (
+          <div className="clip-save-row">
+            <button
+              className="btn secondary"
+              onClick={() => setSaveNaming({ name: suggestedClipName(editing) })}
+              title="Make a copy of the clip as it is now, under a new name"
+            >
+              Save as copy…
+            </button>
+            <span className="clip-file-hint">To a file: 3D clip files ▸ Save</span>
+          </div>
+        )}
+        {saveNaming && (
+          <div className="clip-save-row">
+            <input
+              className="text-input"
+              aria-label="Clip name"
+              autoFocus
+              value={saveNaming.name}
+              onChange={(e) => setSaveNaming({ name: e.target.value })}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') onConfirmSaveAs()
+                if (e.key === 'Escape') setSaveNaming(null)
+              }}
+            />
+            <button className="btn" onClick={onConfirmSaveAs} disabled={!saveNaming.name.trim()}>
+              Save clip
+            </button>
+            <button className="btn secondary" onClick={() => setSaveNaming(null)}>
+              Cancel
+            </button>
+          </div>
+        )}
+        </>
+      )}
 
       {hasBones && (
         <div className={'clip-status clip-status-' + editing.kind} role="status" aria-label="Clip status">
           <div className="clip-status-text">
             {editing.kind === 'empty' && (
-              <>New animation — nothing keyed yet. Pose the character, then press <b>Key position</b>.</>
+              <>New animation — nothing keyed yet. Pose the character, then press <b>Key Position</b>.</>
             )}
             {editing.kind === 'playing' && (
               <>Playing “{editing.clip}”. Key a frame to start editing it — the clip itself only changes when you save.</>
@@ -2033,95 +2139,9 @@ export default function AnimationPanel() {
             )}
           </div>
 
-          {editing.kind === 'working' && (
-            <div className="clip-save-row">
-              <button
-                className="btn"
-                onClick={onSave}
-                disabled={!editing.canSave}
-                title={
-                  editing.originOwned
-                    ? `Put these changes back into “${editing.origin}”`
-                    : 'Save this animation as a clip you can pick, combine and export'
-                }
-              >
-                Save
-              </button>
-              <button
-                className="btn secondary"
-                onClick={() => setSaveNaming({ name: suggestedClipName(editing) })}
-                title="Save these changes as a new clip and leave the original alone"
-              >
-                Save as…
-              </button>
-            </div>
-          )}
-
-          {editing.kind === 'saved-clip' && (
-            <div className="clip-save-row">
-              <button
-                className="btn"
-                onClick={() => onSaveClipAs(editing.clip)}
-                title="Write this clip to a .3dclip file you can keep or share"
-              >
-                Save to file…
-              </button>
-              <button
-                className="btn secondary"
-                onClick={() => setSaveNaming({ name: suggestedClipName(editing) })}
-                title="Make a copy of the clip as it is now, under a new name"
-              >
-                Save as copy…
-              </button>
-            </div>
-          )}
-
-          {saveNaming && (
-            <div className="clip-save-row">
-              <input
-                className="text-input"
-                aria-label="Clip name"
-                autoFocus
-                value={saveNaming.name}
-                onChange={(e) => setSaveNaming({ name: e.target.value })}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') onConfirmSaveAs()
-                  if (e.key === 'Escape') setSaveNaming(null)
-                }}
-              />
-              <button className="btn" onClick={onConfirmSaveAs} disabled={!saveNaming.name.trim()}>
-                Save clip
-              </button>
-              <button className="btn secondary" onClick={() => setSaveNaming(null)}>
-                Cancel
-              </button>
-            </div>
-          )}
         </div>
       )}
 
-      <details className="anim-disclosure" style={{ marginTop: 6 }}>
-        <summary>Add or open clips</summary>
-        <div className="anim-disclosure-content">
-          <div className="clip-source-row">
-            {hasBones && (
-              <button className="btn secondary" onClick={() => bvhRef.current?.click()} disabled={bvhBusy}>
-                {bvhBusy ? 'Importing…' : 'Import BVH…'}
-              </button>
-            )}
-            <button className="btn secondary" onClick={onOpenClip} title="Open a clip saved earlier (.3dclip)">
-              Open clip file…
-            </button>
-          </div>
-          {editing.kind !== 'empty' && editing.kind !== 'playing' && (
-            <div className="clip-source-row" style={{ marginTop: 6 }}>
-              <button className="btn secondary" onClick={onSaveEditToLibrary} title="Keep this animation in the Pose Library (titlebar)">
-                📚 Add to Pose Library
-              </button>
-            </div>
-          )}
-        </div>
-      </details>
       <input ref={bvhRef} type="file" accept=".bvh" style={{ display: 'none' }} onChange={onPickBVH} />
       <input
         ref={clipFileRef}
@@ -2130,21 +2150,6 @@ export default function AnimationPanel() {
         style={{ display: 'none' }}
         onChange={onImportClipFile}
       />
-
-      {source === 'clip' && activeClipName && (
-        <label
-          className="slider-row"
-          style={{ marginTop: 8 }}
-          title="Keeps the clip's poses and turning, but removes its built-in horizontal travel so the character stays in place. The original clip is unchanged."
-        >
-          <input
-            type="checkbox"
-            checked={!!removeClipMovement}
-            onChange={(e) => onRemoveClipMovementToggle(e.target.checked)}
-          />
-          <span className="slider-label">Remove built-in movement (in place)</span>
-        </label>
-      )}
 
       {source === 'edit' && hasBones && (
         <div className="kf-numbers" style={{ marginTop: 8 }}>
@@ -2155,14 +2160,269 @@ export default function AnimationPanel() {
               min={0.1}
               step={0.1}
               value={animDuration}
-              onChange={(e) => st().setAnimDuration(Math.max(0.1, Number(e.target.value)))}
+              onChange={(e) => setAnimDurationUndoable(Math.max(0.1, Number(e.target.value)))}
             />
             s
           </label>
         </div>
       )}
 
-      {selectedSceneObject && (
+      {bvhMsg && <div className="pose-msg">{bvhMsg}</div>}
+
+      {/* Mocap bone-mapping editor */}
+      {mapping && (
+        <RetargetEditor
+          mapping={mapping}
+          onChange={setMapping}
+          onApply={onRetarget}
+          onCancel={onCancelMapping}
+          busy={bvhBusy}
+        />
+      )}
+
+      {hasBones && (
+        <div className="keyframe-editor">
+          <section className="movement-track" aria-labelledby="character-movement-keys-heading">
+          <div className="movement-heading" id="character-movement-keys-heading">
+            Character Movement Keys {playback === 'playing' && '(press Pause or Stop to edit)'}
+          </div>
+          <div className="kf-help">Save the character's pose and position on a frame within the clip.</div>
+          <div className="kf-actions key-position-row">
+            <button
+              className="btn key-position-btn"
+              onClick={onKeyPositionHere}
+              disabled={playback === 'playing'}
+              title="Save the character's current pose, position and face to the current frame in the clip"
+            >
+              Key Position
+            </button>
+            <button
+              className="btn secondary"
+              onClick={() => {
+                if (replaceEditsForward) st().setReplaceEditsForward(false)
+                else st().setRippleRootEdit(!rippleRootEdit)
+              }}
+              aria-pressed={rippleRootEdit || replaceEditsForward}
+              title={replaceEditsForward
+                ? 'Edits are applied forward using Replace edits forward. Turn this off to edit only the current frame.'
+                : 'Carry the change you make to every later key: each bone you pose differently here moves by the same amount in all later frames, on top of whatever they already do.'}
+            >
+              {rippleRootEdit || replaceEditsForward ? '✓ ' : ''}Carry edits forward
+            </button>
+          </div>
+          {(rippleRootEdit || replaceEditsForward) && (
+            <div className="kf-actions keyframe-forward-actions">
+              <ReplaceForwardControl />
+            </div>
+          )}
+          <div className="keyframe-toggles">
+            <label
+              className="toggle-row"
+              title="Automatically save a position key when you finish moving or turning the character. Pose and face edits still need Key Position."
+            >
+              <input
+                type="checkbox"
+                checked={!!autoKeyMovement}
+                onChange={(e) => st().setAutoKeyMovement(e.target.checked)}
+              />
+              Auto-key changes
+            </label>
+            <label
+              className="toggle-row"
+              title="Pull the frames around the one you key toward your edit, easing out smoothly, instead of changing one frame on its own."
+            >
+              <input
+                type="checkbox"
+                checked={!!blendNearbyEdits}
+                onChange={(e) => st().setBlendNearbyEdits(e.target.checked)}
+              />
+              Blend nearby frames
+            </label>
+          </div>
+          {blendNearbyEdits && (
+            <label className="slider-row" title="How many frames either side are pulled along (the edit fades out over them)">
+              <span className="slider-label">Spread</span>
+              <input
+                type="range"
+                min={1}
+                max={30}
+                step={1}
+                value={blendNearbyFrames}
+                aria-label="Blend spread in frames"
+                onChange={(e) => st().setBlendNearbyFrames(Number(e.target.value))}
+              />
+              <output className="slider-value">±{blendNearbyFrames} fr</output>
+            </label>
+          )}
+          <ShapeKeyPicker />
+
+          {selectedSceneObject?.isCharacter && (
+            <ObjectMovementEditor
+              onScrub={onScrub}
+              onCharacterKeyframe={onCharacterKeyframe}
+              onCharacterTrackChange={onCharacterTrackChange}
+            />
+          )}
+
+          <div className="frame-edit-actions" role="group" aria-label="Frame tools">
+            <button
+              className="btn secondary"
+              onClick={() => onFrameEdit('before')}
+              disabled={playing}
+              title="Add a new frame before this one. Everything from this frame on moves one frame later."
+            >
+              Add Frame Before
+            </button>
+            <button
+              className="btn secondary"
+              onClick={() => onFrameEdit('after')}
+              disabled={playing}
+              title="Add a new frame after this one. Everything after this frame moves one frame later."
+            >
+              Add Frame After
+            </button>
+            <button
+              className="btn secondary danger"
+              onClick={() => onFrameEdit('delete')}
+              disabled={playing}
+              title="Delete this frame and close the gap, so the animation is one frame shorter"
+            >
+              Delete Current Frame
+            </button>
+          </div>
+
+          {kfMsg && <div className="pose-msg">{kfMsg}</div>}
+          </section>
+
+          {editing.kind !== 'playing' && (
+          <details className="anim-disclosure">
+            <summary>Advanced keyframe tools</summary>
+            <div className="anim-disclosure-content">
+              <label className="anim-fps-field">
+                Frames per second
+                <input
+                  type="number"
+                  min={1}
+                  step={1}
+                  value={animFps}
+                  onChange={(e) => st().setAnimFps(Math.max(1, Math.round(Number(e.target.value))))}
+                />
+              </label>
+
+              <div className="kf-actions" style={{ alignItems: 'center', marginTop: 8 }}>
+                <input
+                  type="number"
+                  min={1}
+                  step={1}
+                  value={blankFrames}
+                  onChange={(e) => setBlankFrames(Math.max(1, Math.round(Number(e.target.value))))}
+                  className="text-input"
+                  style={{ width: 60 }}
+                  title="How many blank frames to insert"
+                  aria-label="Blank frames to insert"
+                />
+                <button
+                  className="btn secondary"
+                  onClick={onInsertBlank}
+                  title="Push every keyframe at or after the insert time later by this many frames, opening a hold/gap"
+                >
+                  Insert blank frames
+                </button>
+              </div>
+
+
+              {/* All keyframes: click a row to jump there (re-pose + re-key to edit),
+                  or delete it. The dot marks whichever the selected joint is keyed at. */}
+              <div className="field-label" style={{ marginTop: 10 }}>
+                All keyframes ({allKeyframes.length})
+              </div>
+              <div className="kf-list">
+                {allKeyframes.length === 0 && (
+                  <div className="empty" style={{ padding: '6px 8px' }}>
+                    None yet — add keyframes above, then Play.
+                  </div>
+                )}
+                {allKeyframes.map((k) => {
+                  const hasSelBone =
+                    selectedBoneName &&
+                    (animData.tracks[selectedBoneName] || []).some(
+                      (b) => Math.abs(b.time - k.time) < 1e-6,
+                    )
+                  return (
+                    <div
+                      key={k.time}
+                      className={'kf-list-row' + (Math.abs(k.time - currentTime) < 1e-4 ? ' active' : '')}
+                      title="Jump here (then re-pose and re-key to edit)"
+                      onClick={() => onScrub(k.time)}
+                    >
+                      <span className="kf-time">{k.time.toFixed(2)}s</span>
+                      <span className="kf-what">
+                        {k.joints > 0 && (
+                          <span className={'kf-tag' + (hasSelBone ? ' sel' : '')}>
+                            {k.joints} joint{k.joints > 1 ? 's' : ''}
+                          </span>
+                        )}
+                        {k.pos && <span className="kf-tag pos">position</span>}
+                        {k.parts > 0 && (
+                          <span className="kf-tag">
+                            {k.parts} part{k.parts > 1 ? 's' : ''}
+                          </span>
+                        )}
+                        {k.cameras > 0 && (
+                          <span className="kf-tag pos">
+                            {k.cameras} camera{k.cameras > 1 ? 's' : ''}
+                          </span>
+                        )}
+                        {k.lights > 0 && (
+                          <span className="kf-tag pos">
+                            {k.lights} light{k.lights > 1 ? 's' : ''}
+                          </span>
+                        )}
+                        {k.morphs > 0 && <span className="kf-tag">{k.morphs} shape key{k.morphs > 1 ? 's' : ''}</span>}
+                        {k.cut && <span className="kf-tag pos">✂ {k.cut}</span>}
+                      </span>
+                      <button
+                        className="kf-del"
+                        title="Delete all keyframes at this time"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          recordDiscreteKeyframeEdit(() => st().deleteAllAtTime(k.time))
+                          onCharacterTrackChange(st().currentTime)
+                        }}
+                      >
+                        ×
+                      </button>
+                    </div>
+                  )
+                })}
+              </div>
+
+              {selectedBoneName && boneKeys.length > 0 && (
+                <button
+                  className="btn secondary danger"
+                  style={{ marginTop: 6 }}
+                  onClick={() => {
+                    recordDiscreteKeyframeEdit(() => st().deleteKeyframe(selectedBoneName, snap(currentTime)))
+                    onCharacterTrackChange(st().currentTime)
+                  }}
+                  title={`Remove only ${selectedBoneName}'s keyframe at the current time`}
+                >
+                  Delete “{selectedBoneName}” key here
+                </button>
+              )}
+
+              <div className="kf-actions" style={{ marginTop: 8 }}>
+                <button className="btn secondary danger" disabled={source !== 'edit'} onClick={() => recordDiscreteKeyframeEdit(() => st().clearAnim())}>
+                  Clear
+                </button>
+              </div>
+            </div>
+          </details>
+          )}
+        </div>
+      )}
+
+      {selectedSceneObject && (!selectedSceneObject.isCharacter || !hasBones) && (
         <ObjectMovementEditor
           onScrub={onScrub}
           onCharacterKeyframe={onCharacterKeyframe}
@@ -2170,22 +2430,33 @@ export default function AnimationPanel() {
         />
       )}
 
+      {/* More tools — one flat row of menus, one open at a time */}
       {!mapping && (
-        <>
+        <div className="anim-extras">
           {clipBoneWarning && activeClipName && (
             <div className="pose-msg pose-msg-warn">⚠ {clipBoneWarning}</div>
           )}
+          <div className="anim-extras-tabs" role="tablist" aria-label="More animation tools">
+            {[
+              ['clips', 'Manage clips'],
+              ['edit', 'Edit current clip'],
+              ['character', 'Character tools'],
+              ['files', '3D clip files'],
+            ].map(([id, label]) => (
+              <button
+                key={id}
+                role="tab"
+                aria-selected={extrasTab === id}
+                className={'seg-btn' + (extrasTab === id ? ' active' : '')}
+                onClick={() => setExtrasTab((cur) => (cur === id ? null : id))}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
 
-          <button
-            className="btn secondary"
-            style={{ marginTop: 8, width: '100%' }}
-            onClick={() => setToolsOpen((v) => !v)}
-          >
-            🛠 Manage clips {toolsOpen ? '▲' : '▼'}
-          </button>
-
-          {toolsOpen && (
-            <div style={{ marginTop: 4 }}>
+          {extrasTab === 'clips' && (
+            <div className="anim-extras-body" role="tabpanel" aria-label="Manage clips">
               <label
                 className="slider-row"
                 style={{ marginTop: 6 }}
@@ -2299,6 +2570,44 @@ export default function AnimationPanel() {
                 )}
               </div>
 
+            </div>
+          )}
+
+          {extrasTab === 'edit' && (
+            <div className="anim-extras-body" role="tabpanel" aria-label="Edit current clip">
+              {source === 'clip' && activeClipName && (
+                <label
+                  className="slider-row"
+                  title="Keeps the clip's poses and turning, but removes its built-in horizontal travel so the character stays in place. The original clip is unchanged."
+                >
+                  <input
+                    type="checkbox"
+                    checked={!!removeClipMovement}
+                    onChange={(e) => onRemoveClipMovementToggle(e.target.checked)}
+                  />
+                  <span className="slider-label">Remove built-in movement (in place)</span>
+                </label>
+              )}
+              {hasBones && (
+                <div className="kf-actions">
+                  <button
+                    className="btn secondary"
+                    onClick={onAddKey}
+                    disabled={!selectedBoneName || playback === 'playing'}
+                    title="Save only the selected joint's rotation at the current frame"
+                  >
+                    Key selected joint
+                  </button>
+                  <button
+                    className="btn secondary"
+                    onClick={onKeyAll}
+                    disabled={playback === 'playing'}
+                    title="Save every joint you've posed at the current frame, without the character's position"
+                  >
+                    Key whole pose
+                  </button>
+                </div>
+              )}
               <div className="field-label" style={{ marginTop: 10 }}>
                 Edit the selected clip{activeClipName ? ` (${activeClipName})` : ''}
               </div>
@@ -2316,7 +2625,7 @@ export default function AnimationPanel() {
                 </button>
               </div>
               <label className="slider-row" title="How many frames to add between each pair of keys">
-                <span className="slider-label">Frames to add between keys</span>
+                <span className="slider-label">Extra frames between keys</span>
                 <input
                   type="number"
                   min={1}
@@ -2332,9 +2641,9 @@ export default function AnimationPanel() {
                   className="btn secondary"
                   disabled={!activeClipName}
                   onClick={() => onBlendClip(activeClipName, { pose: true, movement: false })}
-                  title="Add frames between the keys on a smooth curve, so joints ease from one pose to the next. Where the character travels is not changed."
+                  title="Adds frames between the keys on a smooth curve, so joints ease from one pose to the next. Where the character travels is not changed. Makes a new clip."
                 >
-                  Blend poses
+                  Smooth poses
                 </button>
                 <button
                   className="btn secondary"
@@ -2342,7 +2651,7 @@ export default function AnimationPanel() {
                   onClick={() => onBlendClip(activeClipName, { pose: false, movement: true })}
                   title="Add frames between the keys on a smooth curve for position and facing, so travel flows. The poses are not changed."
                 >
-                  Blend movement
+                  Smooth movement
                 </button>
               </div>
               <div className="field-label" style={{ marginTop: 8 }}>Mirror continuation</div>
@@ -2444,49 +2753,11 @@ export default function AnimationPanel() {
                 </div>
               )}
 
-              {recentClips.length > 0 && (
-                <>
-                  <div className="field-label" style={{ marginTop: 10 }}>
-                    Recent Clips ({recentClips.length})
-                  </div>
-                  <div className="kf-list">
-                    {recentClips.map((r) => (
-                      <div
-                        key={r.id}
-                        className="kf-list-row"
-                        title={r.handle ? 'Open this clip' : 'No file handle in this browser — use "Open Clip…"'}
-                      >
-                        <span
-                          className="kf-time"
-                          style={{ cursor: r.handle ? 'pointer' : 'default' }}
-                          onClick={() => r.handle && onOpenRecentClip(r)}
-                        >
-                          {r.name}
-                        </span>
-                        <span className="kf-what" />
-                        <button
-                          className="kf-del"
-                          title="Remove from this list (does not delete the file)"
-                          onClick={(e) => onRemoveRecentClip(r.id, e)}
-                        >
-                          ×
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                </>
-              )}
             </div>
           )}
 
-          {bvhMsg && <div className="pose-msg">{bvhMsg}</div>}
-        </>
-      )}
-
-      {hasBones && !mapping && (
-        <details className="anim-disclosure" style={{ marginTop: 8 }}>
-          <summary>More character tools</summary>
-          <div className="anim-disclosure-content">
+          {extrasTab === 'character' && hasBones && (
+            <div className="anim-extras-body" role="tabpanel" aria-label="Character tools">
             <LockInPlaceSection />
             <section className="wind-controls" aria-label="Character tools">
               <div className="wind-heading">
@@ -2642,254 +2913,148 @@ export default function AnimationPanel() {
                 {ragdollMsg && <div className="pose-msg">{ragdollMsg}</div>}
               </>
             )}
-          </div>
-        </details>
-      )}
+            </div>
+          )}
 
-      {/* Mocap bone-mapping editor */}
-      {mapping && (
-        <RetargetEditor
-          mapping={mapping}
-          onChange={setMapping}
-          onApply={onRetarget}
-          onCancel={onCancelMapping}
-          busy={bvhBusy}
-        />
-      )}
-
-      {/* Transport */}
-      <div className="transport">
-        <button className="btn" onClick={onPauseToggle} disabled={source === 'clip' && (!activeClipName || !(displayDuration > 0))} title={source === 'clip' && !(displayDuration > 0) ? 'This clip contains a single static pose.' : ''}>
-          {playing ? '❚❚ Pause' : '▶ Play'}
-        </button>
-        <button className="btn secondary" onClick={onStop} disabled={playback === 'stopped'}>
-          ■ Stop
-        </button>
-      </div>
-
-      <div className="scrub-row">
-        <input
-          type="range"
-          min={0}
-          max={displayDuration || 0.0001}
-          step={0.001}
-          value={Math.min(currentTime, displayDuration || 0)}
-          onChange={(e) => onScrub(Number(e.target.value))}
-        />
-        <EditableValue
-          className="scrub-time"
-          value={currentTime}
-          min={0}
-          max={displayDuration || 0}
-          onChange={onScrub}
-          format={(v) => `${v.toFixed(2)} / ${(displayDuration || 0).toFixed(2)}s`}
-          label="Current time (seconds)"
-        />
-      </div>
-
-      {displayDuration > 0 && (
-        <FrameStepper
-          time={Math.min(currentTime, displayDuration)}
-          duration={displayDuration}
-          fps={animFps}
-          onChange={onScrub}
-        />
-      )}
-
-      <div className="anim-opts">
-        <label className="toggle-row" style={{ padding: 0 }}>
-          <input type="checkbox" checked={loop} onChange={(e) => onLoop(e.target.checked)} />
-          Loop
-        </label>
-        <label className="slider-row" style={{ flex: 1 }}>
-          <span className="slider-label">Speed</span>
-          <input
-            type="range"
-            min={0.1}
-            max={2}
-            step={0.1}
-            value={speed}
-            onChange={(e) => onSpeed(Number(e.target.value))}
-          />
-          <EditableValue
-            value={speed}
-            min={0.1}
-            max={2}
-            onChange={onSpeed}
-            format={(v) => v.toFixed(1) + '×'}
-            label="Playback speed"
-          />
-        </label>
-      </div>
-
-      {/* In-app keyframe editor — works the same whatever clip is selected */}
-      {hasBones && (
-        <div className="keyframe-editor">
-          <div className="field-label" style={{ marginTop: 4 }}>
-            Keyframes {playback !== 'stopped' && '(press Stop to edit)'}
-          </div>
-          <div className="kf-help">
-            A keyframe is a snapshot at a moment in time. Pose the character, add a
-            keyframe, move the time, pose differently, add another — <b>Play</b>{' '}
-            smoothly blends between them.
-          </div>
-
-          <div className="kf-actions">
-            <button
-              className="btn secondary"
-              onClick={onAddKey}
-              disabled={!selectedBoneName}
-              title="Save the currently-selected joint's rotation at this time"
-            >
-              Key selected joint
-            </button>
-            <button
-              className="btn secondary"
-              onClick={onKeyAll}
-              title="Save every joint you've posed, at this time"
-            >
-              Key whole pose
-            </button>
-            <button
-              className="btn secondary"
-              onClick={() => st().setRippleRootEdit(!rippleRootEdit)}
-              aria-pressed={rippleRootEdit}
-              title="Carry the change you make to every later key: each bone you pose differently here moves by the same amount in all later frames, on top of whatever they already do."
-            >
-              {rippleRootEdit ? '✓ ' : ''}Carry edits forward
-            </button>
-            <ReplaceForwardControl />
-          </div>
-
-          {editing.kind !== 'playing' && (
-          <details className="anim-disclosure">
-            <summary>Advanced keyframe tools</summary>
-            <div className="anim-disclosure-content">
-              <label className="anim-fps-field">
-                Frames per second
-                <input
-                  type="number"
-                  min={1}
-                  step={1}
-                  value={animFps}
-                  onChange={(e) => st().setAnimFps(Math.max(1, Math.round(Number(e.target.value))))}
-                />
-              </label>
-
-              <div className="kf-actions" style={{ alignItems: 'center', marginTop: 8 }}>
-                <input
-                  type="number"
-                  min={1}
-                  step={1}
-                  value={blankFrames}
-                  onChange={(e) => setBlankFrames(Math.max(1, Math.round(Number(e.target.value))))}
-                  className="text-input"
-                  style={{ width: 60 }}
-                  title="How many blank frames to insert"
-                  aria-label="Blank frames to insert"
-                />
+          {extrasTab === 'files' && (
+            <div className="anim-extras-body" role="tabpanel" aria-label="3D clip files">
+              <p className="panel-hint">
+                A <b>.3dclip</b> file holds one animation clip for sharing or backup: its bone movement, the
+                character’s position keys, shape-key (face) and mesh tracks, the ground / in-place settings and the
+                keyframes it was made from, so it opens still editable. BVH only carries bone movement — use{' '}
+                <b>Import BVH…</b> (next to New) for mocap.
+              </p>
+              <div className="field-label">
+                Clip file{fileClip ? `: “${fileClip}”` : ''}
+              </div>
+              <div className="clip-actions-row">
+                <button className="btn" onClick={() => onSaveClipFile({ as: false })} disabled={!fileClip}
+                  title={fileClip && clipFilesRef.current.get(fileClip) ? 'Save back to the file this clip came from' : 'Save this clip to a .3dclip file'}>
+                  Save
+                </button>
+                <button className="btn secondary" onClick={() => onSaveClipFile({ as: true })} disabled={!fileClip}
+                  title="Save a copy to a new .3dclip file">
+                  Save As…
+                </button>
+              </div>
+              {!fileClip && (
+                <div className="kf-help">Pick a clip, or Save your animation as a clip first (at the top), then save it to a file here.</div>
+              )}
+              <div className="clip-actions-row" style={{ marginTop: 6 }}>
+                <button className="btn secondary" onClick={onOpenClip} title="Open a clip saved earlier (.3dclip)">
+                  Open 3D clip…
+                </button>
                 <button
                   className="btn secondary"
-                  onClick={onInsertBlank}
-                  title="Push every keyframe at or after the insert time later by this many frames, opening a hold/gap"
+                  onClick={onSaveEditToLibrary}
+                  disabled={editing.kind === 'empty' || editing.kind === 'playing'}
+                  title="Keep this animation in the Pose Library (titlebar)"
                 >
-                  Insert blank frames
+                  Add to Pose Library
                 </button>
               </div>
-
-              {kfMsg && <div className="pose-msg">{kfMsg}</div>}
-
-              {/* All keyframes: click a row to jump there (re-pose + re-key to edit),
-                  or delete it. The dot marks whichever the selected joint is keyed at. */}
-              <div className="field-label" style={{ marginTop: 10 }}>
-                All keyframes ({allKeyframes.length})
-              </div>
-              <div className="kf-list">
-                {allKeyframes.length === 0 && (
-                  <div className="empty" style={{ padding: '6px 8px' }}>
-                    None yet — add keyframes above, then Play.
+              {recentClips.length > 0 && (
+                <>
+                  <div className="field-label" style={{ marginTop: 10 }}>
+                    Recent Clips ({recentClips.length})
                   </div>
-                )}
-                {allKeyframes.map((k) => {
-                  const hasSelBone =
-                    selectedBoneName &&
-                    (animData.tracks[selectedBoneName] || []).some(
-                      (b) => Math.abs(b.time - k.time) < 1e-6,
-                    )
-                  return (
-                    <div
-                      key={k.time}
-                      className={'kf-list-row' + (Math.abs(k.time - currentTime) < 1e-4 ? ' active' : '')}
-                      title="Jump here (then re-pose and re-key to edit)"
-                      onClick={() => onScrub(k.time)}
-                    >
-                      <span className="kf-time">{k.time.toFixed(2)}s</span>
-                      <span className="kf-what">
-                        {k.joints > 0 && (
-                          <span className={'kf-tag' + (hasSelBone ? ' sel' : '')}>
-                            {k.joints} joint{k.joints > 1 ? 's' : ''}
-                          </span>
-                        )}
-                        {k.pos && <span className="kf-tag pos">position</span>}
-                        {k.parts > 0 && (
-                          <span className="kf-tag">
-                            {k.parts} part{k.parts > 1 ? 's' : ''}
-                          </span>
-                        )}
-                        {k.cameras > 0 && (
-                          <span className="kf-tag pos">
-                            {k.cameras} camera{k.cameras > 1 ? 's' : ''}
-                          </span>
-                        )}
-                        {k.lights > 0 && (
-                          <span className="kf-tag pos">
-                            {k.lights} light{k.lights > 1 ? 's' : ''}
-                          </span>
-                        )}
-                        {k.morphs > 0 && <span className="kf-tag">{k.morphs} shape key{k.morphs > 1 ? 's' : ''}</span>}
-                        {k.cut && <span className="kf-tag pos">✂ {k.cut}</span>}
-                      </span>
-                      <button
-                        className="kf-del"
-                        title="Delete all keyframes at this time"
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          st().deleteAllAtTime(k.time)
-                          onCharacterTrackChange(st().currentTime)
-                        }}
+                  <div className="kf-list">
+                    {recentClips.map((r) => (
+                      <div
+                        key={r.id}
+                        className="kf-list-row"
+                        title={r.handle ? 'Open this clip' : 'No file handle in this browser — use "Open Clip…"'}
                       >
-                        ×
-                      </button>
-                    </div>
-                  )
-                })}
-              </div>
-
-              {selectedBoneName && boneKeys.length > 0 && (
-                <button
-                  className="btn secondary danger"
-                  style={{ marginTop: 6 }}
-                  onClick={() => {
-                    st().deleteKeyframe(selectedBoneName, snap(currentTime))
-                    onCharacterTrackChange(st().currentTime)
-                  }}
-                  title={`Remove only ${selectedBoneName}'s keyframe at the current time`}
-                >
-                  Delete “{selectedBoneName}” key here
-                </button>
+                        <span
+                          className="kf-time"
+                          style={{ cursor: r.handle ? 'pointer' : 'default' }}
+                          onClick={() => r.handle && onOpenRecentClip(r)}
+                        >
+                          {r.name}
+                        </span>
+                        <span className="kf-what" />
+                        <button
+                          className="kf-del"
+                          title="Remove from this list (does not delete the file)"
+                          onClick={(e) => onRemoveRecentClip(r.id, e)}
+                        >
+                          ×
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </>
               )}
-
-              <div className="kf-actions" style={{ marginTop: 8 }}>
-                <button className="btn secondary danger" disabled={source !== 'edit'} onClick={() => st().clearAnim()}>
-                  Clear
-                </button>
-              </div>
             </div>
-          </details>
           )}
         </div>
       )}
 
+      <div className="character-transport">
+        <div className="transport">
+          <button className="btn" onClick={onPauseToggle} disabled={source === 'clip' && (!activeClipName || !(displayDuration > 0))} title={source === 'clip' && !(displayDuration > 0) ? 'This clip contains a single static pose.' : ''}>
+            {playing ? '❚❚ Pause' : '▶ Play'}
+          </button>
+          <button className="btn secondary" onClick={onStop} disabled={playback === 'stopped'}>
+            ■ Stop
+          </button>
+        </div>
+
+        <div className="scrub-row">
+          <input
+            type="range"
+            min={0}
+            max={displayDuration || 0.0001}
+            step={0.001}
+            value={Math.min(currentTime, displayDuration || 0)}
+            onChange={(e) => onScrub(Number(e.target.value))}
+          />
+          <EditableValue
+            className="scrub-time"
+            value={currentTime}
+            min={0}
+            max={displayDuration || 0}
+            onChange={onScrub}
+            format={(v) => `${v.toFixed(2)} / ${(displayDuration || 0).toFixed(2)}s`}
+            label="Current time (seconds)"
+          />
+        </div>
+
+        {displayDuration > 0 && (
+          <FrameStepper
+            time={Math.min(currentTime, displayDuration)}
+            duration={displayDuration}
+            fps={animFps}
+            onChange={onScrub}
+          />
+        )}
+
+        <div className="anim-opts">
+          <label className="toggle-row" style={{ padding: 0 }}>
+            <input type="checkbox" checked={loop} onChange={(e) => onLoop(e.target.checked)} />
+            Loop
+          </label>
+          <label className="slider-row" style={{ flex: 1 }}>
+            <span className="slider-label">Speed</span>
+            <input
+              type="range"
+              min={0.1}
+              max={2}
+              step={0.1}
+              value={speed}
+              onChange={(e) => onSpeed(Number(e.target.value))}
+            />
+            <EditableValue
+              value={speed}
+              min={0.1}
+              max={2}
+              onChange={onSpeed}
+              format={(v) => v.toFixed(1) + '×'}
+              label="Playback speed"
+            />
+          </label>
+        </div>
+      </div>
       {globalTimelineSection}
     </div>
     </>

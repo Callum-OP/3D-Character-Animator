@@ -77,7 +77,7 @@ describe('Shape keys in the Animate panel', () => {
   it('picking a shape key and pressing Key position saves its current value on every mesh that has it', () => {
     fireEvent.change(screen.getByLabelText('Shape key'), { target: { value: 'Smile' } })
     fireEvent.change(screen.getByLabelText('Smile shape key'), { target: { value: '0.8' } })
-    fireEvent.click(screen.getByRole('button', { name: /Key position/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Key Position/ }))
     const morphs = st().animData.morphs
     expect(morphs[0].Smile).toEqual([{ time: 0, value: 0.8 }])
     expect(morphs[1].Smile).toEqual([{ time: 0, value: 0.8 }])
@@ -88,11 +88,11 @@ describe('Shape keys in the Animate panel', () => {
   it('keying at another time with a different value adds a second key, and a key reset to 0 is keyed as 0', () => {
     fireEvent.change(screen.getByLabelText('Shape key'), { target: { value: 'Smile' } })
     fireEvent.change(screen.getByLabelText('Smile shape key'), { target: { value: '1' } })
-    fireEvent.click(screen.getByRole('button', { name: /Key position/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Key Position/ }))
 
     act_setTime(2)
     fireEvent.change(screen.getByLabelText('Smile shape key'), { target: { value: '0' } })
-    fireEvent.click(screen.getByRole('button', { name: /Key position/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Key Position/ }))
 
     expect(st().animData.morphs[0].Smile).toEqual([
       { time: 0, value: 1 },
@@ -101,7 +101,7 @@ describe('Shape keys in the Animate panel', () => {
   })
 
   it('a shape key set but never touched by the user is not keyed (no clutter on the timeline)', () => {
-    fireEvent.click(screen.getByRole('button', { name: /Key position/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Key Position/ }))
     expect(st().animData.morphs).toEqual({})
     expect(st().animData.root).toHaveLength(1)
   })

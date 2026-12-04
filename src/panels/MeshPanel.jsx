@@ -532,7 +532,7 @@ export default function MeshPanel() {
                           }
                         }
                       }}
-                      title={`Save all shape key values on “${labelOf(selectedMesh.uuid, selectedMesh.name)}” at the current insert time (Key position in Animate also saves them for the whole character)`}
+                      title={`Save all shape key values on “${labelOf(selectedMesh.uuid, selectedMesh.name)}” at the current insert time (Key Position in Animate also saves them for the whole character)`}
                     >
                       Key
                     </button>

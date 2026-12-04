@@ -28,6 +28,15 @@ const COALESCE_MS = 400 // rapid edits (dragging a slider, nudging a key) merge 
 let applying = false
 let lastRecord = { batch: null, at: 0 }
 
+export function recordDiscreteKeyframeEdit(fn) {
+  lastRecord = { batch: null, at: 0 }
+  try {
+    return fn()
+  } finally {
+    lastRecord = { batch: null, at: 0 }
+  }
+}
+
 // "Camera is not affected by undo/redo": camera keyframes (animData.cameras) and
 // camera cuts (animData.cuts) are left out of this history. The timeline data is
 // replaced wholesale on every edit, but the parts an edit didn't touch keep their
@@ -58,6 +67,22 @@ function charSnap(s) {
 }
 function objSnap(s) {
   return { objectAnimData: s.objectAnimData, objectAnimDuration: s.objectAnimDuration }
+}
+
+export function setAnimDurationUndoable(duration) {
+  const before = useStore.getState()
+  if (before.animDuration === duration) return
+  const owner = getEditorOwnerToken()
+  before.setAnimDuration(duration)
+  const after = useStore.getState()
+  pushUndoBatch('keyframe', {
+    entries: [],
+    characterId: before.activeCharacterId,
+    owner,
+    char: { before: charSnap(before), after: charSnap(after) },
+    obj: null,
+  })
+  lastRecord = { batch: null, at: 0 }
 }
 
 function record(s, prev) {
@@ -153,6 +178,7 @@ function applyBatch(batch, which) {
         [batch.characterId]: {
           ...live,
           animData: ignoreCamera ? keepCameraParts(snap.animData, live.animData) : snap.animData,
+          animDuration: snap.animDuration,
         },
       }
     }

@@ -239,6 +239,24 @@ export async function openClipFromFileObject(file) {
 // save is "put a copy of this clip somewhere", so it's Save As only.
 // ---------------------------------------------------------------------------
 
+// Save back to the file a clip was opened from / last saved to (no picker). `handle` is what openClipFromDisk /
+// saveClipAs returned: a plain path on the desktop app, a FileSystemFileHandle in the browser.
+export async function saveClipToHandle(handle, json) {
+  if (isNativeHandle(handle)) {
+    const native = nativeBridge()
+    await native.writeFile(handle, JSON.stringify(json))
+    const name = await native.baseName(handle)
+    await rememberRecent({ name, handle })
+    return { handle, name }
+  }
+  await ensureWritePermission(handle)
+  const writable = await handle.createWritable()
+  await writable.write(JSON.stringify(json))
+  await writable.close()
+  await rememberRecent({ name: handle.name, handle })
+  return { handle, name: handle.name }
+}
+
 export async function saveClipAs(json, suggestedName) {
   const name = safeFileName(suggestedName || json?.clip?.name || json?.name || 'clip')
   const native = nativeBridge()

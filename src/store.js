@@ -1468,6 +1468,9 @@ export const useStore = create((set) => ({
   // is at frame 20 carries every step after it along, instead of leaving
   // them planted where they were.
   rippleRootEdit: false,
+  // Blend nearby frames: a keyed edit also eases the frames around it toward it (radius in frames).
+  blendNearbyEdits: false,
+  blendNearbyFrames: 8,
   // "Replace edits forward": instead of carrying the change, every later key takes the new value outright.
   // Scope is 'movement' (position + facing), 'pose' (joint rotations) or 'both'. Off whenever carrying is on.
   replaceEditsForward: false,
@@ -1493,9 +1496,24 @@ export const useStore = create((set) => ({
   setLoop: (loop) => set({ loop }),
   setSpeed: (speed) => set({ speed }),
   setRippleRootEdit: (rippleRootEdit) =>
-    set((s) => ({ rippleRootEdit, replaceEditsForward: rippleRootEdit ? false : s.replaceEditsForward })),
+    set((s) => ({
+      rippleRootEdit,
+      replaceEditsForward: rippleRootEdit ? false : s.replaceEditsForward,
+      blendNearbyEdits: rippleRootEdit ? false : s.blendNearbyEdits,
+    })),
+  setBlendNearbyEdits: (blendNearbyEdits) =>
+    set((s) => ({
+      blendNearbyEdits,
+      rippleRootEdit: blendNearbyEdits ? false : s.rippleRootEdit,
+      replaceEditsForward: blendNearbyEdits ? false : s.replaceEditsForward,
+    })),
+  setBlendNearbyFrames: (n) => set({ blendNearbyFrames: Math.max(1, Math.min(30, Math.round(Number(n)) || 8)) }),
   setReplaceEditsForward: (replaceEditsForward) =>
-    set((s) => ({ replaceEditsForward, rippleRootEdit: replaceEditsForward ? false : s.rippleRootEdit })),
+    set((s) => ({
+      replaceEditsForward,
+      rippleRootEdit: replaceEditsForward ? false : s.rippleRootEdit,
+      blendNearbyEdits: replaceEditsForward ? false : s.blendNearbyEdits,
+    })),
   setReplaceEditsScope: (replaceEditsScope) => set({ replaceEditsScope }),
   setAutoKeyMovement: (autoKeyMovement) => set({ autoKeyMovement }),
   setDuration: (duration) => set({ duration }),
@@ -1627,7 +1645,7 @@ export const useStore = create((set) => ({
       const existing = s.animData.root || []
       const flags = replaceFlags(s.replaceEditsForward, s.replaceEditsScope)
       if (flags) return { animData: { ...s.animData, root: keyRoot(existing, time, { pos, quat }, flags) } }
-      let root = existing.filter((k) => k.time !== time)
+      let root = existing.filter((k) => Math.abs(k.time - time) > 1e-6)
       if (rippleAfter) {
         const before = sampleRootPosAt(existing, time)
         if (before) {

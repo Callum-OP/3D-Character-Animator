@@ -36,6 +36,8 @@ vi.mock('../three/objects.js', async (importOriginal) => {
 import App from '../App.jsx'
 import { useStore } from '../store.js'
 import { initAnimation, setAnimationModel } from '../three/animation.js'
+import { undo, redo } from '../three/keyframeHistory.js'
+import { clearUndoHistory } from '../three/undoHistory.js'
 
 const emptyAnim = () => ({ tracks: {}, root: [], meshes: {}, cameras: {}, cuts: [], morphs: {}, lights: {} })
 const st = () => useStore.getState()
@@ -59,6 +61,11 @@ beforeEach(() => {
     playbackSource: 'edit',
     activeClipName: null,
     playback: 'stopped',
+    rippleRootEdit: false,
+    replaceEditsForward: false,
+    replaceEditsScope: 'both',
+    blendNearbyEdits: false,
+    autoKeyMovement: false,
     animDuration: 4,
     currentTime: 0,
     animData: emptyAnim(),
@@ -76,10 +83,14 @@ afterEach(cleanup)
 describe('Save in the Animate panel', () => {
   it('shows unsaved changes after keying, then Save as… names a clip and keeps editing it', () => {
     expect(screen.getByRole('status', { name: 'Clip status' }).textContent).toMatch(/nothing keyed yet/i)
-    fireEvent.click(screen.getByRole('button', { name: /Key position/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Key Position/ }))
     expect(screen.getByRole('status', { name: 'Clip status' }).textContent).toMatch(/unsaved changes/i)
 
-    fireEvent.click(within(screen.getByRole('status', { name: 'Clip status' })).getByRole('button', { name: 'Save' }))
+    const saveAs = screen.getByRole('button', { name: 'Save as…' })
+    const save = within(saveAs.parentElement).getByRole('button', { name: 'Save' })
+    expect(save.closest('[role="status"]')).toBeNull()
+    expect(save.parentElement).toBe(saveAs.parentElement)
+    fireEvent.click(save)
     const input = screen.getByLabelText('Clip name')
     fireEvent.change(input, { target: { value: 'Wave' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save clip' }))
@@ -88,7 +99,110 @@ describe('Save in the Animate panel', () => {
     expect(st().playbackSource).toBe('clip')
     const text = screen.getByRole('status', { name: 'Clip status' }).textContent
     expect(text).toMatch(/Editing “Wave”/)
-    expect(screen.getByRole('button', { name: 'Save to file…' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Save as copy…' })).toBeTruthy()
+    // saving to a .3dclip file lives in its own menu
+    fireEvent.click(screen.getByRole('tab', { name: '3D clip files' }))
+    expect(screen.getByRole('button', { name: 'Open 3D clip…' })).toBeTruthy()
+    expect(within(screen.getByRole('tabpanel', { name: '3D clip files' })).getByRole('button', { name: 'Save' }).disabled).toBe(false)
+  })
+})
+
+describe('Essentials are always in view', () => {
+  it('Import BVH sits right next to New, and is never tucked away', () => {
+    const importBtn = screen.getByRole('button', { name: 'Import BVH…' })
+    const newBtn = screen.getByRole('button', { name: 'New animation' })
+    expect(importBtn.parentElement).toBe(newBtn.parentElement)
+    expect(importBtn.closest('details')).toBeNull()
+  })
+
+  it('shows Key Position and Carry edits forward on the same row', () => {
+    const key = screen.getByRole('button', { name: 'Key Position' })
+    expect(key.className).toMatch(/key-position-btn/)
+    const movement = screen.getByRole('region', { name: 'Character Movement Keys' })
+    expect(within(movement).getByText("Save the character's pose and position on a frame within the clip.")).toBeTruthy()
+    expect(within(movement).getByRole('button', { name: /Key Position/ })).toBe(key)
+    expect(within(movement).getByRole('button', { name: /Carry edits forward/ }).parentElement).toBe(key.parentElement)
+    expect(within(movement).queryByRole('button', { name: /Replace edits forward/ })).toBeNull()
+    expect(within(movement).getByLabelText('Auto-key changes')).toBeTruthy()
+    expect(within(movement).getByLabelText('Blend nearby frames')).toBeTruthy()
+    expect(within(movement).getByRole('button', { name: 'Add Frame Before' })).toBeTruthy()
+    expect(within(movement).getByRole('button', { name: 'Add Frame After' })).toBeTruthy()
+    expect(within(movement).getByRole('button', { name: 'Delete Current Frame' })).toBeTruthy()
+    fireEvent.click(key)
+    expect(Object.keys(st().animData.root || []).length).toBeGreaterThan(0)
+    expect(screen.getByText(/Saved the pose and position/)).toBeTruthy()
+  })
+
+  it('offers replace and its scope under the forward mode and switches back to carry', () => {
+    const carry = screen.getByRole('button', { name: /Carry edits forward/ })
+    fireEvent.click(carry)
+    expect(st().rippleRootEdit).toBe(true)
+    const replace = screen.getByRole('button', { name: /Replace edits forward/ })
+    const scope = screen.getByLabelText('What replace edits forward replaces')
+    expect(replace.parentElement).toBe(scope.parentElement)
+    fireEvent.change(scope, { target: { value: 'movement' } })
+    fireEvent.click(replace)
+    expect(st().replaceEditsForward).toBe(true)
+    expect(replace.textContent).toContain('✓')
+    expect(carry.textContent).toContain('✓')
+    expect(st().rippleRootEdit).toBe(false)
+    expect(st().replaceEditsScope).toBe('movement')
+    expect(carry.getAttribute('aria-pressed')).toBe('true')
+    fireEvent.click(replace)
+    expect(st().rippleRootEdit).toBe(true)
+    expect(st().replaceEditsForward).toBe(false)
+    fireEvent.click(replace)
+    fireEvent.click(carry)
+    expect(st().rippleRootEdit).toBe(false)
+    expect(st().replaceEditsForward).toBe(false)
+    expect(screen.queryByRole('button', { name: /Replace edits forward/ })).toBeNull()
+  })
+
+  it('Blend nearby frames is a plain toggle with a spread slider, and excludes Carry edits forward', () => {
+    const autoKey = screen.getByLabelText('Auto-key changes')
+    expect(autoKey.closest('.keyframe-toggles')).toBe(screen.getByLabelText('Blend nearby frames').closest('.keyframe-toggles'))
+    fireEvent.click(autoKey)
+    expect(st().autoKeyMovement).toBe(true)
+    expect(screen.queryByLabelText('Blend spread in frames')).toBeNull()
+    fireEvent.click(screen.getByLabelText('Blend nearby frames'))
+    expect(st().blendNearbyEdits).toBe(true)
+    expect(screen.getByLabelText('Blend spread in frames')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /Carry edits forward/ }))
+    expect(st().blendNearbyEdits).toBe(false)
+  })
+
+  it('Insert frame / Delete frame change the length of the animation', () => {
+    fireEvent.click(screen.getByRole('button', { name: /Key Position/ }))
+    const before = st().animDuration
+    fireEvent.click(screen.getByRole('button', { name: 'Add Frame After' }))
+    expect(st().animDuration).toBeGreaterThan(before)
+    expect(screen.getByText(/Inserted a frame after/)).toBeTruthy()
+  })
+
+  it('undoes and redoes a duration edit', () => {
+    clearUndoHistory()
+    fireEvent.change(screen.getByRole('spinbutton', { name: /Duration/ }), { target: { value: '3' } })
+    expect(st().animDuration).toBe(3)
+    act(() => undo())
+    expect(st().animDuration).toBe(4)
+    act(() => redo())
+    expect(st().animDuration).toBe(3)
+  })
+
+  it('undoes a frame deletion separately from the key created before it', () => {
+    clearUndoHistory()
+    fireEvent.click(screen.getByRole('button', { name: /Key Position/ }))
+    expect(st().animData.root).toHaveLength(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Current Frame' }))
+    expect(st().animData.root).toHaveLength(0)
+    act(() => undo())
+    expect(st().animData.root).toHaveLength(1)
+    expect(st().animDuration).toBe(4)
+    act(() => undo())
+    expect(st().animData.root).toHaveLength(0)
+    act(() => redo())
+    act(() => redo())
+    expect(st().animData.root).toHaveLength(0)
+    expect(st().animDuration).toBeCloseTo(4 - 1 / st().animFps)
   })
 })

@@ -6,6 +6,10 @@ import {
 } from '../three/animation.js'
 import { switchToClip, switchToEditAnimation } from '../three/clipSwitch.js'
 import { undo, redo } from '../three/keyframeHistory.js'
+import { clearUndoHistory } from '../three/undoHistory.js'
+import { editFrame } from '../three/frameEdit.js'
+import { setActiveCharacter } from '../three/scene.js'
+import { initPosing } from '../three/posing.js'
 
 // Regression: undo after choosing another clip used to put the PREVIOUS animation's keys into the
 // clip on screen, and the clip was rebuilt from them — it turned into the previous clip.
@@ -83,5 +87,40 @@ describe('undo never replays another clip’s keys into the clip on screen', () 
     switchToClip(C, { loop: false, speed: 1 })
     undo()
     expect(useStore.getState().animData.tracks.Hips.every((k) => k.quat[1] > 0.7)).toBe(true)
+  })
+
+  it('restores a saved clip and its length when undoing and redoing a deleted frame while stopped', () => {
+    initAnimation(refs)
+    const model = build()
+    initPosing({
+      scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(),
+      renderer: { domElement: document.createElement('canvas') },
+      controls: { enabled: true, locked: false }, requestRender() {},
+    })
+    setActiveCharacter('undo-frame', model, { isNewLoad: true })
+    useStore.setState({ modelInfo: { clipNames: [] }, animData: EMPTY, animDuration: 2, animFps: 24 })
+    const root = [
+      { time: 0, pos: [0, 0, 0], quat: ID },
+      { time: 1 / 24, pos: [1, 0, 0], quat: ID },
+      { time: 2, pos: [2, 0, 0], quat: ID },
+    ]
+    const name = clipFromTracks({ Hips: [{ time: 0, quat: ID }, { time: 2, quat: TURN }] }, 2, 'Frame clip', root)
+    switchToClip(name, { loop: false, speed: 1 })
+    clearUndoHistory()
+    editFrame('delete', { time: 0, loop: false, speed: 1 })
+    expect(getClipEditKeys(name).duration).toBeCloseTo(2 - 1 / 24)
+    undo()
+    expect(getClipEditKeys(name).duration).toBeCloseTo(2)
+    expect(getClipEditKeys(name).root).toEqual(root)
+    redo()
+    expect(getClipEditKeys(name).duration).toBeCloseTo(2 - 1 / 24)
+    useStore.getState().setPlayback('stopped')
+    undo()
+    expect(getClipEditKeys(name).duration).toBeCloseTo(2)
+    expect(getClipEditKeys(name).root).toEqual(root)
+    expect(useStore.getState().playback).toBe('stopped')
+    redo()
+    expect(getClipEditKeys(name).duration).toBeCloseTo(2 - 1 / 24)
+    expect(getClipEditKeys(name).root.map((key) => key.time)).toEqual([0, 2 - 1 / 24])
   })
 })

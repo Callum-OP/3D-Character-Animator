@@ -1251,10 +1251,10 @@ export function scrubTimeline(t) {
 
 // After keyframes change behind the engine's back (undo/redo), re-bake the
 // active character's keyframe-edit playback so the viewport and timeline agree.
-// Leaves playback paused at the same time; does nothing when stopped (rest pose).
+// Leaves playback paused at the same time, or stopped at the rest pose.
 export function refreshEditPlayback() {
   const s = useStore.getState()
-  if (!state.activeCharacterId || s.playback === 'stopped') return
+  if (!state.activeCharacterId) return
   const t = s.currentTime
   if (s.playbackSource === 'clip') {
     // A saved clip that remembers its keys: rebuild it from the restored keys.
@@ -1263,19 +1263,26 @@ export function refreshEditPlayback() {
     const ok = rebakeClipFromKeys(s.activeClipName, {
       tracks: s.animData.tracks,
       root: s.animData.root,
-      duration: keys.duration,
+      meshes: s.animData.meshes,
+      morphs: s.animData.morphs,
+      duration: s.animDuration,
     })
     if (!ok) return
+    s.setDuration(s.animDuration)
+    if (s.playback === 'stopped') return
     updateRootMotionTrack(s.animData.root)
     s.setPlayback('paused')
-    scrub(Math.min(t, keys.duration))
+    s.setCurrentTime(Math.min(t, s.animDuration))
+    scrub(Math.min(t, s.animDuration))
     requestRender()
     return
   }
-  if (s.playbackSource !== 'edit') return
+  if (s.playbackSource !== 'edit' || s.playback === 'stopped') return
   const d = selectEdit(s.animData, s.animDuration, { loop: s.loop, speed: s.speed })
   s.setDuration(d)
   s.setPlayback('paused')
+  s.setCurrentTime(Math.min(t, d))
+  s.setInsertTime(Math.min(t, d))
   scrub(Math.min(t, d))
   requestRender()
 }

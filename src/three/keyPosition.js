@@ -91,19 +91,20 @@ export function sampleRootKeys(keys, time) {
 export function composeKeyedPose({ shown, reference, tracks, rootKeys, time, rootBoneName = null, restPositionOf = () => null, rootRest = null }) {
   const refByName = new Map((reference?.pose || []).map((item) => [item.name, item]))
   const bones = []
+  const deltas = [] // the hand changes alone, per bone: { name, dq, dp } (null = that part untouched)
   for (const item of shown.pose || []) {
     const ref = refByName.get(item.name) || item
     const keyed = sampleBoneKeys(tracks?.[item.name], time)
     const isTravelBone = !!rootBoneName && item.name === rootBoneName
 
     const turned = !sameQuat(item.quat, ref.quat)
+    const dq = turned ? new THREE.Quaternion().fromArray(ref.quat).invert().multiply(new THREE.Quaternion().fromArray(item.quat)).normalize().toArray() : null
     let quat = item.quat
     if (keyed) {
       if (!turned) quat = keyed.quat
       else {
         // keyed · (reference⁻¹ · shown): the hand change, applied on top of the curve
-        const delta = new THREE.Quaternion().fromArray(ref.quat).invert().multiply(new THREE.Quaternion().fromArray(item.quat))
-        quat = new THREE.Quaternion().fromArray(keyed.quat).multiply(delta).normalize().toArray()
+        quat = new THREE.Quaternion().fromArray(keyed.quat).multiply(new THREE.Quaternion().fromArray(dq)).normalize().toArray()
       }
     }
 
@@ -119,6 +120,7 @@ export function composeKeyedPose({ shown, reference, tracks, rootKeys, time, roo
       pos = moved ? item.pos : null
     }
     bones.push({ name: item.name, quat, pos })
+    if (turned || moved) deltas.push({ name: item.name, dq, dp: moved ? [0, 1, 2].map((n) => item.pos[n] - ref.pos[n]) : null })
   }
 
   // The character's own placement. Key position always leaves a position key behind (so it shows in the
@@ -136,41 +138,33 @@ export function composeKeyedPose({ shown, reference, tracks, rootKeys, time, roo
       const turn = new THREE.Quaternion().fromArray(shown.root.quat).multiply(new THREE.Quaternion().fromArray(reference.root.quat).invert())
       quat = turn.multiply(new THREE.Quaternion().fromArray(base.quat)).normalize().toArray()
     }
-    root = { pos, quat }
+    root = {
+      pos,
+      quat,
+      dp: slid ? [0, 1, 2].map((n) => shown.root.pos[n] - reference.root.pos[n]) : null,
+      dq: spun ? new THREE.Quaternion().fromArray(shown.root.quat).multiply(new THREE.Quaternion().fromArray(reference.root.quat).invert()).normalize().toArray() : null,
+    }
   }
-  return { bones, root }
+  return { bones, root, deltas }
 }
 
 const st = () => useStore.getState()
 
-// Key the whole character (body pose, position, face) at `time`.
-//   shapes   the shape-key snapshot (captured by the caller before anything is re-armed)
-// Returns { shapeCount, keptAs, bakedFrom, root }.
-// `onlyBones` limits it to those bones (Key pose / Key all posed bones); `keyPlacement` false leaves the
-// character's own position out (those two buttons never move the whole character).
-export function keyCharacterPosition({ time, shapes = [], preserveMotion = true, loop, speed, onlyBones = null, keyPlacement = true }) {
+// Make sure the editor holds the keys of what is playing. A clip that is only being played is turned
+// into keys first (the clip itself is not touched). `reference` is what it plays here, unedited.
+export function prepareEditing({ preserveMotion = true, reference = null } = {}) {
   const store = st()
   const clipName = store.playbackSource === 'clip' ? store.activeClipName : null
   const adopted = !!clipName && isClipKeysAdopted(clipName)
   const fromBake = !!clipName && !adopted
-
-  // 1. what the user sees now, hand edits included
-  const shown = { pose: captureLivePose(), root: captureRootPlacement() }
-
-  // 2. what this same clip plays at this time, untouched (same in-place / ground /
-  //    placement options as on screen, because it is simply played there)
-  // (read from the clip's own curves — scrubbing the rig would leave hand-moved bones as they are)
-  const reference = hasActiveAction() ? sampleDisplayedReference(time, shown) : shown
-
-  // 3. the key data that will play from now on
   let data = store.animData
   let baked = null
   let keptAs = null
   let editDuration = store.animDuration
   if (fromBake) {
     // The bake lays the clip's travel on top of wherever the model stands, so bake it from where the
-    // clip itself would put it — a hand move is added once, below, as a change, not baked in twice.
-    if (reference.root) setRootPlacement(reference.root)
+    // clip itself would put it — a hand move is added once, later, as a change, not baked in twice.
+    if (reference?.root) setRootPlacement(reference.root)
     baked = bakeClipToTracks(clipName, store.animFps, store.duration || undefined, preserveMotion)
     if (!baked) return null
     const base = overlayForClip(store.animData, clipName)
@@ -186,6 +180,102 @@ export function keyCharacterPosition({ time, shapes = [], preserveMotion = true,
     st().setPlaybackSource('edit')
     setScratchOrigin(clipName) // so Save can put the keys back into this clip
   }
+  return { clipName, adopted, fromBake, data, baked, keptAs, editDuration }
+}
+
+// Rebuild what plays from the editor's keys and park the playhead on `time`.
+export function commitEditedKeys({ time, loop, speed, clipName, adopted, editDuration, duration = null }) {
+  const next = st().animData
+  if (adopted) {
+    const length = Math.max(duration ?? getClipEditKeys(clipName)?.duration ?? 0, time)
+    st().setAnimDuration(length)
+    rebakeClipFromKeys(clipName, { tracks: next.tracks, root: next.root, meshes: next.meshes, morphs: next.morphs, duration: length })
+    st().setDuration(length)
+  } else {
+    stop()
+    st().setPlayback('stopped')
+    const length = selectEdit(next, Math.max(duration ?? editDuration, time), { loop, speed })
+    st().setDuration(length)
+  }
+  updateRootMotionTrack(next.root)
+  st().setPlayback('paused')
+  scrub(time)
+  st().setCurrentTime(time)
+  if (!adopted) st().setInsertTime(time)
+}
+
+// "Blend nearby frames": a hand change at `time` also pulls the frames around it, easing out to nothing
+// over `radius` frames, so the edit is a smooth bump in the motion instead of a single jumping frame.
+export function blendNeighbours({ deltas, rootDelta, tracks, rootKeys, reference, time, radius, fps, duration, only = null }) {
+  const frame = 1 / (fps || 24)
+  const refByName = new Map((reference?.pose || []).map((item) => [item.name, item]))
+  const id = new THREE.Quaternion()
+  const perTime = new Map()
+  for (let i = 1; i <= radius + 1; i++) {
+    const w = i > radius ? 0 : 0.5 * (1 + Math.cos((Math.PI * i) / (radius + 1)))
+    for (const sign of [-1, 1]) {
+      const t = Math.round((time + sign * i * frame) * 1e6) / 1e6
+      if (t < -1e-9 || t > duration + 1e-9) continue
+      const list = []
+      for (const d of deltas) {
+        if (only && !only.has(d.name)) continue
+        const tracked = !!tracks?.[d.name]?.length
+        if (i > radius && tracked) continue // already follows its curve there
+        const ref = refByName.get(d.name)
+        const base = sampleBoneKeys(tracks?.[d.name], t) || (ref ? { quat: ref.quat, pos: null } : null)
+        if (!base) continue
+        const quat = d.dq
+          ? new THREE.Quaternion().fromArray(base.quat).multiply(id.clone().slerp(new THREE.Quaternion().fromArray(d.dq), w)).normalize().toArray()
+          : base.quat
+        const basePos = base.pos || (d.dp && ref ? ref.pos : null)
+        const pos = d.dp && basePos ? [0, 1, 2].map((n) => basePos[n] + d.dp[n] * w) : base.pos
+        list.push({ name: d.name, quat, pos: pos || null })
+      }
+      let root = null
+      if (rootDelta && (rootDelta.dp || rootDelta.dq)) {
+        const hasKeys = rootKeys && rootKeys.length
+        if (!(i > radius && hasKeys)) {
+          const base = sampleRootKeys(rootKeys, t) || reference?.root
+          if (base) {
+            root = {
+              pos: rootDelta.dp ? [0, 1, 2].map((n) => base.pos[n] + rootDelta.dp[n] * w) : [...base.pos],
+              quat: rootDelta.dq
+                ? id.clone().slerp(new THREE.Quaternion().fromArray(rootDelta.dq), w).multiply(new THREE.Quaternion().fromArray(base.quat)).normalize().toArray()
+                : [...base.quat],
+            }
+          }
+        }
+      }
+      if (list.length || root) perTime.set(t, { list, root })
+    }
+  }
+  return perTime
+}
+
+// What is on screen and what the clip itself plays at `time` — the pair every edit starts from.
+export function readShownAndReference(time) {
+  const shown = { pose: captureLivePose(), root: captureRootPlacement() }
+  const reference = hasActiveAction() ? sampleDisplayedReference(time, shown) : shown
+  return { shown, reference }
+}
+
+// Key the whole character (body pose, position, face) at `time`.
+//   shapes   the shape-key snapshot (captured by the caller before anything is re-armed)
+// `onlyBones` limits it to those bones (Key pose / Key all posed bones); `keyPlacement` false leaves the
+// character's own position out (those two buttons never move the whole character).
+// Returns { keptAs, bakedFrom, root } or null.
+export function keyCharacterPosition({ time, shapes = [], preserveMotion = true, loop, speed, onlyBones = null, keyPlacement = true }) {
+  // 1. what the user sees now, hand edits included
+  const shown = { pose: captureLivePose(), root: captureRootPlacement() }
+
+  // 2. what this same clip plays at this time, untouched — read from the clip's own curves
+  //    (scrubbing the rig would leave hand-moved bones as they are)
+  const reference = hasActiveAction() ? sampleDisplayedReference(time, shown) : shown
+
+  // 3. the key data that will play from now on
+  const prep = prepareEditing({ preserveMotion, reference })
+  if (!prep) return null
+  const { data, baked, keptAs, adopted, clipName, fromBake, editDuration } = prep
 
   // 4. keys = curve value + the user's hand changes, nothing else
   const keyed = composeKeyedPose({
@@ -200,27 +290,37 @@ export function keyCharacterPosition({ time, shapes = [], preserveMotion = true,
   })
   const only = onlyBones ? new Set(onlyBones) : null
   const rootKey = keyPlacement ? keyed.root : null
-  if (rootKey) st().addRootKeyframe(time, rootKey.pos, rootKey.quat, st().rippleRootEdit)
-  st().addKeyframesAtTime(only ? keyed.bones.filter((item) => only.has(item.name)) : keyed.bones, time, st().rippleRootEdit)
+  const blend = !!st().blendNearbyEdits
+  const ripple = blend ? false : st().rippleRootEdit
+
+  // Neighbouring frames are worked out from the keys as they are NOW, before this key goes in.
+  const neighbours = blend
+    ? blendNeighbours({
+        deltas: keyed.deltas,
+        rootDelta: rootKey,
+        tracks: data.tracks,
+        rootKeys: data.root,
+        reference,
+        time,
+        radius: Math.max(1, Math.min(30, Math.round(st().blendNearbyFrames) || 8)),
+        fps: st().animFps,
+        duration: Math.max(editDuration, time),
+        only,
+      })
+    : null
+
+  if (rootKey) st().addRootKeyframe(time, rootKey.pos, rootKey.quat, ripple)
+  st().addKeyframesAtTime(only ? keyed.bones.filter((item) => only.has(item.name)) : keyed.bones, time, ripple)
   if (shapes.length) st().addShapeKeysAtTime(shapes, time)
+  if (neighbours) {
+    for (const [t, { list, root }] of neighbours) {
+      if (root) st().addRootKeyframe(t, root.pos, root.quat, false)
+      if (list.length) st().addKeyframesAtTime(list, t, false)
+    }
+  }
 
   // 5. rebuild what plays from the new keys and put the playhead on this time
-  const next = st().animData
-  if (adopted) {
-    const length = Math.max(getClipEditKeys(clipName)?.duration || 0, time)
-    rebakeClipFromKeys(clipName, { tracks: next.tracks, root: next.root, meshes: next.meshes, morphs: next.morphs, duration: length })
-    st().setDuration(length)
-  } else {
-    stop()
-    st().setPlayback('stopped')
-    const length = selectEdit(next, Math.max(editDuration, time), { loop, speed })
-    st().setDuration(length)
-  }
-  updateRootMotionTrack(next.root)
-  st().setPlayback('paused')
-  scrub(time)
-  st().setCurrentTime(time)
-  if (!adopted) st().setInsertTime(time)
+  commitEditedKeys({ time, loop, speed, clipName, adopted, editDuration })
   return { keptAs, bakedFrom: fromBake ? clipName : null, root: rootKey }
 }
 

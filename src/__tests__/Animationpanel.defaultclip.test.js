@@ -84,9 +84,24 @@ describe('Default clip', () => {
     expect(useStore.getState().activeClipName).toBeNull()
   })
 
+  it('places the current clip transport immediately above All animation', () => {
+    setup({ characterOrder: [1] })
+    const play = screen.getByRole('button', { name: '▶ Play' })
+    const transport = play.closest('.character-transport')
+    expect(transport.previousElementSibling.classList.contains('anim-extras')).toBe(true)
+    expect(transport.nextElementSibling.classList.contains('global-timeline')).toBe(true)
+    expect(within(transport).getByRole('button', { name: '■ Stop' })).toBeTruthy()
+    expect(within(transport).getByLabelText('Current time (seconds)')).toBeTruthy()
+    expect(within(transport).getByLabelText('Frame number')).toBeTruthy()
+    expect(within(transport).getByLabelText('Loop')).toBeTruthy()
+    expect(within(transport).getByLabelText('Playback speed')).toBeTruthy()
+  })
+
   it('offers the in-place toggle for the selected clip and stores its setting', () => {
     setup()
     fireEvent.change(screen.getByLabelText('Character motion clip'), { target: { value: 'Walk' } })
+    expect(screen.queryByLabelText('Remove built-in movement (in place)')).toBeNull()
+    fireEvent.click(screen.getByRole('tab', { name: 'Edit current clip' }))
     const toggle = screen.getByLabelText('Remove built-in movement (in place)')
     expect(toggle.checked).toBe(false)
     fireEvent.click(toggle)

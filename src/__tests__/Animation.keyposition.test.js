@@ -8,6 +8,9 @@ import {
 } from '../three/animation.js'
 import { switchToClip } from '../three/clipSwitch.js'
 import { keyCharacterPosition, composeKeyedPose } from '../three/keyPosition.js'
+import { editFrame } from '../three/frameEdit.js'
+import { undo, redo } from '../three/keyframeHistory.js'
+import { clearUndoHistory } from '../three/undoHistory.js'
 
 // A mocap-like rig (Hips carries the travel, with a start offset like Dash vault's
 // 1.14 m) and a clip that moves the hips, spine and one leg. Every scenario presses
@@ -244,6 +247,166 @@ describe('Key position never moves anything it was not asked to move', () => {
     const standing = model2.root.position.toArray()
     const result2 = pressKeyPosition(model2, 0, { land: false })
     result2.root.pos.forEach((v, n) => expect(v).toBeCloseTo(standing[n], 5))
+  })
+})
+
+describe('Blend nearby frames', () => {
+  const kneeAt = (model, frame) => {
+    scrub(frame / 24)
+    const q = model.bones[3].quaternion
+    return 2 * Math.atan2(q.x, q.w)
+  }
+
+  function bendKnee(blend, frame = 20, amount = 0.5) {
+    const model = load()
+    useStore.setState({ blendNearbyEdits: blend, blendNearbyFrames: 8 })
+    showClip('Dash vault')
+    scrub(frame / 24)
+    model.bones[3].quaternion.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), amount))
+    pressKeyPosition(model, frame / 24, { land: false })
+    return model
+  }
+
+  it('off: only the keyed frame changes (neighbours keep their own pose)', () => {
+    const base = load()
+    useStore.setState({ blendNearbyEdits: false })
+    bakeOnly('Dash vault')
+    const original = [10, 19, 21, 30].map((f) => kneeAt(base, f))
+    const model = bendKnee(false)
+    const after = [10, 19, 21, 30].map((f) => kneeAt(model, f))
+    expect(after[1]).toBeCloseTo(original[1], 3)
+    expect(after[2]).toBeCloseTo(original[2], 3)
+    expect(kneeAt(model, 20) - kneeAt(model, 20) ).toBe(0)
+  })
+
+  it('on: the edit eases out over the frames either side and is gone beyond the radius', () => {
+    const base = load()
+    bakeOnly('Dash vault')
+    const original = {}
+    for (const f of [10, 12, 16, 19, 20, 21, 24, 28, 29, 35]) original[f] = kneeAt(base, f)
+    const model = bendKnee(true)
+    const change = (f) => kneeAt(model, f) - original[f]
+    expect(change(20)).toBeCloseTo(0.5, 3) // the keyed frame is fully moved
+    expect(change(19)).toBeGreaterThan(0.4)
+    expect(change(21)).toBeGreaterThan(0.4)
+    expect(change(19)).toBeLessThan(0.5)
+    expect(change(16)).toBeGreaterThan(0.2) // easing out…
+    expect(change(16)).toBeLessThan(change(19))
+    expect(change(12)).toBeLessThan(0.05)
+    expect(Math.abs(change(29))).toBeLessThan(1e-3) // …to nothing at the edge
+    expect(Math.abs(change(10))).toBeLessThan(1e-3)
+    expect(Math.abs(change(35))).toBeLessThan(1e-3)
+    // monotone fall-off away from the edit
+    expect(change(20)).toBeGreaterThan(change(21))
+    expect(change(21)).toBeGreaterThan(change(24))
+    expect(change(24)).toBeGreaterThan(change(28))
+  })
+
+  it('on, but nothing edited: nothing moves', () => {
+    const base = load()
+    bakeOnly('Dash vault')
+    const baseline = sample(base)
+    const model = load()
+    useStore.setState({ blendNearbyEdits: true, blendNearbyFrames: 8 })
+    showClip('Dash vault')
+    pressKeyPosition(model, 20 / 24)
+    expectSame(sample(model), baseline)
+  })
+
+  it('and it is mutually exclusive with Carry edits forward', () => {
+    useStore.getState().setRippleRootEdit(true)
+    useStore.getState().setBlendNearbyEdits(true)
+    expect(useStore.getState().rippleRootEdit).toBe(false)
+    useStore.getState().setRippleRootEdit(true)
+    expect(useStore.getState().blendNearbyEdits).toBe(false)
+    useStore.getState().setRippleRootEdit(false)
+  })
+})
+
+describe('Insert / delete frame', () => {
+  const hipsZ = (model, frame) => {
+    scrub(frame / 24)
+    model.root.updateWorldMatrix(true, true)
+    return model.bones[0].getWorldPosition(new THREE.Vector3()).z
+  }
+  const run = (op, frame) => {
+    const model = load()
+    showClip('Dash vault')
+    scrub(frame / 24)
+    const out = editFrame(op, { time: frame / 24, preserveMotion: true, loop: false, speed: 1 })
+    return { model, out }
+  }
+
+  it('insert after: earlier frames stay, the new frame sits between, later frames move one frame on', () => {
+    const base = load()
+    bakeOnly('Dash vault')
+    const z = (f) => hipsZ(base, f)
+    const original = { 10: z(10), 20: z(20), 21: z(21), 30: z(30) }
+    const { model, out } = run('after', 20)
+    expect(out.time).toBeCloseTo(21 / 24, 5)
+    expect(hipsZ(model, 10)).toBeCloseTo(original[10], 3)
+    expect(hipsZ(model, 20)).toBeCloseTo(original[20], 3)
+    expect(hipsZ(model, 22)).toBeCloseTo(original[21], 3) // what was frame 21 is now 22
+    expect(hipsZ(model, 31)).toBeCloseTo(original[30], 3)
+    const mid = hipsZ(model, 21)
+    expect(mid).toBeGreaterThan(Math.min(original[20], original[21]) - 1e-3)
+    expect(mid).toBeLessThan(Math.max(original[20], original[21]) + 1e-3)
+    expect(useStore.getState().animDuration).toBeCloseTo(2 + 1 / 24, 4)
+  })
+
+  it('insert before: the current frame moves one on and the playhead stays on the new frame', () => {
+    const base = load()
+    bakeOnly('Dash vault')
+    const original = { 19: hipsZ(base, 19), 20: hipsZ(base, 20) }
+    const { model, out } = run('before', 20)
+    expect(out.time).toBeCloseTo(20 / 24, 5)
+    expect(hipsZ(model, 19)).toBeCloseTo(original[19], 3)
+    expect(hipsZ(model, 21)).toBeCloseTo(original[20], 3)
+  })
+
+  it('delete: removes the frame and closes the gap', () => {
+    const base = load()
+    bakeOnly('Dash vault')
+    const original = { 19: hipsZ(base, 19), 21: hipsZ(base, 21), 30: hipsZ(base, 30) }
+    const { model } = run('delete', 20)
+    expect(hipsZ(model, 19)).toBeCloseTo(original[19], 3)
+    expect(hipsZ(model, 20)).toBeCloseTo(original[21], 3) // frame 21 slid back into 20
+    expect(hipsZ(model, 29)).toBeCloseTo(original[30], 3)
+    expect(useStore.getState().animDuration).toBeCloseTo(2 - 1 / 24, 4)
+  })
+
+  it('works the same on a saved clip, and keeps it a saved clip', () => {
+    const model = load()
+    bakeOnly('Dash vault')
+    const { tracks, root } = useStore.getState().animData
+    const name = clipFromTracks(tracks, 2, 'My dash', root)
+    showClip(name)
+    scrub(20 / 24)
+    editFrame('after', { time: 20 / 24, preserveMotion: true, loop: false, speed: 1 })
+    expect(isClipKeysAdopted(name)).toBe(true)
+    expect(getClipEditKeys(name).duration).toBeCloseTo(2 + 1 / 24, 4)
+  })
+
+  it('undoes and redoes consecutive frame deletions separately, including duration and root keys', () => {
+    load()
+    bakeOnly('Dash vault')
+    clearUndoHistory()
+    const before = useStore.getState().animData
+    editFrame('delete', { time: 0, loop: false, speed: 1 })
+    const first = useStore.getState().animData
+    editFrame('delete', { time: 0, loop: false, speed: 1 })
+    const second = useStore.getState().animData
+    expect(second.root.every((key) => key.time >= 0)).toBe(true)
+    undo()
+    expect(useStore.getState().animData).toEqual(first)
+    expect(useStore.getState().animDuration).toBeCloseTo(2 - 1 / 24)
+    undo()
+    expect(useStore.getState().animData).toEqual(before)
+    expect(useStore.getState().animDuration).toBeCloseTo(2)
+    redo()
+    redo()
+    expect(useStore.getState().animData).toEqual(second)
+    expect(useStore.getState().animDuration).toBeCloseTo(2 - 2 / 24)
   })
 })
 
