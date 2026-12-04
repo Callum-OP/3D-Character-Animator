@@ -2251,7 +2251,7 @@ export default function AnimationPanel() {
                 aria-label="Blend spread in frames"
                 onChange={(e) => st().setBlendNearbyFrames(Number(e.target.value))}
               />
-              <output className="slider-value">±{blendNearbyFrames} fr</output>
+              <output className="slider-value">+{blendNearbyFrames}f</output>
             </label>
           )}
           <ShapeKeyPicker />
@@ -2287,7 +2287,7 @@ export default function AnimationPanel() {
               disabled={playing}
               title="Delete this frame and close the gap, so the animation is one frame shorter"
             >
-              Delete Current Frame
+              Delete Frame
             </button>
           </div>
 
