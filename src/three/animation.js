@@ -2539,7 +2539,10 @@ export function getCharacterClipDuration(id, name) {
   return c ? c.duration : 0
 }
 
-function findClip(name) {
+// Exported read-only: Motion Tidy resolves "the active character's clip
+// named X" the same way every other by-name clip operation (trimClip,
+// mirrorClip, combineClips...) already does internally.
+export function findClip(name) {
   return a.bakedClips.find((c) => c.name === name) || a.importedClips.find((c) => c.name === name)
 }
 
@@ -2683,7 +2686,10 @@ function activate(clip, opts, sourceClip = clip) {
   a.refs.requestRender()
 }
 
-function buildEditClip(tracks, duration, morphs = {}, root = null) {
+// Exported read-only: Motion Tidy's pipeline builds its tidied/looped result
+// the same way trimClip/mirrorClip/combineClips do (tracks -> clip ->
+// addGeneratedClip), instead of duplicating AnimationClip construction.
+export function buildEditClip(tracks, duration, morphs = {}, root = null) {
   const kfTracks = []
   // Model-root travel (see clipFromTracks above): an unqualified track name
   // (no node path, just ".position"/".quaternion") binds directly to the

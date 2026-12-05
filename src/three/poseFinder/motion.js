@@ -9,7 +9,9 @@ import { limitTracks, toModelFrame, fromModelFrame } from './limits.js'
 export const MHR_J = 127
 const FLIP = [1, -1, -1] // model frame <-> camera frame (y down, z forward)
 
-const SMOOTHING = {
+// Exported so Motion Tidy's smoothing pass offers the same Off/Low/Medium/High
+// feel instead of inventing its own cutoff numbers (see motionTidy/tidy.js).
+export const SMOOTHING = {
   off: null,
   low: { minCutoff: 6.0, beta: 0.7 },
   medium: { minCutoff: 3.0, beta: 0.45 },
@@ -76,7 +78,8 @@ export function detectConvention(frames) {
 const alpha = (cutoff, dt) => 1 / (1 + 1 / (2 * Math.PI * cutoff) / dt)
 
 // One-Euro filter over a quaternion track (values: Float32Array n*4, hemisphere-continuous). Returns a new array.
-function oneEuroQuat(values, n, dt, { minCutoff, beta }, reverse) {
+// Exported: reused as-is by motionTidy/tidy.js (pure numeric helper, no skeleton dependency).
+export function oneEuroQuat(values, n, dt, { minCutoff, beta }, reverse) {
   const out = new Float32Array(values.length)
   const prevRaw = new THREE.Quaternion(), cur = new THREE.Quaternion(), filt = new THREE.Quaternion()
   let dxh = 0
@@ -101,7 +104,7 @@ function oneEuroQuat(values, n, dt, { minCutoff, beta }, reverse) {
 }
 
 // Forward + backward pass averaged: no lag, so footfalls and hand hits stay on the right frame.
-function zeroPhaseQuat(values, n, dt, params) {
+export function zeroPhaseQuat(values, n, dt, params) {
   const a = oneEuroQuat(values, n, dt, params, false)
   const b = oneEuroQuat(values, n, dt, params, true)
   const out = new Float32Array(values.length)
@@ -117,7 +120,7 @@ function zeroPhaseQuat(values, n, dt, params) {
 }
 
 // Centred moving average over a scalar series (window in frames, odd).
-function movingAverage(series, win) {
+export function movingAverage(series, win) {
   const n = series.length, h = Math.max(0, (win - 1) >> 1), out = new Float32Array(n)
   for (let i = 0; i < n; i++) {
     let s = 0, c = 0
@@ -128,7 +131,7 @@ function movingAverage(series, win) {
 }
 
 // Running median over interleaved vectors: removes single-frame depth/pose outliers before smoothing.
-function medianFilter(values, dim, win = 5) {
+export function medianFilter(values, dim, win = 5) {
   const n = values.length / dim, h = win >> 1, out = new Float32Array(values.length), buf = []
   for (let i = 0; i < n; i++) {
     for (let d = 0; d < dim; d++) {
@@ -143,7 +146,7 @@ function medianFilter(values, dim, win = 5) {
 
 // ---- resampling -------------------------------------------------------------------------------------------
 
-function makeGrid(times, outFps) {
+export function makeGrid(times, outFps) {
   const t0 = times[0], t1 = times[times.length - 1]
   const count = times.length === 1 ? 1 : Math.max(2, Math.floor((t1 - t0) * outFps + 1e-6) + 1)
   const idx = new Int32Array(count), frac = new Float32Array(count)
@@ -158,7 +161,7 @@ function makeGrid(times, outFps) {
   return { count, idx, frac }
 }
 
-function resampleQuat(values, grid) {
+export function resampleQuat(values, grid) {
   const out = new Float32Array(grid.count * 4)
   const a = new THREE.Quaternion(), b = new THREE.Quaternion()
   for (let k = 0; k < grid.count; k++) {
@@ -173,7 +176,7 @@ function resampleQuat(values, grid) {
   return out
 }
 
-function resampleVec(values, dim, grid) {
+export function resampleVec(values, dim, grid) {
   const out = new Float32Array(grid.count * dim)
   const last = values.length / dim - 1
   for (let k = 0; k < grid.count; k++) {

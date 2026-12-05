@@ -1,0 +1,609 @@
+import { useEffect, useMemo, useState } from 'react'
+import './MotionTidy.css'
+import { useStore } from '../store.js'
+import { confirmDialog } from '../dialogs.js'
+import { getCurrentModel } from '../three/scene.js'
+import { findClip, buildEditClip, addGeneratedClip, renameClip, removeClip, selectClip, getClipInPlacePreference } from '../three/animation.js'
+import { adoptClipKeys } from '../three/clipSwitch.js'
+import { buildSkeleton } from '../three/motionTidy/skeleton.js'
+import { runPipeline } from '../three/motionTidy/pipeline.js'
+import { MOTION_TIDY_PRESET_LIST, MOTION_TIDY_PRESETS } from '../three/motionTidy/presets.js'
+
+// Bumped from v1: that version's default for loop.maxLoopSec was a flat 4
+// seconds, which silently capped the loop search on anything longer and cut
+// most of it away. Bumping the key means anyone who already has the old,
+// bad default cached in their browser gets the fixed default instead of it
+// carrying forward forever.
+const STORAGE_KEY = 'motionTidySettings.v2'
+const NO_NAMES = []
+
+// One settings object (not Pose Finder's flat per-field useState) because
+// Motion Tidy's options are inherently nested per pass — this mirrors the
+// exact shape pipeline.js's runPipeline(clip, skeleton, settings) consumes,
+// so presets, reset-section and save/restore are all plain object ops.
+function defaultSettings() {
+  return {
+    fps: 30,
+    cleanup: { enabled: true },
+    facing: { enabled: false, mode: 'keep' },
+    smoothing: { enabled: false, level: 'off', velocityAware: true, removePops: true },
+    jointLimits: { enabled: false },
+    posture: { enabled: false, uprightPct: 0 },
+    footPlant: { enabled: false, strength: 1 },
+    footLevel: { enabled: false, strength: 1 },
+    grounding: { enabled: false, mode: 'off' },
+    rootMotion: { enabled: false, mode: 'keep', speedMultiplier: 1 },
+    // findBest: false means "use the whole clip" (pipeline.js) — the safe
+    // default for "make my already-complete clip loop". Turning it on
+    // searches for the best internal loop point instead, for turning a
+    // longer, non-looping capture into a tight loop; it can still land on a
+    // short coincidentally-similar pair of poses in repetitive motion
+    // (dance, idle fidgeting), which is why minLoopSec defaults well above
+    // "practically instant" rather than to something tiny.
+    // maxLoopSec: null = no cap, consider up to the whole clip — a fixed
+    // number here would silently truncate any longer clip to that length.
+    loop: { enabled: false, findBest: false, method: 'crossfade', blendFrames: 12, mode: 'inPlace', repeat: 1, minLoopSec: 1, maxLoopSec: null },
+    mirror: { enabled: false },
+    speed: { enabled: false, multiplier: 1, armLegSeparate: false, armMultiplier: 1 },
+    torsoCalm: { enabled: false, spineLeanPct: 0, spineTwistPct: 0, headTiltPct: 0, headTurnPct: 0 },
+  }
+}
+
+// One level deep: a saved/preset object that only overrides e.g.
+// `loop.enabled` must not wipe out `loop`'s other fields back to undefined
+// (a plain top-level spread would, since `incoming.loop` replaces
+// `base.loop` wholesale) — that's exactly what let a stale cached
+// `maxLoopSec` survive a default-value fix, and would silently bite the
+// same way for any other field a preset doesn't mention.
+function mergeSettings(base, incoming) {
+  const out = { ...base }
+  for (const key of Object.keys(incoming || {})) {
+    const value = incoming[key]
+    out[key] = value && typeof value === 'object' && !Array.isArray(value) ? { ...base[key], ...value } : value
+  }
+  return out
+}
+
+// Settings persist per browser session (no per-project precedent to follow
+// here — Pose Finder's own settings reset every time it's reopened).
+function loadSettings() {
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(STORAGE_KEY) : null
+    if (!raw) return defaultSettings()
+    return mergeSettings(defaultSettings(), JSON.parse(raw))
+  } catch {
+    return defaultSettings()
+  }
+}
+
+const ORDER_STEPS = [
+  'Clean-up: fix sign-discontinuous rotations',
+  'Facing: optionally turn the whole clip to face forward, along travel, or straighten drift',
+  'Smoothing + pop removal',
+  'Joint limits (elbows, knees, fingers — natural ranges, no hyperextension)',
+  'Posture: optional upright correction on the spine',
+  'Foot contact detection (used by the two passes below)',
+  'Foot planting: anti-slide while a foot is down',
+  'Foot levelling: keep the sole flat while planted',
+  'Floor and grounding',
+  'Root motion: keep, in place, or add travel from the feet',
+  '— then, if enabled — Loop construction (find/close the seam, make the root periodic, repeat)',
+  '— then, if enabled — Adjustments: mirror, speed, torso/head calming',
+]
+
+export default function MotionTidyPanel({ onClose }) {
+  const modelInfo = useStore((s) => s.modelInfo)
+  const importedClipNames = useStore((s) => s.importedClipNames)
+  const activeClipName = useStore((s) => s.activeClipName)
+  const playbackSource = useStore((s) => s.playbackSource)
+  const hasCharacter = !!modelInfo
+
+  const clipNames = useMemo(() => [...(modelInfo?.clipNames || NO_NAMES), ...importedClipNames], [modelInfo, importedClipNames])
+  const [sourceName, setSourceName] = useState(null)
+  const [presetKey, setPresetKey] = useState('')
+  const [settings, setSettings] = useState(loadSettings)
+  const [outputName, setOutputName] = useState('')
+  const [replaceOriginal, setReplaceOriginal] = useState(false)
+
+  const [running, setRunning] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [result, setResult] = useState(null) // { clip, report, warnings }
+
+  const sourceIsBaked = !!sourceName && !!modelInfo?.clipNames?.includes(sourceName)
+
+  // Defaults to whichever clip is already selected/playing for this
+  // character — the common case is "I'm looking at a clip, go tidy it."
+  useEffect(() => {
+    if (sourceName || clipNames.length === 0) return
+    const preferred = playbackSource === 'clip' && activeClipName && clipNames.includes(activeClipName) ? activeClipName : clipNames[0]
+    setSourceName(preferred)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clipNames])
+  useEffect(() => { if (sourceName) setOutputName(`${sourceName}_tidy`) }, [sourceName])
+  useEffect(() => { if (sourceIsBaked) setReplaceOriginal(false) }, [sourceIsBaked])
+  useEffect(() => {
+    try { if (typeof localStorage !== 'undefined') localStorage.setItem(STORAGE_KEY, JSON.stringify(settings)) } catch { /* best-effort */ }
+  }, [settings])
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key === 'Escape' && !running) onClose()
+      if (e.key === 'Enter' && !running && e.target?.tagName !== 'SELECT') onRun() // eslint-disable-line no-use-before-define
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [running, onClose, sourceName, settings])
+
+  function patch(section, fields) {
+    setSettings((s) => ({ ...s, [section]: { ...s[section], ...fields } }))
+  }
+  // "Add movement" is sugar over three Advanced settings rather than its own
+  // separate state: foot planting (hold each foot still while it's down),
+  // foot levelling, and root motion's "add travel from the feet" (derive how
+  // far the body should move from how far the planted foot would otherwise
+  // slide). Its checked state is read back FROM those settings — not a
+  // parallel flag — so it always reflects what will actually run, even if
+  // the user tweaks the same fields directly in Advanced afterwards.
+  const addMovementOn = settings.rootMotion.enabled && settings.rootMotion.mode === 'addFromFeet'
+  // "Remove movement" is the opposite: just root motion's "in place" mode
+  // (drop horizontal travel, keep vertical bob), on its own — it doesn't
+  // need foot planting/levelling to make sense.
+  const removeMovementOn = settings.rootMotion.enabled && settings.rootMotion.mode === 'inPlace'
+  function toggleAddMovement(on) {
+    if (on) {
+      patch('footPlant', { enabled: true })
+      patch('footLevel', { enabled: true })
+      patch('rootMotion', { enabled: true, mode: 'addFromFeet' })
+      // The loop's own "in place" root mode would otherwise cancel the
+      // travel this just added (it zeroes net drift across the loop, which
+      // is right for a loop that should NOT travel, but wrong here) — if
+      // the loop is on and still at that default, switch it to "keep
+      // travel as a per-cycle offset" so the two settings agree.
+      if (settings.loop.enabled && settings.loop.mode === 'inPlace') patch('loop', { mode: 'perCycleOffset' })
+    } else {
+      patch('footPlant', { enabled: false })
+      patch('footLevel', { enabled: false })
+      patch('rootMotion', { enabled: false, mode: 'keep' })
+    }
+  }
+  function toggleRemoveMovement(on) {
+    patch('rootMotion', on ? { enabled: true, mode: 'inPlace' } : { enabled: false, mode: 'keep' })
+  }
+  function toggleLoop(on) {
+    const fields = { enabled: on }
+    // Same agreement, the other direction: turning the loop on while "Add
+    // movement" is already active shouldn't silently flatten the travel it
+    // adds back to a standstill.
+    if (on && addMovementOn && settings.loop.mode === 'inPlace') fields.mode = 'perCycleOffset'
+    patch('loop', fields)
+  }
+  function resetSection(section) {
+    setSettings((s) => ({ ...s, [section]: defaultSettings()[section] }))
+  }
+  function choosePreset(key) {
+    setPresetKey(key)
+    if (!key) return
+    setSettings((s) => mergeSettings({ ...defaultSettings(), fps: s.fps }, MOTION_TIDY_PRESETS[key].settings))
+  }
+
+  async function onRun() {
+    setError(''); setNotice(''); setResult(null)
+    if (!sourceName) { setError('Choose a source clip first.'); return }
+    setRunning(true)
+    try {
+      const model = getCurrentModel()
+      if (!model || !model.bones?.length) throw new Error('Load a character first.')
+      const clip = findClip(sourceName)
+      if (!clip) throw new Error(`Could not find the clip "${sourceName}".`)
+      const skeleton = buildSkeleton(model.bones)
+      // No dedicated worker yet (see README) — this at least yields once so
+      // the Run click itself paints before the pipeline runs synchronously.
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      const out = runPipeline(clip, skeleton, settings)
+      if (skeleton.warnings.length) out.warnings = [...skeleton.warnings, ...out.warnings]
+      setResult(out)
+    } catch (err) {
+      setError(err.message || String(err))
+    } finally {
+      setRunning(false)
+    }
+  }
+
+  // Select + activate a saved clip exactly the way the Animate panel's own
+  // "arm a clip" flow does (trim/mirror/etc.) — this is also Motion Tidy's
+  // whole "preview": since Save never touches the source clip unless the
+  // user explicitly confirms Replace, simply making the result the active,
+  // playable clip is a safe, simple stand-in for a dedicated preview UI.
+  function activateClip(name) {
+    const store = useStore.getState()
+    store.setPlaybackSource('clip')
+    store.setActiveClipName(name)
+    adoptClipKeys(name)
+    const inPlacePref = getClipInPlacePreference(name)
+    if (inPlacePref != null) store.setRemoveClipMovement(inPlacePref)
+    const newDuration = selectClip(name, { loop: store.loop, speed: store.speed, inPlace: inPlacePref ?? store.removeClipMovement }, store.animData)
+    store.setDuration(newDuration)
+    store.setCurrentTime(0)
+    store.setPlayback('paused')
+  }
+
+  function onSave() {
+    if (!result) return
+    setError(''); setNotice('')
+    try {
+      const { tracks, root, duration } = result.clip
+      const clip = buildEditClip(tracks, duration, {}, root)
+      clip.name = outputName || `${sourceName}_tidy`
+      const finalName = addGeneratedClip(clip)
+      if (!finalName) throw new Error('Could not save the result — load a character first.')
+      const store = useStore.getState()
+      store.addImportedClipName(finalName) // shows up in the Animate panel's clip list immediately
+
+      if (replaceOriginal) {
+        if (!confirmDialog(`Replace "${sourceName}" with this result? This cannot be undone.`)) {
+          activateClip(finalName)
+          setNotice(`Saved as a new clip: "${finalName}" (replace was cancelled).`)
+          setSourceName(finalName)
+          return
+        }
+        removeClip(sourceName)
+        store.removeImportedClipName(sourceName)
+        const renamed = renameClip(finalName, sourceName) || sourceName
+        store.renameImportedClipName(finalName, renamed)
+        activateClip(renamed)
+        setNotice(`Replaced "${sourceName}" with the tidied result.`)
+        setSourceName(renamed)
+      } else {
+        activateClip(finalName)
+        setNotice(`Saved as "${finalName}" and selected it — play/scrub it from the Animate panel like any other clip. The source clip was not changed.`)
+        setSourceName(finalName)
+      }
+    } catch (err) {
+      setError(err.message || String(err))
+    }
+  }
+
+  const PASS_LABELS = {
+    cleanup: (p) => p.flips ? `Fixed ${p.flips} rotation discontinuit${p.flips === 1 ? 'y' : 'ies'}.` : null,
+    facing: (p) => p.changed ? `Facing adjusted (${p.mode}).` : null,
+    smoothing: (p) => (p.popsFixed || p.bonesSmoothed) ? `Smoothing: removed ${p.popsFixed} glitch${p.popsFixed === 1 ? '' : 'es'}, smoothed ${p.bonesSmoothed} bone track${p.bonesSmoothed === 1 ? '' : 's'}.` : null,
+    jointLimits: (p) => p.changed ? `Joint limits: adjusted ${p.framesClamped} frame-bone combination${p.framesClamped === 1 ? '' : 's'} back into range.` : null,
+    posture: (p) => p.changed ? 'Posture straightened.' : null,
+    footPlant: (p) => p.changed ? 'Foot planting applied (anti-slide).' : null,
+    footLevel: (p) => p.changed ? 'Foot levelling applied.' : null,
+    grounding: (p) => p.changed ? (p.framesLifted != null ? `Grounding: lifted ${p.framesLifted} frame${p.framesLifted === 1 ? '' : 's'} that dipped below the floor.` : 'Grounding offset applied.') : null,
+    rootMotion: (p) => p.changed ? `Root motion: ${p.mode === 'inPlace' ? 'moved in place' : 'travel added from the feet'}.` : null,
+    loopRoot: (p) => p.changed ? 'Loop seam closed and the root made periodic.' : null,
+    mirror: () => 'Mirrored left/right.',
+    speed: (p) => `Speed ×${p.multiplier}${p.armMultiplier !== p.multiplier ? ` (arms ×${p.armMultiplier})` : ''}.`,
+    torsoCalm: (p) => p.changed ? 'Torso/head calming applied.' : null,
+  }
+  const reportLines = (result?.report?.passes || []).map((p) => PASS_LABELS[p.pass]?.(p)).filter(Boolean)
+
+  return (
+    <div className="mt-backdrop" onClick={() => !running && onClose()}>
+      <div className="mt-dialog" role="dialog" aria-modal="true" aria-label="Tidy Poses" onClick={(e) => e.stopPropagation()}>
+        <div className="mt-head">
+          <div>
+            <span className="mt-eyebrow">Animate</span>
+            <h2>Tidy Poses</h2>
+          </div>
+          <button className="icon-btn danger" title="Close (Esc)" aria-label="Close Tidy Poses" disabled={running} onClick={onClose}>×</button>
+        </div>
+
+        {!hasCharacter && <div className="mt-card"><p className="mt-dim">Load a character first — Tidy Poses works on the active character's own clips.</p></div>}
+
+        {hasCharacter && (
+          <>
+            <div className="mt-card">
+              <p className="mt-dim">Cleans up foot sliding, shaky jitter and floor clipping in a clip, and can turn it into a seamless loop. It never changes the original clip unless you explicitly ask it to.</p>
+              <div className="mt-grid">
+                <label className="mt-field">Clip
+                  <select value={sourceName || ''} disabled={running} onChange={(e) => setSourceName(e.target.value)}
+                    title="Which of this character's clips to clean up or loop">
+                    {clipNames.length === 0 && <option value="">No clips yet</option>}
+                    {clipNames.map((n) => <option key={n} value={n}>{n}</option>)}
+                  </select>
+                </label>
+                <label className="mt-field">Preset
+                  <select value={presetKey} disabled={running} onChange={(e) => choosePreset(e.target.value)}
+                    title="A ready-made combination of settings for a common situation — start here, then fine-tune in Advanced settings if you want to">
+                    <option value="">(custom)</option>
+                    {MOTION_TIDY_PRESET_LIST.map((p) => <option key={p.key} value={p.key}>{p.label}</option>)}
+                  </select>
+                </label>
+              </div>
+              {presetKey && <p className="mt-dim">{MOTION_TIDY_PRESETS[presetKey].description}</p>}
+            </div>
+
+            <div className="mt-card">
+              <label className="mt-toggle" title="Smooths the join so the clip can repeat forever with no visible jump">
+                <input type="checkbox" checked={settings.loop.enabled} disabled={running} onChange={(e) => toggleLoop(e.target.checked)} />
+                <span><strong>Make this a seamless loop</strong><small>Off by default. Turn this on if you want the clip to repeat forever (a walk, an idle, a dance) instead of just playing once.</small></span>
+              </label>
+            </div>
+
+            <div className="mt-card">
+              <label className="mt-toggle" title="Adds movement based on how the feet plant and move. While a foot is on the ground it's held in place, and the body is moved to follow it — so if the raw clip shows a foot sliding back, the body ends up moving forward over it instead, the way it would when you're actually walking.">
+                <input type="checkbox" checked={addMovementOn} disabled={running} onChange={(e) => toggleAddMovement(e.target.checked)} />
+                <span><strong>Add movement</strong><small>Off by default. Turn this on for a clip that walks (or moves its feet) on the spot with little or no travel — it works out realistic forward movement from the footsteps themselves. Combined with the loop above, the travel carries over each time it repeats instead of being flattened out.</small></span>
+              </label>
+              <label className="mt-toggle" style={{ marginTop: 8 }} title="The opposite of Add movement: drops any existing forward/sideways travel so the clip plays on the spot, keeping only the up-and-down bob.">
+                <input type="checkbox" checked={removeMovementOn} disabled={running} onChange={(e) => toggleRemoveMovement(e.target.checked)} />
+                <span><strong>Remove movement</strong><small>Off by default. Turn this on if the clip already travels and you want it to stay in one spot instead — the character's own footwork is untouched.</small></span>
+              </label>
+            </div>
+
+            <details className="mt-details">
+              <summary>Advanced settings</summary>
+              <p className="mt-dim">The preset above already sets these sensibly — only change them if you know what you're after. Defaults are safe: an already-clean clip should come out almost unchanged.</p>
+
+              <p className="mt-subhead">Clean up</p>
+              <div className="mt-grid">
+                <label className="mt-field">Facing
+                  <select value={settings.facing.mode} disabled={running} onChange={(e) => patch('facing', { enabled: e.target.value !== 'keep', mode: e.target.value })}
+                    title="Which way the character faces afterwards. Turns the WHOLE clip together — never just one limb.">
+                    <option value="keep">Keep as is</option>
+                    <option value="forward">Face forward</option>
+                    <option value="travel">Face the direction it travels</option>
+                    <option value="straighten">Straighten drift (keep turns, remove slow wander)</option>
+                  </select>
+                </label>
+                <label className="mt-field">Smoothing
+                  <select value={settings.smoothing.level} disabled={running}
+                    onChange={(e) => patch('smoothing', { enabled: e.target.value !== 'off', level: e.target.value })}
+                    title="Removes small shaky jitter. Higher settings smooth more, but can soften fast, deliberate moves too — see 'Velocity-aware' below.">
+                    <option value="off">Off</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option>
+                  </select>
+                </label>
+                <label className="mt-field">Grounding
+                  <select value={settings.grounding.mode} disabled={running} onChange={(e) => patch('grounding', { enabled: e.target.value !== 'off', mode: e.target.value })}
+                    title="Keeps the character from floating above or sinking into the floor. 'Lift only' is the gentlest option and usually the best choice.">
+                    <option value="off">Off</option>
+                    <option value="liftOnly">Lift only frames below the floor</option>
+                    <option value="natural">Natural (one offset, keeps its own bob)</option>
+                    <option value="strict">Strict (every frame exactly on the floor)</option>
+                  </select>
+                </label>
+                <label className="mt-field">Root motion
+                  <select value={settings.rootMotion.mode} disabled={running} onChange={(e) => patch('rootMotion', { enabled: e.target.value !== 'keep', mode: e.target.value })}
+                    title="What happens to the character's forward travel. 'In place' removes it — handy before making a walk loop. 'Add travel from the feet' works out real movement from the footsteps to fix sliding.">
+                    <option value="keep">Keep travel as-is</option>
+                    <option value="inPlace">In place (no travel)</option>
+                    <option value="addFromFeet">Add travel from the feet</option>
+                  </select>
+                </label>
+              </div>
+
+              <div className="mt-row">
+                <label className="mt-check" title="Tries to only smooth the shaky parts, leaving fast, deliberate moves (a punch, a kick) alone">
+                  <input type="checkbox" checked={settings.smoothing.velocityAware} disabled={running || settings.smoothing.level === 'off'}
+                    onChange={(e) => patch('smoothing', { velocityAware: e.target.checked })} />
+                  <span>Velocity-aware smoothing</span>
+                </label>
+                <label className="mt-check" title="Fixes single-frame glitches — a frame that jumps away from its neighbours and right back, usually mocap noise">
+                  <input type="checkbox" checked={settings.smoothing.removePops} disabled={running}
+                    onChange={(e) => patch('smoothing', { removePops: e.target.checked })} />
+                  <span>Remove single-frame glitches</span>
+                </label>
+                <label className="mt-check" title="Gently pulls elbows, knees and fingers back into a natural range and fixes 180° flips. Leaves an already-natural pose alone.">
+                  <input type="checkbox" checked={settings.jointLimits.enabled} disabled={running}
+                    onChange={(e) => patch('jointLimits', { enabled: e.target.checked })} />
+                  <span>Joint limits</span>
+                </label>
+                <label className="mt-check" title="Straightens a forward lean or backward arch in the spine">
+                  <input type="checkbox" checked={settings.posture.enabled} disabled={running}
+                    onChange={(e) => patch('posture', { enabled: e.target.checked, uprightPct: e.target.checked ? (settings.posture.uprightPct || 0.3) : 0 })} />
+                  <span>Posture</span>
+                </label>
+              </div>
+
+              <p className="mt-subhead">Feet</p>
+              <div className="mt-row">
+                <label className="mt-check" title="Stops a planted foot sliding around while it's on the ground">
+                  <input type="checkbox" checked={settings.footPlant.enabled} disabled={running}
+                    onChange={(e) => patch('footPlant', { enabled: e.target.checked })} />
+                  <span>Foot planting (anti-slide)</span>
+                </label>
+                <label className="mt-check" title="Keeps a planted foot's sole flat on the floor instead of tipped on its toe or heel">
+                  <input type="checkbox" checked={settings.footLevel.enabled} disabled={running}
+                    onChange={(e) => patch('footLevel', { enabled: e.target.checked })} />
+                  <span>Foot levelling</span>
+                </label>
+              </div>
+              <div className="mt-grid">
+                <label className="mt-field">Foot plant strength
+                  <input type="range" min="0" max="1" step="0.05" value={settings.footPlant.strength} disabled={running || !settings.footPlant.enabled}
+                    title="How firmly to hold the foot in place — 1 is fully locked, lower values blend it with the original motion"
+                    onChange={(e) => patch('footPlant', { strength: +e.target.value })} />
+                </label>
+                <label className="mt-field">Foot level strength
+                  <input type="range" min="0" max="1" step="0.05" value={settings.footLevel.strength} disabled={running || !settings.footLevel.enabled}
+                    title="How strongly to flatten the sole, same idea as the foot planting strength"
+                    onChange={(e) => patch('footLevel', { strength: +e.target.value })} />
+                </label>
+                <label className="mt-field">Posture amount
+                  <input type="range" min="0" max="1" step="0.05" value={settings.posture.uprightPct} disabled={running || !settings.posture.enabled}
+                    title="How much to straighten the spine — 0 leaves it alone, 1 makes it fully upright"
+                    onChange={(e) => patch('posture', { uprightPct: +e.target.value })} />
+                </label>
+                <label className="mt-field">Travel speed ×
+                  <input type="number" min="0.1" max="5" step="0.1" value={settings.rootMotion.speedMultiplier} disabled={running || settings.rootMotion.mode !== 'addFromFeet'}
+                    title="Speeds up or slows down the travel worked out from the footsteps, without changing the footstep timing itself"
+                    onChange={(e) => patch('rootMotion', { speedMultiplier: +e.target.value || 1 })} />
+                </label>
+              </div>
+              <button className="btn secondary" disabled={running} onClick={() => {
+                resetSection('facing'); resetSection('smoothing'); resetSection('jointLimits'); resetSection('posture')
+                resetSection('footPlant'); resetSection('footLevel'); resetSection('grounding'); resetSection('rootMotion')
+              }}>Reset clean-up settings</button>
+
+              <p className="mt-subhead">Loop (only used when "Make this a seamless loop" above is on)</p>
+              <label className="mt-check" title="By default the WHOLE clip becomes the loop. Turn this on to instead search for a shorter, better-matching loop inside it — useful for a longer, non-looping capture, but can occasionally lock onto a short coincidentally-similar pair of poses in very repetitive motion (check the result).">
+                <input type="checkbox" checked={settings.loop.findBest} disabled={running || !settings.loop.enabled}
+                  onChange={(e) => patch('loop', { findBest: e.target.checked })} />
+                <span>Automatically find the best loop point (instead of using the whole clip)</span>
+              </label>
+              <div className="mt-grid">
+                <label className="mt-field">Seam method
+                  <select value={settings.loop.method} disabled={running || !settings.loop.enabled} onChange={(e) => patch('loop', { method: e.target.value })}
+                    title="How the end of the clip joins back to the start. Crossfade blends just the two ends — smooth and usually fine. Average repeated cycles uses every real repeat already in the clip to build one clean cycle, smoother for a clip (like a jog) that already loops a few times on its own, but shrinks the result to one cycle's length. Ping-pong (play forward then backward) always works, but doubles the length and reverses on the way back.">
+                    <option value="crossfade">Crossfade</option>
+                    <option value="phaseAverage">Average repeated cycles (smoothest if the clip already repeats)</option>
+                    <option value="pingpong">Ping-pong (simple fallback)</option>
+                  </select>
+                </label>
+                <label className="mt-field">Blend frames
+                  <input type="number" min="1" max="60" value={settings.loop.blendFrames} disabled={running || !settings.loop.enabled || settings.loop.method === 'pingpong'}
+                    title="How many frames to blend across the join. More frames hide a bigger mismatch but soften more of the ending."
+                    onChange={(e) => patch('loop', { blendFrames: Math.max(1, +e.target.value || 12) })} />
+                </label>
+                <label className="mt-field">Root in the loop
+                  <select value={settings.loop.mode} disabled={running || !settings.loop.enabled} onChange={(e) => patch('loop', { mode: e.target.value })}
+                    title="What happens to the character's travel across the loop. 'In place' is the safest default for a loop that repeats in one spot.">
+                    <option value="inPlace">In place</option>
+                    <option value="perCycleOffset">Keep travel as a per-cycle offset</option>
+                    <option value="resetAtSeam">Reset at the seam</option>
+                  </select>
+                </label>
+                <label className="mt-field">Repeat count
+                  <input type="number" min="1" max="20" value={settings.loop.repeat} disabled={running || !settings.loop.enabled}
+                    title="How many times to repeat the loop in the saved clip. Leave at 1 if a game or engine will loop it itself."
+                    onChange={(e) => patch('loop', { repeat: Math.max(1, +e.target.value || 1) })} />
+                </label>
+                <label className="mt-field">Minimum loop length (s)
+                  <input type="number" min="0.1" step="0.1" value={settings.loop.minLoopSec} disabled={running || !settings.loop.enabled || !settings.loop.findBest}
+                    title="The shortest section of the clip the search is allowed to consider — keep this reasonably high for repetitive motion (dance, idle fidgeting), or it can find a short coincidentally-similar pair of poses instead of a real loop"
+                    onChange={(e) => patch('loop', { minLoopSec: +e.target.value || 1 })} />
+                </label>
+                <label className="mt-field">Maximum loop length (s)
+                  <input type="number" min="0.1" step="0.1" value={settings.loop.maxLoopSec ?? ''} placeholder="whole clip" disabled={running || !settings.loop.enabled || !settings.loop.findBest}
+                    title="The longest section of the clip the search is allowed to consider. Leave blank to allow up to the whole clip."
+                    onChange={(e) => patch('loop', { maxLoopSec: e.target.value === '' ? null : +e.target.value || null })} />
+                </label>
+              </div>
+              <p className="mt-dim">With "Automatically find the best loop point" off (the default), the whole clip becomes the loop. With it on, the loop point is searched for within the bounds above. Picking it by hand (numeric or by dragging markers) needs a live scrubber — not wired up yet, see README.</p>
+              <button className="btn secondary" disabled={running} onClick={() => resetSection('loop')}>Reset loop settings</button>
+
+              <p className="mt-subhead">Adjust</p>
+              <div className="mt-row">
+                <label className="mt-check" title="Flips the whole clip left ↔ right">
+                  <input type="checkbox" checked={settings.mirror.enabled} disabled={running} onChange={(e) => patch('mirror', { enabled: e.target.checked })} />
+                  <span>Mirror left ↔ right</span>
+                </label>
+                <label className="mt-check" title="Speeds up or slows down the whole clip">
+                  <input type="checkbox" checked={settings.speed.enabled} disabled={running} onChange={(e) => patch('speed', { enabled: e.target.checked })} />
+                  <span>Speed</span>
+                </label>
+                <label className="mt-check" title="Tones down an exaggerated spine or head movement — the arms and head still end up facing the same way in the world">
+                  <input type="checkbox" checked={settings.torsoCalm.enabled} disabled={running}
+                    onChange={(e) => patch('torsoCalm', { enabled: e.target.checked, spineLeanPct: e.target.checked ? (settings.torsoCalm.spineLeanPct || 0.3) : 0 })} />
+                  <span>Torso / head calming</span>
+                </label>
+              </div>
+              {settings.speed.enabled && (
+                <div className="mt-grid">
+                  <label className="mt-field">Speed ×
+                    <input type="number" min="0.25" max="4" step="0.05" value={settings.speed.multiplier} disabled={running}
+                      title="2 plays twice as fast (half the length); 0.5 plays at half speed (double the length)"
+                      onChange={(e) => patch('speed', { multiplier: +e.target.value || 1 })} />
+                  </label>
+                  <label className="mt-check" style={{ alignSelf: 'end' }} title="Lets the arms keep swinging at their own speed while the legs speed up or slow down — stops a sped-up walk looking like frantic arm-flapping">
+                    <input type="checkbox" checked={settings.speed.armLegSeparate} disabled={running}
+                      onChange={(e) => patch('speed', { armLegSeparate: e.target.checked })} />
+                    <span>Slow the arms separately from the legs</span>
+                  </label>
+                  {settings.speed.armLegSeparate && (
+                    <label className="mt-field">Arm speed ×
+                      <input type="number" min="0.25" max="4" step="0.05" value={settings.speed.armMultiplier} disabled={running}
+                        title="The arms' own speed multiplier, independent of the legs above"
+                        onChange={(e) => patch('speed', { armMultiplier: +e.target.value || 1 })} />
+                    </label>
+                  )}
+                </div>
+              )}
+              {settings.torsoCalm.enabled && (
+                <div className="mt-grid">
+                  <label className="mt-field">Spine side-lean
+                    <input type="range" min="0" max="1" step="0.05" value={settings.torsoCalm.spineLeanPct} disabled={running}
+                      title="How much to reduce the spine's side-to-side lean — 0 leaves it alone, 1 removes almost all of it"
+                      onChange={(e) => patch('torsoCalm', { spineLeanPct: +e.target.value })} />
+                  </label>
+                  <label className="mt-field">Spine twist
+                    <input type="range" min="0" max="1" step="0.05" value={settings.torsoCalm.spineTwistPct} disabled={running}
+                      title="How much to reduce the spine's twisting — 0 leaves it alone, 1 removes almost all of it"
+                      onChange={(e) => patch('torsoCalm', { spineTwistPct: +e.target.value })} />
+                  </label>
+                  <label className="mt-field">Head turn
+                    <input type="range" min="0" max="1" step="0.05" value={settings.torsoCalm.headTurnPct} disabled={running}
+                      title="How much to reduce how far the head turns — 0 leaves it alone, 1 removes almost all of it"
+                      onChange={(e) => patch('torsoCalm', { headTurnPct: +e.target.value })} />
+                  </label>
+                  <label className="mt-field">Head tilt
+                    <input type="range" min="0" max="1" step="0.05" value={settings.torsoCalm.headTiltPct} disabled={running}
+                      title="How much to reduce how far the head tilts — 0 leaves it alone, 1 removes almost all of it"
+                      onChange={(e) => patch('torsoCalm', { headTiltPct: +e.target.value })} />
+                  </label>
+                </div>
+              )}
+              <p className="mt-dim">Symmetrise, limb exaggeration, trim/reverse/hold and ease-in/out aren't wired up yet — see README.</p>
+
+              <p className="mt-subhead">Other</p>
+              <div className="mt-grid">
+                <label className="mt-field">Working fps
+                  <input type="number" min="1" max="120" value={settings.fps} disabled={running}
+                    title="How many samples per second to process at. 30 works for almost everything — only change this if you know your clip needs a different rate."
+                    onChange={(e) => setSettings((s) => ({ ...s, fps: Math.max(1, Math.min(120, +e.target.value || 30)) }))} />
+                </label>
+              </div>
+              <p className="mt-dim">Works on the whole clip. Picking a sub-range and stitching several ranges together are not wired up yet — see README.</p>
+
+              <details className="mt-order">
+                <summary>What happens, and in what order</summary>
+                <ol>{ORDER_STEPS.map((s) => <li key={s}>{s}</li>)}</ol>
+              </details>
+            </details>
+
+            <div className="mt-card">
+              <h3>Run &amp; save</h3>
+              <div className="mt-row">
+                {!running && <button className="btn" disabled={!sourceName} title="Processes the clip with the settings above — doesn't change or save anything yet" onClick={onRun}>Run (Enter)</button>}
+                {running && <span className="mt-dim">Processing…</span>}
+              </div>
+
+              {error && <div className="mt-err" role="alert">{error}</div>}
+
+              {result && (
+                <div className="mt-report">
+                  {reportLines.length > 0
+                    ? <ul>{reportLines.map((line, i) => <li key={i}>{line}</li>)}</ul>
+                    : <p className="mt-dim">Nothing needed changing — this clip already came out clean.</p>}
+                  {result.warnings.length > 0 && (
+                    <ul>{result.warnings.map((w, i) => <li key={i} className="mt-warn">{w}</li>)}</ul>
+                  )}
+                  <div className="mt-grid">
+                    <label className="mt-field">Output clip name
+                      <input type="text" value={outputName} title="The name for the saved result" onChange={(e) => setOutputName(e.target.value)} />
+                    </label>
+                  </div>
+                  <div className="mt-row">
+                    <label className="mt-check" title={sourceIsBaked ? "Clips built into the model file can't be replaced — save as new instead" : 'Overwrites the source clip instead of creating a new one (asks you to confirm first)'}>
+                      <input type="checkbox" checked={replaceOriginal} disabled={sourceIsBaked} onChange={(e) => setReplaceOriginal(e.target.checked)} />
+                      <span>Replace the original (with confirmation)</span>
+                    </label>
+                  </div>
+                  <div className="mt-row">
+                    <button className="btn" title="Saves the result as a new clip (or replaces the original, if checked above) and selects it so you can play it right away" onClick={onSave}>{replaceOriginal ? 'Replace original' : 'Save as new clip'}</button>
+                  </div>
+                  {notice && <p className="mt-ok">{notice}</p>}
+                </div>
+              )}
+              <p className="mt-dim">Non-destructive: the source clip is never touched until you explicitly choose to replace it. Saving selects the result as the active clip so you can play/scrub it right away.</p>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  )
+}

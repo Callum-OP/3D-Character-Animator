@@ -57,6 +57,9 @@ export default function HelpOverlay() {
                 moment. Pick a shape key from the <b>Shape key…</b> drop-down to
                 set it with a slider. In <b>Manage clips</b>, choose the whole
                 body or above or below the hips for a mirrored continuation.
+                If a clip has sliding feet, shaky jitter or floor clipping, open{' '}
+                <b>Tools ▸ Tidy Poses…</b> to clean it up, and optionally turn it
+                into a seamless loop.
               </li>
               <li>
                 <b>Build the scene (optional).</b> In <b>Scene</b>, the Objects tab

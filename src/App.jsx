@@ -15,6 +15,7 @@ import ViewPanel from './panels/ViewPanel.jsx'
 import HelpOverlay from './panels/HelpOverlay.jsx'
 import AutoRiggerDialog from './panels/AutoRiggerDialog.jsx'
 import PoseFinderPanel from './panels/PoseFinderPanel.jsx'
+import MotionTidyPanel from './panels/MotionTidyPanel.jsx'
 import CloseGuard from './panels/CloseGuard.jsx'
 import PoseLibrary from './panels/PoseLibrary.jsx'
 import Accordion from './panels/Accordion.jsx'
@@ -77,6 +78,7 @@ class AppErrorBoundary extends Component {
 function AppInner() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [poseFinderOpen, setPoseFinderOpen] = useState(false)
+  const [motionTidyOpen, setMotionTidyOpen] = useState(false)
   const toggleHelp = useStore((s) => s.toggleHelp)
   const mode = useStore((s) => s.mode)
   const modelInfo = useStore((s) => s.modelInfo)
@@ -95,7 +97,11 @@ function AppInner() {
   return (
     <div className="app-shell">
       <CloseGuard />
-      <TitleBar onOpenSettings={() => setSettingsOpen(true)} onOpenPoseFinder={() => setPoseFinderOpen(true)} />
+      <TitleBar
+        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenPoseFinder={() => setPoseFinderOpen(true)}
+        onOpenMotionTidy={() => setMotionTidyOpen(true)}
+      />
       <div className={'app' + (settingsOpen ? ' settings-is-open' : '')}>
         <Viewport />
       <aside className="sidebar">
@@ -183,6 +189,7 @@ function AppInner() {
         </Accordion>
       </aside>
       {poseFinderOpen && <PoseFinderPanel onClose={() => setPoseFinderOpen(false)} />}
+      {motionTidyOpen && <MotionTidyPanel onClose={() => setMotionTidyOpen(false)} />}
       {settingsOpen && (
         <div className="settings-backdrop" onClick={() => setSettingsOpen(false)}>
           <aside

@@ -76,7 +76,7 @@ function RichItem({ title, desc, onClick, disabled, tip }) {
 // opening from here and saving from the sidebar (or vice versa) stay in
 // sync — there's only one place that actually owns the file I/O. Likewise
 // video export shares exportShot.js with the Export panel.
-export default function TitleBar({ onOpenSettings, onOpenPoseFinder }) {
+export default function TitleBar({ onOpenSettings, onOpenPoseFinder, onOpenMotionTidy }) {
   const [openMenu, setOpenMenu] = useState(null) // 'file' | 'edit' | 'animation' | 'tools' | 'help' | null
   const [fileView, setFileView] = useState('root') // 'root' | 'import' | 'export'
   const [animView, setAnimView] = useState('root') // 'root' | 'clips' | 'speed'
@@ -791,6 +791,11 @@ export default function TitleBar({ onOpenSettings, onOpenPoseFinder }) {
                 title="Pose Finder…"
                 desc={poseFinderAvailable ? 'Turn a video into a mocap clip' : 'Turn a video into a mocap clip · desktop app only'}
                 onClick={() => { setOpenMenu(null); onOpenPoseFinder?.() }}
+              />
+              <RichItem
+                title="Tidy Poses…"
+                desc="Clean up foot slide, jitter and floor clipping, and turn a clip into a seamless loop"
+                onClick={() => { setOpenMenu(null); onOpenMotionTidy?.() }}
               />
               <div className="titlebar-dropdown-sep" />
               <div className="titlebar-dropdown-label">Rigging</div>

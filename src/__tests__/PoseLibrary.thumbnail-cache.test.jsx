@@ -22,6 +22,7 @@ vi.mock('three', async (importOriginal) => ({
 }))
 vi.mock('three/examples/jsm/loaders/GLTFLoader.js', () => ({
   GLTFLoader: class {
+    register() { return this } // loadModel.js registers the specular-glossiness extension on load
     load(_url, onLoad) { queueMicrotask(() => onLoad({ scene: new THREE.Group() })) }
   },
 }))

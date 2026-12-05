@@ -39,6 +39,12 @@ mocap retargeting, allows mesh-level edits for accessories and clothing, and add
   body part and side, manually correct any mapping in the mapping editor, and
   retarget motion onto the loaded rig. Converted clips can be applied as a pose or
   baked into editable keyframes.
+- **Tidy Poses** (Tools menu) — clean up a clip's foot sliding, shaky jitter,
+  floor clipping and over-rotated joints, and optionally turn it into a
+  seamless loop. Works on any of the active character's clips (baked,
+  imported, or mocap-retargeted); the source clip is only changed if you
+  explicitly choose to replace it. Saving selects the result as the active
+  clip so you can play/scrub it immediately from the Animate panel.
 - **Scene props and layout** — add backgrounds and props from `.glb`, `.gltf`, or
   `.fbx`, arrange them in the scene, move/rotate/scale them, select multiple
   objects together, and save/load scene layouts. Props can follow a character
@@ -218,6 +224,13 @@ Vite build sets `base: '/3D-Character-Animator/'` (see `vite.config.js`). Local
    estimation. BVH is sampled at
    the export frame rate and carries root translation and joint rotations,
    not animated scale or non-root joint translation.
+   From the title bar's **Tools** menu, **Tidy Poses…** cleans up foot
+   sliding, jitter and floor clipping on any of the character's clips, and
+   can turn one into a seamless loop. Pick a clip and a preset (or leave
+   everything at its default — it's safe to run as-is), hit **Run** to see
+   a plain-language summary of what changed, then **Save as new clip**
+   (the original is left alone) or tick **Replace the original** to
+   overwrite it instead, with a confirmation first.
 8. Switch to **Mesh** mode (toolbar or key `3`) to adjust individual parts: click
    a part in the viewport or the **Parts** list, drag the gizmo (`W` move /
    `E` rotate / `R` resize) or type exact values, and **Key part** to animate it

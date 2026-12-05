@@ -1583,7 +1583,7 @@ export default function AnimationPanel() {
       (gotRoot
         ? `Baked ${Object.keys(res.tracks).length} moving track(s) to keyframes, plus its original movement (${res.root.length} root key(s)) — it'll still walk forward.`
         : preserveMotion
-          ? `Baked ${Object.keys(res.tracks).length} moving track(s) to keyframes. No root/hip travel was found in this clip to carry over.`
+        ? `Baked ${Object.keys(res.tracks).length} moving track(s) to keyframes. No root/hip travel was found in this clip to carry over.`
           : `Baked ${Object.keys(res.tracks).length} moving track(s) to keyframes.`),
     )
   }
