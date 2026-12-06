@@ -215,6 +215,24 @@ describe('exportAnimationBVH', () => {
     expect(first).not.toBe(last)
   })
 
+  it('bakes a playback speed into the file only when asked, keeping the frame rate', () => {
+    initAnimation(refs)
+    setAnimationModel(buildFakeModel(), 'test-char')
+    selectClip('Walk')
+    const emptyAnimData = { tracks: {}, root: [], meshes: {}, cameras: {}, cuts: [], morphs: {}, lights: {} }
+    const frames = (text) => Number(text.match(/Frames:\s*(\d+)/)[1])
+    const frameTime = (text) => Number(text.match(/Frame Time:\s*([\d.]+)/)[1])
+    const normal = exportAnimationBVH(emptyAnimData, 24, 1, 'Walk', 'clip')
+    const fast = exportAnimationBVH(emptyAnimData, 24, 1, 'Walk', 'clip', { speed: 2 })
+    const slow = exportAnimationBVH(emptyAnimData, 24, 1, 'Walk', 'clip', { speed: 0.5 })
+    expect(frames(normal)).toBe(25) // 1s at 24fps
+    expect(frames(fast)).toBe(13) // half as long
+    expect(frames(slow)).toBe(49) // twice as long
+    for (const t of [normal, fast, slow]) expect(frameTime(t)).toBeCloseTo(1 / 24, 6)
+    const last = (t) => t.trim().split('\n').pop()
+    expect(last(fast)).toBe(last(normal)) // still ends on the clip's last frame
+  })
+
   it('keeps left/right leg motion on the correct side (no swap)', () => {
     initAnimation(refs)
     const model = buildFakeModel()

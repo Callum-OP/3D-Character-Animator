@@ -2337,6 +2337,8 @@ function applyRootAt(keys, t, obj) {
 // re-importing round-trips. Single-root skeletons only; the root joint's
 // position channels carry the character's world motion.
 // opts.inPlace: the clip is exported the way it plays with "remove built-in movement" on.
+// opts.speed: bake a playback speed into the file (2 = twice as fast, so half as long), still at `fps` frames a
+// second. Left out (or 1) the file keeps the animation's own timing.
 export function exportAnimationBVH(animData, fps, duration, clipName, playbackSource, opts = {}) {
   if (!a.model || !a.model.bones || a.model.bones.length === 0) return null
   const bones = a.model.bones
@@ -2402,12 +2404,15 @@ export function exportAnimationBVH(animData, fps, duration, clipName, playbackSo
   const groundMorphs = hasMorphKeys(groundData?.morphs) ? sortMorphTracks(groundData.morphs) : null
   const savedMeshes = groundMeshes ? getMeshPlaybackSnapshot() : null
   const savedMorphs = groundMorphs ? getMorphPlaybackSnapshot(groundMorphs) : null
-  const numFrames = Math.max(2, Math.round(totalDuration * fps) + 1)
-  const frameTime = totalDuration / (numFrames - 1)
+  const speed = Number(opts.speed) > 0 ? Number(opts.speed) : 1
+  const outDuration = totalDuration / speed
+  const numFrames = Math.max(2, Math.round(outDuration * fps) + 1)
+  const frameTime = outDuration / (numFrames - 1) // seconds between frames in the file
+  const sampleStep = totalDuration / (numFrames - 1) // animation time between those frames
   const frames = []
   let frame0RootWorldQuat = null
   for (let f = 0; f < numFrames; f++) {
-    const t = f * frameTime
+    const t = f * sampleStep
     mixer.setTime(t)
     if (rootKeys.length) applyRootAt(rootKeys, t, a.model.root)
     if (groundMeshes) sampleMeshTracks(groundMeshes, t)

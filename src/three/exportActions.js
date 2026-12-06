@@ -74,14 +74,22 @@ export async function saveFramesZip(name = 'render', onProgress) {
 }
 
 // The current animation as a .bvh file.
-export function saveBVH(name = 'render') {
+// `applySpeed`: bake the Animate panel's playback speed into the file. Left out, the Export panel's
+// "Apply playback speed" setting decides; off, the file keeps the original timing.
+export function saveBVH(name = 'render', { applySpeed } = {}) {
   const s = useStore.getState()
+  if (applySpeed === undefined) applySpeed = !!s.exportBvhApplySpeed
+  const speed = applySpeed && Number(s.speed) > 0 ? Number(s.speed) : 1
   const text = exportAnimationBVH(s.animData, s.animFps, s.animDuration, s.activeClipName, s.playbackSource, {
     inPlace: s.removeClipMovement,
+    speed,
   })
   if (!text) return { ok: false, message: 'Nothing to export — make an in-app animation first.' }
   download(new Blob([text], { type: 'text/plain' }), `${name}.bvh`)
-  return { ok: true, message: 'Animation exported as .bvh.' }
+  return {
+    ok: true,
+    message: speed !== 1 ? `Animation exported as .bvh at ${speed}× speed.` : 'Animation exported as .bvh.',
+  }
 }
 
 // The whole scene as a 3D file. Pose / look / combine follow the Export panel's defaults unless given.

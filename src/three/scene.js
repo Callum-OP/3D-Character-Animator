@@ -1514,6 +1514,7 @@ export function playAllCharacters({ loop, speed, stopAtFirstClipEnd = false } = 
   let started = 0
   let maxDuration = 0
   let minDuration = Infinity
+  const transports = {}
   for (const id of store.characterOrder) {
     if (!state.characters.has(id)) continue
     const c = id === uiActiveId ? store : store.characters[id]
@@ -1530,15 +1531,44 @@ export function playAllCharacters({ loop, speed, stopAtFirstClipEnd = false } = 
         started++
         maxDuration = Math.max(maxDuration, durSec)
         minDuration = Math.min(minDuration, durSec)
+        transports[id] = { playback: 'playing', currentTime: getCurrentTime(), duration: durSec }
       }
     }
   }
   setActiveAnimationCharacter(uiActiveId) // restore whichever character the UI is focused on
   if (started > 0) {
+    syncCharacterTransports(transports)
     useStore.setState({ playback: 'playing' })
     requestRender()
   }
   return { started, maxDuration, minDuration: started ? minDuration : 0 }
+}
+
+// Write each character's own transport state (playback, playhead and, for a keyframe edit, the insert point) after
+// an "All animation" action, so every character's individual timeline shows where Play all / Stop all / the shared
+// scrubber left it. The focused character lives in the flat store fields, every other one in `characters[id]`
+// (it is loaded from there when it's selected). `updates` maps id → partial fields.
+function syncCharacterTransports(updates) {
+  const ids = Object.keys(updates)
+  if (!ids.length) return
+  useStore.setState((s) => {
+    const patch = {}
+    let characters = null
+    for (const id of ids) {
+      const u = updates[id]
+      if (id === s.activeCharacterId) {
+        Object.assign(patch, u)
+        if ('currentTime' in u && s.playbackSource === 'edit') patch.insertTime = u.currentTime
+      } else if (s.characters[id]) {
+        characters = characters || { ...s.characters }
+        const next = { ...characters[id], ...u }
+        if ('currentTime' in u && next.playbackSource === 'edit') next.insertTime = u.currentTime
+        characters[id] = next
+      }
+    }
+    if (characters) patch.characters = characters
+    return patch
+  })
 }
 
 // --- All-animation timeline ---------------------------------------------------
@@ -1608,6 +1638,7 @@ export function scrubAllTimeline(t) {
   const uiActiveId = state.activeCharacterId
   let any = false
   let uiTime = null
+  const transports = {}
   for (const id of store.characterOrder) {
     if (!state.characters.has(id)) continue
     const c = id === uiActiveId ? store : store.characters[id]
@@ -1624,8 +1655,10 @@ export function scrubAllTimeline(t) {
     scrub(at)
     any = true
     if (id === uiActiveId) uiTime = at
+    transports[id] = { playback: 'paused', currentTime: at }
   }
   setActiveAnimationCharacter(uiActiveId)
+  syncCharacterTransports(transports)
   if (objectKeysExist(store) || standaloneCameraLightKeysExist(store)) {
     if (store.objectAnimPlaying) pauseObjectAnimation()
     else if (!isObjectAnimationPaused()) {
@@ -1700,12 +1733,15 @@ export function pauseAllCharacters() {
   globalClock = false
   const store = useStore.getState()
   const uiActiveId = state.activeCharacterId
+  const transports = {}
   for (const id of store.characterOrder) {
     if (!state.characters.has(id)) continue
     setActiveAnimationCharacter(id)
     pause()
+    if (hasActiveAction()) transports[id] = { playback: 'paused', currentTime: getCurrentTime() }
   }
   setActiveAnimationCharacter(uiActiveId)
+  syncCharacterTransports(transports)
   useStore.setState({ playback: 'paused' })
   requestRender()
 }
@@ -1716,13 +1752,18 @@ export function resumeAllCharacters() {
   const store = useStore.getState()
   const uiActiveId = state.activeCharacterId
   let resumed = 0
+  const transports = {}
   for (const id of store.characterOrder) {
     if (!state.characters.has(id)) continue
     setActiveAnimationCharacter(id)
     if (!hasActiveAction()) continue
-    if (play()) resumed++
+    if (play()) {
+      resumed++
+      transports[id] = { playback: 'playing' }
+    }
   }
   setActiveAnimationCharacter(uiActiveId)
+  syncCharacterTransports(transports)
   if (resumed > 0) {
     useStore.setState({ playback: 'playing' })
     requestRender()
@@ -1735,13 +1776,16 @@ export function resumeAllCharacters() {
 export function stopAllCharacters() {
   const store = useStore.getState()
   const uiActiveId = state.activeCharacterId
+  const transports = {}
   for (const id of store.characterOrder) {
     if (!state.characters.has(id)) continue
     setActiveAnimationCharacter(id)
     stop()
     resetCharacterPhysics(id)
+    transports[id] = { playback: 'stopped', currentTime: 0 }
   }
   setActiveAnimationCharacter(uiActiveId)
+  syncCharacterTransports(transports)
   globalClock = false
   useStore.setState({ playback: 'stopped', currentTime: 0, globalTime: 0 })
 }

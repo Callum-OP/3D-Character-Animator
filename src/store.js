@@ -13,7 +13,7 @@ import { keyBone, keyRoot, keyTransform, replaceFlags } from './three/carryEdits
 const APP_SETTINGS_FIELDS = [
   'undoLimit', 'cameraIgnoresUndo', 'settingsVersion',
   'exportScale', 'exportImageResolution', 'exportVideoResolution', 'exportAspect',
-  'exportVideoFps', 'exportVideoQuality', 'exportVideoFormat', 'showTargetFrameRateInPreview',
+  'exportVideoFps', 'exportVideoQuality', 'exportVideoFormat', 'showTargetFrameRateInPreview', 'exportBvhApplySpeed',
   'showGrid', 'showGround', 'solidBackground', 'backgroundColor', 'shadows', 'showStats', 'showTimelineBar',
   'performanceMode', 'performanceBackgroundObjects', 'performanceLowPoly',
   'performanceResolution', 'performanceEffects', 'autoDecimate', 'importTextureLimit', 'edgeSmoothing', 'qualityPreset',
@@ -513,6 +513,7 @@ export const useStore = create((set) => ({
   showTargetFrameRateInPreview: true,
   exportVideoQuality: 'high', // 'standard' | 'high' | 'max' (sets the bitrate)
   exportVideoFormat: 'mp4', // 'mp4' (falls back to webm if unsupported) | 'webm'
+  exportBvhApplySpeed: false, // bake the Animate panel's playback speed into an exported .bvh
   recording: false, // true while capturing a video
   previewing: false, // true while playing a shot preview (no capture)
 
@@ -524,6 +525,7 @@ export const useStore = create((set) => ({
   setShowTargetFrameRateInPreview: (showTargetFrameRateInPreview) => set({ showTargetFrameRateInPreview: !!showTargetFrameRateInPreview }),
   setExportVideoQuality: (exportVideoQuality) => set({ exportVideoQuality }),
   setExportVideoFormat: (exportVideoFormat) => set({ exportVideoFormat }),
+  setExportBvhApplySpeed: (exportBvhApplySpeed) => set({ exportBvhApplySpeed: !!exportBvhApplySpeed }),
   setRecording: (recording) => set({ recording }),
   setPreviewing: (previewing) => set({ previewing }),
 

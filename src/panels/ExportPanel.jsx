@@ -100,6 +100,8 @@ export default function ExportPanel() {
   const [exportBakeLook, setExportBakeLook] = useState(false)
   // Merge each character's / object's meshes into one in the exported file (the scene itself is untouched).
   const [exportCombine, setExportCombine] = useState(false)
+  const bvhApplySpeed = useStore((s) => s.exportBvhApplySpeed)
+  const playSpeed = useStore((s) => Number(s.speed) || 1)
   const [modelFormat, setModelFormat] = useState('glb')
   // OBJ / STL / PLY have no skeleton, so their pose choice is just current or rest.
   const [staticPose, setStaticPose] = useState('current')
@@ -203,7 +205,7 @@ export default function ExportPanel() {
   }
 
   function onExportBVH() {
-    notify('mocap', saveBVH(name).message)
+    notify('mocap', saveBVH(name, { applySpeed: bvhApplySpeed }).message)
   }
 
   async function onExportModel() {
@@ -437,6 +439,19 @@ export default function ExportPanel() {
         <div className="radio-hint" style={{ marginTop: 6 }}>
           Saves the in-app animation’s skeleton motion as a .bvh, for Blender and other animation tools.
         </div>
+        <label
+          className="toggle-row"
+          style={{ marginTop: 8 }}
+          title="Bakes the Animate panel's Speed into the file: faster makes it shorter, slower makes it longer. Off keeps the animation's own timing."
+        >
+          <input type="checkbox" checked={bvhApplySpeed} onChange={(e) => st().setExportBvhApplySpeed(e.target.checked)} />
+          Apply playback speed ({playSpeed}×)
+        </label>
+        {bvhApplySpeed && playSpeed === 1 && (
+          <div className="radio-hint" style={{ marginTop: 2 }}>
+            Speed is 1×, so the file’s timing won’t change. Set it in Animate.
+          </div>
+        )}
         {status('mocap')}
       </Accordion>
 

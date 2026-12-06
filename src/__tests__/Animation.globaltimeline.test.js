@@ -118,6 +118,31 @@ describe('all-animation timeline', () => {
     expect(s.objectAnimPlaying).toBe(false)
   })
 
+  it("scrubbing moves each character's own playhead, including ones not in focus", () => {
+    useStore.setState((s) => ({
+      playbackSource: 'edit',
+      insertTime: 0,
+      characters: { ...s.characters, c1: { ...s.characters.c1, currentTime: 0, playback: 'stopped' } },
+    }))
+    // The focused character is on a keyframe edit here, so give it keys to arm.
+    useStore.setState({ animData: { ...useStore.getState().animData, root: [{ time: 0, pos: [0, 0, 0], quat: [0, 0, 0, 1] }, { time: 4, pos: [1, 0, 0], quat: [0, 0, 0, 1] }] }, animDuration: 4 })
+    scrubAllTimeline(1.5)
+    const s = useStore.getState()
+    expect(s.currentTime).toBeCloseTo(1.5, 5)
+    expect(s.insertTime).toBeCloseTo(1.5, 5) // so the Animate panel doesn't snap the playhead back
+    expect(s.characters.c1.currentTime).toBeCloseTo(1.5, 5)
+    expect(s.characters.c1.playback).toBe('paused')
+  })
+
+  it("Stop all puts every character's own playhead back to the start", () => {
+    scrubAllTimeline(1.5)
+    stopAllCharacters()
+    const s = useStore.getState()
+    expect(s.currentTime).toBe(0)
+    expect(s.characters.c1.currentTime).toBe(0)
+    expect(s.characters.c1.playback).toBe('stopped')
+  })
+
   it('Stop all returns the shared playhead to 0', () => {
     scrubAllTimeline(2)
     stopAllCharacters()
