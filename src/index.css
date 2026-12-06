@@ -16,7 +16,9 @@
   box-sizing: border-box;
 }
 
-input[type='checkbox'] {
+input[type='checkbox'],
+input[type='radio'],
+input[type='range'] {
   accent-color: var(--accent);
 }
 
@@ -1099,6 +1101,16 @@ body {
   grid-template-columns: 1fr 1fr; /* two per row — a single row overflows */
   gap: 4px 14px;
   margin-top: 10px;
+}
+
+/* A labelled dropdown takes a whole row, the select filling what the label leaves. */
+.pose-toggles-wide {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+.pose-toggles-wide select {
+  flex: 1;
+  min-width: 0;
 }
 
 /* Segmented local/world toggle */
@@ -3901,20 +3913,33 @@ body {
 }
 
 /* ---- Auto Rigger dialog ---- */
-.autorig-modal { width: min(1040px, 96vw); max-height: 94vh; overflow: auto; }
+.autorig-backdrop { position: fixed; inset: 0; z-index: 110; display: flex; align-items: center; justify-content: center; padding: 20px; background: rgba(0, 0, 0, 0.65); }
+/* Same frame as the motion tools (Pose Finder, Tidy Poses), with its own accent: a theme-coloured top edge and numbered steps. */
+.autorig-dialog { position: relative; width: 100%; max-width: 1180px; max-height: 94vh; overflow-y: auto; padding: 20px 24px 24px; border: 1px solid var(--panel-border); border-top: 3px solid var(--accent); border-radius: 12px; background: linear-gradient(180deg, rgba(255, 90, 60, 0.06), transparent 160px), var(--panel-bg); color: var(--text); }
+.autorig-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding-bottom: 14px; border-bottom: 1px solid var(--panel-border); }
+.autorig-head h2 { margin: 4px 0 0; font-size: 21px; letter-spacing: -0.01em; }
+.autorig-eyebrow { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--accent); font-weight: 600; }
+.autorig-intro { margin: 6px 0 0; max-width: 760px; color: var(--text-dim); font-size: 12.5px; line-height: 1.5; }
+.autorig-card { margin-top: 14px; padding: 14px 16px; border: 1px solid var(--panel-border); border-radius: 10px; background: var(--panel-bg-2); }
+.autorig-card h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; font-size: 14px; }
+.autorig-step { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #fff; font-size: 11px; font-weight: 700; }
+@media (max-width: 600px) {
+  .autorig-backdrop { padding: 8px; }
+  .autorig-dialog { max-height: 96vh; padding: 14px; }
+}
 .autorig-grid { display: grid; grid-template-columns: minmax(0, 1fr) 250px; gap: 12px; }
 .autorig-stage { position: relative; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .autorig-viewbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .autorig-seg { display: flex; gap: 4px; }
-.autorig-seg .btn.active { outline: 2px solid var(--accent, #ff9f1c); }
-.autorig-canvas { width: 100%; height: min(60vh, 560px); background: rgba(127, 127, 127, 0.12); border-radius: 6px; touch-action: none; cursor: crosshair; display: block; }
+.autorig-seg .btn.active { outline: 2px solid var(--accent); }
+.autorig-canvas { width: 100%; height: min(60vh, 560px); background: var(--panel-bg); border-radius: 6px; touch-action: none; cursor: crosshair; display: block; }
 .autorig-empty { position: absolute; inset: 44px 0 0 0; display: flex; align-items: center; justify-content: center; opacity: 0.7; pointer-events: none; }
 .autorig-side { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-.autorig-list { max-height: min(48vh, 440px); overflow: auto; border: 1px solid rgba(127, 127, 127, 0.3); border-radius: 6px; padding: 4px; }
+.autorig-list { max-height: min(48vh, 440px); overflow: auto; border: 1px solid var(--panel-border); background: var(--panel-bg); border-radius: 6px; padding: 4px; }
 .autorig-group { font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; opacity: 0.6; padding: 6px 6px 2px; }
 .autorig-item { display: flex; align-items: center; gap: 6px; width: 100%; text-align: left; background: none; border: 0; color: inherit; padding: 3px 6px; border-radius: 4px; cursor: pointer; font: inherit; }
 .autorig-item:hover { background: rgba(127, 127, 127, 0.15); }
-.autorig-item.active { background: rgba(255, 159, 28, 0.25); }
+.autorig-item.active { background: rgba(255, 90, 60, 0.22); }
 .autorig-dot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
 .autorig-check { display: flex; align-items: center; gap: 6px; font-size: 13px; }
 .autorig-note { font-size: 13px; opacity: 0.85; }
@@ -3922,20 +3947,37 @@ body {
 .autorig-problems { background: rgba(255, 159, 28, 0.16); }
 .autorig-error { background: rgba(255, 80, 70, 0.18); }
 .autorig-done { background: rgba(80, 200, 120, 0.18); }
-.autorig-actions { margin-top: 10px; display: flex; justify-content: flex-end; }
+.autorig-actions { margin-top: 10px; display: flex; justify-content: flex-end; gap: 10px; }
+.autorig-card .autorig-note { margin: 8px 0 0; }
+.autorig-card > h3 + .autorig-actions { margin-top: 0; }
 @media (max-width: 760px) { .autorig-grid { grid-template-columns: 1fr; } }
-.autorig-source { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 8px 0; }
+.autorig-source { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .autorig-or { opacity: 0.6; font-size: 13px; }
 .autorig-file { font-size: 12px; opacity: 0.75; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 260px; }
 .autorig-hint { position: absolute; left: 8px; bottom: 8px; font-size: 11px; opacity: 0.65; pointer-events: none; text-shadow: 0 0 4px rgba(0,0,0,0.6); }
 .autorig-estimate { margin-right: auto; font-size: 12px; opacity: 0.75; align-self: center; }
 .autorig-progress { margin-top: 10px; }
-.autorig-bar { height: 8px; border-radius: 4px; background: rgba(127, 127, 127, 0.25); overflow: hidden; }
-.autorig-bar-fill { height: 100%; background: var(--accent, #ff9f1c); transition: width 0.3s ease; }
+.autorig-bar { height: 8px; border-radius: 4px; background: var(--panel-bg); overflow: hidden; }
+.autorig-bar-fill { height: 100%; background: var(--accent); transition: width 0.3s ease; }
 .autorig-progress-text { font-size: 12px; margin-top: 4px; opacity: 0.85; }
 /* --- Pose Library --- */
 .pl-panel { position: fixed; left: 16px; top: 51px; bottom: 16px; width: min(430px, 46vw); z-index: 60; display: flex; flex-direction: column; gap: 8px; padding: 12px; background: var(--panel-bg); border: 1px solid var(--panel-border); border-radius: 12px; box-shadow: 0 8px 28px rgba(0,0,0,.45); }
-.pl-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.pl-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; cursor: move; user-select: none; touch-action: none; }
+.pl-head button { cursor: pointer; }
+.pl-head-tools { display: flex; align-items: center; gap: 4px; }
+.pl-layout-btn { width: 28px; height: 28px; display: grid; place-items: center; padding: 0; border: 1px solid transparent; border-radius: 7px; background: transparent; color: var(--text-dim); font-size: 14px; opacity: .6; }
+.pl-layout-btn:hover { opacity: 1; border-color: var(--panel-border); }
+.pl-layout-btn.active { opacity: 1; border-color: var(--accent); background: rgba(255, 90, 60, .14); }
+/* Corner grip for resizing (see useFloatingPanel.js). */
+.pl-resize { position: absolute; right: 2px; bottom: 2px; width: 16px; height: 16px; cursor: nwse-resize; touch-action: none; opacity: .45;
+  background: linear-gradient(135deg, transparent 0 55%, var(--text-dim) 55% 62%, transparent 62% 72%, var(--text-dim) 72% 79%, transparent 79%); }
+.pl-resize:hover { opacity: 1; }
+body.floating-panel-dragging { user-select: none; }
+/* Save row: name and type side by side, the save buttons level underneath. */
+.pl-save-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(110px, 38%); gap: 6px; }
+.pl-save-fields .pl-type { max-width: none; width: 100%; }
+.pl-save-actions { display: flex; gap: 6px; align-items: center; }
+.pl-save-actions > .btn { flex: 1 1 0; min-width: 0; }
 .pl-tools { display: grid; gap: 6px; }
 .pl-search { width: 100%; box-sizing: border-box; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--panel-border); background: rgba(255,255,255,.05); color: inherit; }
 .pl-preview { position: relative; flex: 0 0 min(250px, 35vh); min-height: min(250px, 35vh); overflow: hidden; border: 0; border-radius: 0; background: transparent; }

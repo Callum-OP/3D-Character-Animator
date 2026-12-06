@@ -422,11 +422,8 @@ export default function BonePanel() {
       {poseMsg && <div className="pose-msg">{poseMsg}</div>}
 
       <div className="pose-toggles">
-        <label className="toggle-row" style={{ padding: 0 }} title="Keep hip movement locked to its previous IK behaviour. When unlocked, Move bends the torso and limbs while keeping hands and feet in place where possible.">
-          <input type="checkbox" checked={lockHipMovement} onChange={(e) => setLockHipMovement(e.target.checked)} />
-          Lock hip movement
-        </label>
-        <label className="toggle-row" style={{ padding: 0 }} title="Stop the hips when the limbs reach their limit, or allow the hands and feet to follow beyond that range.">
+        {/* A dropdown needs the panel's full width: in one of the two columns it ran off the side. */}
+        <label className="toggle-row pose-toggles-wide" style={{ padding: 0 }} title="Stop the hips when the limbs reach their limit, or allow the hands and feet to follow beyond that range.">
           Hip movement
           <select
             ref={hipMovementSelectRef}
@@ -438,6 +435,10 @@ export default function BonePanel() {
             <option value="limit">Limit hip movement</option>
             <option value="follow">Let limbs follow</option>
           </select>
+        </label>
+        <label className="toggle-row" style={{ padding: 0 }} title="Keep hip movement locked to its previous IK behaviour. When unlocked, Move bends the torso and limbs while keeping hands and feet in place where possible.">
+          <input type="checkbox" checked={lockHipMovement} onChange={(e) => setLockHipMovement(e.target.checked)} />
+          Lock hip movement
         </label>
         <label
           className="toggle-row"

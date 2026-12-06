@@ -786,6 +786,13 @@ export default function TitleBar({ onOpenSettings, onOpenPoseFinder, onOpenMotio
           </button>
           {openMenu === 'tools' && (
             <div className="titlebar-dropdown titlebar-dropdown-wide" role="menu">
+              <div className="titlebar-dropdown-label">Rigging</div>
+              <RichItem
+                title="Rig a character…"
+                desc={autoRigAvailable() ? 'Add a skeleton and skin weights to a model' : 'Add a skeleton and skin weights · desktop app + Blender needed'}
+                onClick={() => { setOpenMenu(null); setAutoRiggerOpen(true) }}
+              />
+              <div className="titlebar-dropdown-sep" />
               <div className="titlebar-dropdown-label">Motion</div>
               <RichItem
                 title="Pose Finder…"
@@ -796,13 +803,6 @@ export default function TitleBar({ onOpenSettings, onOpenPoseFinder, onOpenMotio
                 title="Tidy Poses…"
                 desc="Fix foot sliding, jitter and clipping"
                 onClick={() => { setOpenMenu(null); onOpenMotionTidy?.() }}
-              />
-              <div className="titlebar-dropdown-sep" />
-              <div className="titlebar-dropdown-label">Rigging</div>
-              <RichItem
-                title="Rig a character…"
-                desc={autoRigAvailable() ? 'Add a skeleton and skin weights to a model' : 'Add a skeleton and skin weights · desktop app + Blender needed'}
-                onClick={() => { setOpenMenu(null); setAutoRiggerOpen(true) }}
               />
             </div>
           )}

@@ -245,6 +245,7 @@ function Dialog({ onClose }) {
       else if (!mod && (k === '+' || k === '=')) zoomBy(1.25)
       else if (!mod && (k === '-' || k === '_')) zoomBy(0.8)
       else if (!mod && k === '0') fitView()
+      else if (k === 'escape' && busy !== 'rigging') onClose()
       else handled = false
       if (handled) {
         e.preventDefault()
@@ -482,22 +483,33 @@ function Dialog({ onClose }) {
   const h = history.current
 
   return (
-    <div className="help-backdrop" onClick={() => !busy && onClose()}>
-      <div className="help-modal autorig-modal" onClick={(e) => e.stopPropagation()}>
-        <button className="help-close" title="Close" onClick={onClose} disabled={busy === 'rigging'}>×</button>
-        <h2>Auto Rigger</h2>
+    <div className="autorig-backdrop" onClick={() => !busy && onClose()}>
+      <div className="autorig-dialog" role="dialog" aria-label="Auto Rigger" onClick={(e) => e.stopPropagation()}>
+        <div className="autorig-head">
+          <div>
+            <span className="autorig-eyebrow">Rigging</span>
+            <h2>Auto Rigger</h2>
+            {bridge && (
+              <p className="autorig-intro">
+                Pick a model (a file, or something already in your scene), drag the markers onto its joints in the front and side views, then rig.
+                It gets a humanoid skeleton and skin weights and comes back as a normal character. Needs Blender 2.80+.
+              </p>
+            )}
+          </div>
+          <button className="icon-btn danger" title="Close" aria-label="Close Auto Rigger" onClick={onClose} disabled={busy === 'rigging'}>×</button>
+        </div>
         {!bridge ? (
-          <p className="autorig-note">
-            The Auto Rigger runs on your own computer using Blender, so it is only available in the desktop app. Install the desktop version
-            and Blender (blender.org) to use it. Nothing is uploaded anywhere.
-          </p>
+          <div className="autorig-card">
+            <p className="autorig-note">
+              The Auto Rigger runs on your own computer using Blender, so it is only available in the desktop app. Install the desktop version
+              and Blender (blender.org) to use it. Nothing is uploaded anywhere.
+            </p>
+          </div>
         ) : (
           <>
-            <p className="help-intro">
-              Pick a model (a file, or something already in your scene), drag the markers onto its joints in the front and side views, then rig.
-              It gets a humanoid skeleton and skin weights and comes back as a normal character. Needs Blender 2.80+.
-            </p>
             <input ref={inputRef} type="file" accept={MODEL_TYPES} style={{ display: 'none' }} onChange={onPickFile} />
+            <section className="autorig-card">
+            <h3><span className="autorig-step">1</span>Choose a model</h3>
             <div className="autorig-source">
               <label className="autorig-check">
                 From the scene{' '}
@@ -512,6 +524,10 @@ function Dialog({ onClose }) {
               <button className="btn secondary" onClick={() => inputRef.current?.click()} disabled={!!busy}>Choose a file…</button>
               {fileName && <span className="autorig-file">{fileName}</span>}
             </div>
+            {hadBones && <p className="autorig-note">This model already has a skeleton. It is replaced by the new one.</p>}
+            </section>
+            <section className="autorig-card">
+            <h3><span className="autorig-step">2</span>Place the joint markers</h3>
             <div className="autorig-grid">
               <div className="autorig-stage">
                 <div className="autorig-viewbar">
@@ -570,8 +586,10 @@ function Dialog({ onClose }) {
                 )}
               </div>
             </div>
-            {hadBones && <p className="autorig-note">This model already has a skeleton. It is replaced by the new one.</p>}
             {hasModel && <p className="autorig-note">Markers were placed from the shape of the mesh. Check them in both views, especially the ankles and wrists.{placeNotes.length ? ' Note: ' + placeNotes.join('; ') + '.' : ''}</p>}
+            </section>
+            <section className="autorig-card">
+            <h3><span className="autorig-step">3</span>Rig</h3>
             {problems.length > 0 && <pre className="autorig-problems">{problems.join('\n')}</pre>}
             {error && <pre className="autorig-error">{error}</pre>}
             {done && <pre className="autorig-done">{done}</pre>}
@@ -594,6 +612,7 @@ function Dialog({ onClose }) {
                 {busy === 'rigging' ? 'Rigging…' : busy === 'loading' ? 'Loading…' : 'Rig character'}
               </button>
             </div>
+            </section>
           </>
         )}
       </div>

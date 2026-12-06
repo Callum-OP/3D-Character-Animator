@@ -100,11 +100,11 @@ describe('Pose area sections use the card layout', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Body Parts' }))
     const partLabels = labels()
     expect(boneLabels.slice(0, 6)).toEqual([
-      'Lock hip movement', 'Hip movementLimit hip movementLet limbs follow', 'Snap 15°', 'Limb limits',
+      'Hip movementLimit hip movementLet limbs follow', 'Lock hip movement', 'Snap 15°', 'Limb limits',
       'Hide dangle & cloth bones', 'Highlight dangle & cloth only',
     ])
     expect(partLabels.slice(0, 6)).toEqual([
-      'Lock hip movement', 'Hip movementLimit hip movementLet limbs follow', 'Snap 15°', 'Limb limits',
+      'Hip movementLimit hip movementLet limbs follow', 'Lock hip movement', 'Snap 15°', 'Limb limits',
       'Hide dangle & cloth parts', 'Highlight dangle & cloth only',
     ])
     expect(boneLabels.indexOf('Hide helper bones')).toBe(6)
@@ -114,9 +114,9 @@ describe('Pose area sections use the card layout', () => {
   it('keeps shared toggles aligned without dangle chains', () => {
     const { container } = render(<BonePanel />)
     const labels = () => [...container.querySelectorAll('.pose-toggles > label')].map((label) => label.textContent.trim())
-    expect(labels().slice(0, 4)).toEqual(['Lock hip movement', 'Hip movementLimit hip movementLet limbs follow', 'Snap 15°', 'Limb limits'])
+    expect(labels().slice(0, 4)).toEqual(['Hip movementLimit hip movementLet limbs follow', 'Lock hip movement', 'Snap 15°', 'Limb limits'])
     fireEvent.click(screen.getByRole('button', { name: 'Body Parts' }))
-    expect(labels().slice(0, 4)).toEqual(['Lock hip movement', 'Hip movementLimit hip movementLet limbs follow', 'Snap 15°', 'Limb limits'])
+    expect(labels().slice(0, 4)).toEqual(['Hip movementLimit hip movementLet limbs follow', 'Lock hip movement', 'Snap 15°', 'Limb limits'])
   })
 
   it('pose controls and the bone list are collapsible and open by default', () => {
