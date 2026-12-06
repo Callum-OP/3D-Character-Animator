@@ -62,12 +62,16 @@ describe('polished animation presets', () => {
     }
   })
 
+  // The last frame flows into the first like any other next frame (rather than repeating it), so the jump across
+  // the loop seam just has to look like an ordinary step of the clip, not a pop.
   it('loops the sprint cleanly', () => {
     const run = sourceClip(sprint)
     for (const track of run.clip.tracks.filter((track) => track.name.endsWith('.quaternion'))) {
-      const first = new THREE.Quaternion().fromArray(track.values, 0)
-      const last = new THREE.Quaternion().fromArray(track.values, track.values.length - 4)
-      expect(first.angleTo(last)).toBeLessThan(0.001)
+      const at = (i) => new THREE.Quaternion().fromArray(track.values, i * 4)
+      const count = track.values.length / 4
+      let largestStep = 0
+      for (let i = 1; i < count; i++) largestStep = Math.max(largestStep, at(i).angleTo(at(i - 1)))
+      expect(at(0).angleTo(at(count - 1)), track.name).toBeLessThanOrEqual(Math.max(largestStep * 1.5, 0.01))
     }
   })
 })
