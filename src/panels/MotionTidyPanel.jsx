@@ -3,11 +3,12 @@ import './MotionTidy.css'
 import { useStore } from '../store.js'
 import { confirmDialog } from '../dialogs.js'
 import { getCurrentModel } from '../three/scene.js'
-import { findClip, buildEditClip, addGeneratedClip, renameClip, removeClip, selectClip, getClipInPlacePreference } from '../three/animation.js'
+import { findClip, buildEditClip, addGeneratedClip, renameClip, removeClip, selectClip } from '../three/animation.js'
 import { adoptClipKeys } from '../three/clipSwitch.js'
 import { buildSkeleton } from '../three/motionTidy/skeleton.js'
 import { runPipeline } from '../three/motionTidy/pipeline.js'
 import { MOTION_TIDY_PRESET_LIST, MOTION_TIDY_PRESETS } from '../three/motionTidy/presets.js'
+import EditableValue from './EditableValue.jsx'
 
 // Bumped from v1: that version's default for loop.maxLoopSec was a flat 4
 // seconds, which silently capped the loop search on anything longer and cut
@@ -28,11 +29,15 @@ function defaultSettings() {
     facing: { enabled: false, mode: 'keep' },
     smoothing: { enabled: false, level: 'off', velocityAware: true, removePops: true },
     jointLimits: { enabled: false },
+    naturalHands: { enabled: false },
     posture: { enabled: false, uprightPct: 0 },
     footPlant: { enabled: false, strength: 1 },
     footLevel: { enabled: false, strength: 1 },
     grounding: { enabled: false, mode: 'off' },
+    avoidClipping: { enabled: false, strength: 1, radiusFactor: 0.4 },
     rootMotion: { enabled: false, mode: 'keep', speedMultiplier: 1 },
+    straightenPath: { enabled: false, strength: 1 },
+    subtleMovement: { enabled: false, upperPct: 0, lowerPct: 0 },
     // findBest: false means "use the whole clip" (pipeline.js) — the safe
     // default for "make my already-complete clip loop". Turning it on
     // searches for the best internal loop point instead, for turning a
@@ -215,14 +220,23 @@ export default function MotionTidyPanel({ onClose }) {
   // whole "preview": since Save never touches the source clip unless the
   // user explicitly confirms Replace, simply making the result the active,
   // playable clip is a safe, simple stand-in for a dedicated preview UI.
+  // Deliberately NOT using getClipInPlacePreference/the global
+  // removeClipMovement flag here (unlike the Animate panel's own "arm a
+  // clip" flow): that flag is a leftover runtime "strip travel at playback
+  // time" layer meant for a plain mocap import that hasn't had its root
+  // motion decided yet. A Motion Tidy result HAS already decided — its
+  // baked root track already is whatever the Add/Remove movement settings
+  // produced — so playing it through that extra layer too would silently
+  // re-strip travel we just added, and would do so based on a GLOBAL flag
+  // that could still be left over "true" from an unrelated clip earlier in
+  // the session. Always play the clip's own data as saved.
   function activateClip(name) {
     const store = useStore.getState()
     store.setPlaybackSource('clip')
     store.setActiveClipName(name)
     adoptClipKeys(name)
-    const inPlacePref = getClipInPlacePreference(name)
-    if (inPlacePref != null) store.setRemoveClipMovement(inPlacePref)
-    const newDuration = selectClip(name, { loop: store.loop, speed: store.speed, inPlace: inPlacePref ?? store.removeClipMovement }, store.animData)
+    store.setRemoveClipMovement(false)
+    const newDuration = selectClip(name, { loop: store.loop, speed: store.speed, inPlace: false }, store.animData)
     store.setDuration(newDuration)
     store.setCurrentTime(0)
     store.setPlayback('paused')
@@ -269,11 +283,15 @@ export default function MotionTidyPanel({ onClose }) {
     facing: (p) => p.changed ? `Facing adjusted (${p.mode}).` : null,
     smoothing: (p) => (p.popsFixed || p.bonesSmoothed) ? `Smoothing: removed ${p.popsFixed} glitch${p.popsFixed === 1 ? '' : 'es'}, smoothed ${p.bonesSmoothed} bone track${p.bonesSmoothed === 1 ? '' : 's'}.` : null,
     jointLimits: (p) => p.changed ? `Joint limits: adjusted ${p.framesClamped} frame-bone combination${p.framesClamped === 1 ? '' : 's'} back into range.` : null,
+    naturalHands: (p) => p.changed ? `Natural hand poses: adjusted ${p.framesClamped} finger-frame combination${p.framesClamped === 1 ? '' : 's'}.` : null,
     posture: (p) => p.changed ? 'Posture straightened.' : null,
     footPlant: (p) => p.changed ? 'Foot planting applied (anti-slide).' : null,
     footLevel: (p) => p.changed ? 'Foot levelling applied.' : null,
     grounding: (p) => p.changed ? (p.framesLifted != null ? `Grounding: lifted ${p.framesLifted} frame${p.framesLifted === 1 ? '' : 's'} that dipped below the floor.` : 'Grounding offset applied.') : null,
     rootMotion: (p) => p.changed ? `Root motion: ${p.mode === 'inPlace' ? 'moved in place' : 'travel added from the feet'}.` : null,
+    straightenPath: (p) => p.changed ? 'Path straightened to the character\'s own facing direction.' : null,
+    subtleMovement: (p) => p.changed ? 'Upper and/or lower body movement slowed down.' : null,
+    avoidClipping: (p) => p.changed ? `Avoided clipping: nudged ${p.sides?.join(' and ')} hand${p.sides?.length === 1 ? '' : 's'} clear of the body on ${p.framesChanged} frame${p.framesChanged === 1 ? '' : 's'}.` : null,
     loopRoot: (p) => p.changed ? 'Loop seam closed and the root made periodic.' : null,
     mirror: () => 'Mirrored left/right.',
     speed: (p) => `Speed ×${p.multiplier}${p.armMultiplier !== p.multiplier ? ` (arms ×${p.armMultiplier})` : ''}.`,
@@ -297,7 +315,7 @@ export default function MotionTidyPanel({ onClose }) {
         {hasCharacter && (
           <>
             <div className="mt-card">
-              <p className="mt-dim">Cleans up foot sliding, shaky jitter and floor clipping in a clip, and can turn it into a seamless loop. It never changes the original clip unless you explicitly ask it to.</p>
+              <p className="mt-dim">Cleans up foot sliding, jitter and floor clipping, and can make it loop seamlessly. Never changes the original unless asked.</p>
               <div className="mt-grid">
                 <label className="mt-field">Clip
                   <select value={sourceName || ''} disabled={running} onChange={(e) => setSourceName(e.target.value)}
@@ -325,14 +343,50 @@ export default function MotionTidyPanel({ onClose }) {
             </div>
 
             <div className="mt-card">
-              <label className="mt-toggle" title="Adds movement based on how the feet plant and move. While a foot is on the ground it's held in place, and the body is moved to follow it — so if the raw clip shows a foot sliding back, the body ends up moving forward over it instead, the way it would when you're actually walking.">
-                <input type="checkbox" checked={addMovementOn} disabled={running} onChange={(e) => toggleAddMovement(e.target.checked)} />
-                <span><strong>Add movement</strong><small>Off by default. Turn this on for a clip that walks (or moves its feet) on the spot with little or no travel — it works out realistic forward movement from the footsteps themselves. Combined with the loop above, the travel carries over each time it repeats instead of being flattened out.</small></span>
+              <div className="mt-toggle-group">
+                <label className="mt-toggle-row" title="Adds movement based on how the feet plant and move. While a foot is on the ground it's held in place, and the body is moved to follow it — so if the raw clip shows a foot sliding back, the body ends up moving forward over it instead, the way it would when you're actually walking.">
+                  <input type="checkbox" checked={addMovementOn} disabled={running} onChange={(e) => toggleAddMovement(e.target.checked)} />
+                  <span><strong>Add movement</strong><small>Off by default. Turn this on for a clip that walks (or moves its feet) on the spot with little or no travel — it works out realistic forward movement from the footsteps themselves. Combined with the loop above, the travel carries over each time it repeats instead of being flattened out.</small></span>
+                </label>
+                <label className="mt-toggle-row" title="The opposite of Add movement: drops any existing forward/sideways travel so the clip plays on the spot, keeping only the up-and-down bob.">
+                  <input type="checkbox" checked={removeMovementOn} disabled={running} onChange={(e) => toggleRemoveMovement(e.target.checked)} />
+                  <span><strong>Remove movement</strong><small>Off by default. Turn this on if the clip already travels and you want it to stay in one spot instead — the character's own footwork is untouched.</small></span>
+                </label>
+                <label className="mt-toggle-row" title="Keeps the travel going in a single straight line, in the direction the character is already facing — removes any side-to-side wobble or curve in the path. The legs follow along automatically. Best for a clip that's meant to go straight (a walk, jog, run); skip it for one that's meant to turn. Note: it matches travel to facing, not the other way around, so a performer's natural slight torso twist can show up as a small, consistent sideways lean over a long clip.">
+                  <input type="checkbox" checked={settings.straightenPath.enabled} disabled={running} onChange={(e) => patch('straightenPath', { enabled: e.target.checked })} />
+                  <span><strong>Straighten path</strong><small>Off by default. Turn this on if the movement (from above, or already in the clip) wavers or curves when it should go straight.</small></span>
+                </label>
+              </div>
+            </div>
+
+            <div className="mt-card">
+              <label className="mt-toggle" title="Slows down the upper body's and/or lower body's own movement independently — e.g. keep a sprint's legs driving the pace as-is while reining in exaggerated arm swing, or the reverse. Mainly a speed change: each joint keeps moving through roughly the same positions, just a little more sluggishly, which only slightly softens how wide it swings and leans that little bit closer to the body rather than further from it.">
+                <input type="checkbox" checked={settings.subtleMovement.enabled} disabled={running}
+                  onChange={(e) => patch('subtleMovement', { enabled: e.target.checked, upperPct: e.target.checked ? (settings.subtleMovement.upperPct || settings.subtleMovement.lowerPct || 0.3) : 0, lowerPct: e.target.checked ? settings.subtleMovement.lowerPct : 0 })} />
+                <span><strong>Subtle movement</strong><small>Off by default. Turn this on to make the upper body (torso, head, arms) and/or lower body (hips, legs) move more sluggishly, independently of each other.</small></span>
               </label>
-              <label className="mt-toggle" style={{ marginTop: 8 }} title="The opposite of Add movement: drops any existing forward/sideways travel so the clip plays on the spot, keeping only the up-and-down bob.">
-                <input type="checkbox" checked={removeMovementOn} disabled={running} onChange={(e) => toggleRemoveMovement(e.target.checked)} />
-                <span><strong>Remove movement</strong><small>Off by default. Turn this on if the clip already travels and you want it to stay in one spot instead — the character's own footwork is untouched.</small></span>
-              </label>
+              {settings.subtleMovement.enabled && (
+                <div style={{ marginTop: 10 }}>
+                  <label className="slider-row" title="How much to slow the torso, head and arms' own movement — 0 leaves it alone, 1 is as sluggish as this goes. Mostly keeps the same positions, just reached more slowly, with only a small lean closer to the body.">
+                    <span className="slider-label">Upper body</span>
+                    <input type="range" min="0" max="1" step="0.05" value={settings.subtleMovement.upperPct} disabled={running}
+                      onChange={(e) => patch('subtleMovement', { upperPct: +e.target.value })} />
+                    <EditableValue value={settings.subtleMovement.upperPct} min={0} max={1} disabled={running}
+                      onChange={(v) => patch('subtleMovement', { upperPct: v })}
+                      format={(v) => Math.round(v * 100) + '%'} toInput={(v) => Math.round(v * 100)} fromInput={(v) => v / 100}
+                      label="Upper body slowdown" />
+                  </label>
+                  <label className="slider-row" title="How much to slow the hips and legs' own movement — 0 leaves it alone, 1 is as sluggish as this goes. Foot planting (if enabled) still holds a grounded foot in place afterward.">
+                    <span className="slider-label">Lower body</span>
+                    <input type="range" min="0" max="1" step="0.05" value={settings.subtleMovement.lowerPct} disabled={running}
+                      onChange={(e) => patch('subtleMovement', { lowerPct: +e.target.value })} />
+                    <EditableValue value={settings.subtleMovement.lowerPct} min={0} max={1} disabled={running}
+                      onChange={(v) => patch('subtleMovement', { lowerPct: v })}
+                      format={(v) => Math.round(v * 100) + '%'} toInput={(v) => Math.round(v * 100)} fromInput={(v) => v / 100}
+                      label="Lower body slowdown" />
+                  </label>
+                </div>
+              )}
             </div>
 
             <details className="mt-details">
@@ -392,6 +446,11 @@ export default function MotionTidyPanel({ onClose }) {
                     onChange={(e) => patch('jointLimits', { enabled: e.target.checked })} />
                   <span>Joint limits</span>
                 </label>
+                <label className="mt-check" title="Pulls fingers and thumbs back into a natural range — curled through the palm or over-splayed. Works even with Joint limits off, so you can fix just the hands.">
+                  <input type="checkbox" checked={settings.naturalHands.enabled} disabled={running}
+                    onChange={(e) => patch('naturalHands', { enabled: e.target.checked })} />
+                  <span>Natural hand poses</span>
+                </label>
                 <label className="mt-check" title="Straightens a forward lean or backward arch in the spine">
                   <input type="checkbox" checked={settings.posture.enabled} disabled={running}
                     onChange={(e) => patch('posture', { enabled: e.target.checked, uprightPct: e.target.checked ? (settings.posture.uprightPct || 0.3) : 0 })} />
@@ -434,9 +493,28 @@ export default function MotionTidyPanel({ onClose }) {
                     onChange={(e) => patch('rootMotion', { speedMultiplier: +e.target.value || 1 })} />
                 </label>
               </div>
+
+              <p className="mt-subhead">Arms</p>
+              <label className="mt-check" title="Whenever a hand gets too close to the spine/chest/head line, nudges just that arm outward until it clears — for an arm or hand that clips through the body during a dance or gesture. Never moves the torso, and never affects a hand that's already clear.">
+                <input type="checkbox" checked={settings.avoidClipping.enabled} disabled={running}
+                  onChange={(e) => patch('avoidClipping', { enabled: e.target.checked })} />
+                <span>Avoid clipping through the body</span>
+              </label>
+              <div className="mt-grid">
+                <label className="mt-field">Avoid-clipping strength
+                  <input type="range" min="0" max="1" step="0.05" value={settings.avoidClipping.strength} disabled={running || !settings.avoidClipping.enabled}
+                    title="How fully to push the hand clear — 1 pushes it all the way outside, lower values blend partway"
+                    onChange={(e) => patch('avoidClipping', { strength: +e.target.value })} />
+                </label>
+                <label className="mt-field">Clipping margin
+                  <input type="range" min="0.1" max="1" step="0.05" value={settings.avoidClipping.radiusFactor} disabled={running || !settings.avoidClipping.enabled}
+                    title="How much space to keep around the body, as a fraction of shoulder width — bigger keeps hands further away"
+                    onChange={(e) => patch('avoidClipping', { radiusFactor: +e.target.value })} />
+                </label>
+              </div>
               <button className="btn secondary" disabled={running} onClick={() => {
-                resetSection('facing'); resetSection('smoothing'); resetSection('jointLimits'); resetSection('posture')
-                resetSection('footPlant'); resetSection('footLevel'); resetSection('grounding'); resetSection('rootMotion')
+                resetSection('facing'); resetSection('smoothing'); resetSection('jointLimits'); resetSection('naturalHands'); resetSection('posture')
+                resetSection('footPlant'); resetSection('footLevel'); resetSection('grounding'); resetSection('rootMotion'); resetSection('straightenPath'); resetSection('subtleMovement'); resetSection('avoidClipping')
               }}>Reset clean-up settings</button>
 
               <p className="mt-subhead">Loop (only used when "Make this a seamless loop" above is on)</p>

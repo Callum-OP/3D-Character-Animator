@@ -160,7 +160,10 @@ describe('motionTidy/pipeline runPipeline', () => {
 
     expect(out.root).toBeTruthy()
     const lastZ = out.root[out.root.length - 1].pos[2]
-    expect(lastZ).toBeGreaterThan(0.08)
+    // Exact magnitude depends on the adaptive speed-threshold percentile
+    // (see detectFootContacts); what matters here is "real travel", not a
+    // specific number.
+    expect(lastZ).toBeGreaterThan(0.05)
   })
 
   function buildOnTheSpotJogClip() {
@@ -250,5 +253,22 @@ describe('motionTidy/pipeline runPipeline', () => {
     })
     expect(warnings.some((w) => /crossfade/i.test(w))).toBe(true)
     expect(out.tracks.Spine.length).toBe(count - 1) // the plain-crossfade fallback's whole-clip convention
+  })
+
+  it('wires "Natural hand poses" and "Avoid clipping" through without throwing, degrading gracefully on a rig with no hands/arms', () => {
+    const sk = buildRig() // no arms or fingers on this rig
+    const fps = 30
+    const count = 10
+    const angles = Array.from({ length: count }, (_, i) => (i / (count - 1)) * 0.2)
+    const clip = buildClip(fps, count, angles)
+
+    const { clip: out, warnings } = runPipeline(clip, sk, {
+      fps,
+      naturalHands: { enabled: true },
+      avoidClipping: { enabled: true },
+    })
+    expect(out.tracks.Spine.length).toBe(count)
+    expect(warnings.some((w) => /no finger/i.test(w))).toBe(true)
+    expect(warnings.some((w) => /no arms/i.test(w))).toBe(true)
   })
 })

@@ -3,7 +3,7 @@ import * as THREE from 'three'
 import { buildSkeleton } from '../three/motionTidy/skeleton.js'
 import { facingYawSeries, detectFloorY, detectFootContacts } from '../three/motionTidy/analysis.js'
 import { worldAtFrame } from '../three/motionTidy/clipData.js'
-import { passCleanup, passFacing, passSmoothing, passPosture, passGrounding, passRootMotion } from '../three/motionTidy/tidy.js'
+import { passCleanup, passFacing, passSmoothing, passPosture, passGrounding, passRootMotion, passStraightenPath, passSubtleMovement } from '../three/motionTidy/tidy.js'
 
 function bone(name, parent, position = { x: 0, y: 0, z: 0 }) {
   const b = { name, parent: parent || null, children: [], quaternion: { x: 0, y: 0, z: 0, w: 1 }, position, isBone: true }
@@ -263,5 +263,196 @@ describe('motionTidy/tidy passRootMotion', () => {
     expect(report.changed).toBe(true)
     // The root should now be moving forward (+Z) to compensate the slide.
     expect(dense.root.pos[(count - 1) * 3 + 2]).toBeGreaterThan(0)
+  })
+
+  // Regression: a fast gait (sprinting in particular) has a genuine flight
+  // phase where NEITHER foot is planted — there's no contact to read any
+  // velocity from on those frames at all. Before this fix they fell back to
+  // the derived-velocity array's default of zero, which froze the root in
+  // place for the whole flight phase and then jumped forward the instant a
+  // foot landed again — a bursty "doesn't move, then jerks forward" result,
+  // not real forward travel. Found by running the real pipeline against an
+  // actual sprint mocap clip, where Hips.Z plateaued for long stretches
+  // between sudden jumps. Fixed by interpolating the derived velocity
+  // across those gaps instead of leaving it at zero.
+  it('"addFromFeet" keeps moving smoothly through a flight phase where neither foot is planted', () => {
+    const sk = buildRig()
+    const count = 12
+    const fps = 10
+    const dense = makeStaticDense(sk, count, fps, { withRoot: true })
+    // Foot is planted (and sliding backward at a steady rate) for frames
+    // 1-3 and 8-10, with a long unplanted "flight" gap in between (4-7) —
+    // like one footstrike, a flight phase, then the next footstrike.
+    const footPos = new Float32Array(count * 3)
+    const plantedArr = new Uint8Array(count)
+    let slideZ = 0
+    for (let i = 0; i < count; i++) {
+      const stance = (i >= 1 && i <= 3) || (i >= 8 && i <= 10)
+      plantedArr[i] = stance ? 1 : 0
+      // Backward slide only accumulates while actually planted, same rate
+      // both times, so a correct fill reproduces a constant forward speed
+      // all the way through — including the gap.
+      if (stance) slideZ -= 0.1
+      footPos[i * 3] = 0
+      footPos[i * 3 + 1] = -0.45
+      footPos[i * 3 + 2] = slideZ
+    }
+    dense.pos.set('LeftFoot', footPos)
+    const contacts = { L: { boneName: 'LeftFoot', planted: plantedArr }, R: null }
+    passRootMotion(dense, sk, contacts, { mode: 'addFromFeet' })
+
+    const z = (i) => dense.root.pos[i * 3 + 2]
+    // Monotonically increasing all the way through, including the gap —
+    // no plateau, no backward step.
+    for (let i = 2; i < count; i++) expect(z(i)).toBeGreaterThan(z(i - 1))
+    // And no sudden jump right as the gap ends compared to the steady
+    // per-frame pace through the rest of the clip.
+    const steadyStep = z(3) - z(2)
+    const stepIntoGapEnd = z(9) - z(8)
+    expect(Math.abs(stepIntoGapEnd - steadyStep)).toBeLessThan(steadyStep * 0.5)
+  })
+
+  // Regression: right at touchdown, a real foot's frame-to-frame delta can
+  // still carry a burst of leftover swing motion — the foot hasn't yet
+  // settled into the steady backward glide the rest of the stance shows —
+  // which reads as a totally different, even reversed, instantaneous
+  // velocity for that one frame. Taking that reading at face value (as a
+  // naive per-frame velocity would) means the root steps BACKWARD for a
+  // frame before resuming forward progress, which integrates into a
+  // visible "move, stall, move" stutter once per stride. Found by
+  // comparing a jog clip's per-component velocity against its own stride
+  // pattern. Fixed by deriving one velocity per stance run (its median),
+  // which a single contaminated edge frame can't skew.
+  it('"addFromFeet" ignores a contaminated touchdown frame and keeps the stance\'s steady speed', () => {
+    const sk = buildRig()
+    const count = 10
+    const fps = 10
+    const dense = makeStaticDense(sk, count, fps, { withRoot: true })
+    const footPos = new Float32Array(count * 3)
+    const plantedArr = new Uint8Array(count)
+    let z = 0
+    for (let i = 0; i < count; i++) {
+      plantedArr[i] = i >= 2 && i <= 7 ? 1 : 0
+      if (i === 2) z += 0.3 // contaminated touchdown frame: jumps FORWARD, opposite the real glide
+      else if (i >= 3 && i <= 7) z -= 0.1 // steady backward glide for the rest of the stance
+      footPos[i * 3] = 0
+      footPos[i * 3 + 1] = -0.45
+      footPos[i * 3 + 2] = z
+    }
+    dense.pos.set('LeftFoot', footPos)
+    const contacts = { L: { boneName: 'LeftFoot', planted: plantedArr }, R: null }
+    passRootMotion(dense, sk, contacts, { mode: 'addFromFeet' })
+
+    const rootZ = (i) => dense.root.pos[i * 3 + 2]
+    // No backward step anywhere in the run, including right at touchdown...
+    for (let i = 3; i <= 7; i++) expect(rootZ(i)).toBeGreaterThan(rootZ(i - 1))
+    // ...and the step INTO touchdown matches the steady rest of the stance,
+    // rather than reflecting the contaminated frame's own reversed delta.
+    const touchdownStep = rootZ(2) - rootZ(1)
+    const steadyStep = rootZ(5) - rootZ(4)
+    expect(touchdownStep).toBeCloseTo(steadyStep, 5)
+  })
+})
+
+describe('motionTidy/tidy passStraightenPath', () => {
+  // buildRig's LeftUpLeg/RightUpLeg sit at pure +-X with identity rotation,
+  // which bodyYawAtFrame reads as yaw 0 — i.e. facing world +Z — for every
+  // frame here (no quaternion track is touched), so "straight" means "pure
+  // Z, no X drift" throughout these tests.
+  it('removes sideways drift from a path that curves while the character keeps facing +Z', () => {
+    const sk = buildRig()
+    const count = 6
+    const dense = makeStaticDense(sk, count, 10, { withRoot: true })
+    const curveX = [0, 0.05, 0.15, 0.3, 0.5, 0.75]
+    for (let i = 0; i < count; i++) {
+      dense.root.pos[i * 3] = curveX[i]
+      dense.root.pos[i * 3 + 2] = i * 0.1 // steady straight-ahead progress
+    }
+    const report = passStraightenPath(dense, sk, { strength: 1 })
+    expect(report.changed).toBe(true)
+    for (let i = 0; i < count; i++) {
+      expect(dense.root.pos[i * 3]).toBeCloseTo(0, 5) // all sideways drift removed
+      expect(dense.root.pos[i * 3 + 2]).toBeCloseTo(i * 0.1, 5) // forward pacing untouched
+    }
+  })
+
+  it('only partially straightens at a fractional strength', () => {
+    const sk = buildRig()
+    const count = 3
+    const dense = makeStaticDense(sk, count, 10, { withRoot: true })
+    dense.root.pos[1 * 3] = 0.4 // frame 1's sideways drift
+    dense.root.pos[1 * 3 + 2] = 0.1
+    passStraightenPath(dense, sk, { strength: 0.5 })
+    expect(dense.root.pos[1 * 3]).toBeCloseTo(0.2, 5) // halfway back toward 0
+  })
+
+  it('leaves the path untouched at strength 0', () => {
+    const sk = buildRig()
+    const count = 3
+    const dense = makeStaticDense(sk, count, 10, { withRoot: true })
+    dense.root.pos[1 * 3] = 0.4
+    const report = passStraightenPath(dense, sk, { strength: 0 })
+    expect(report.changed).toBe(false)
+    expect(dense.root.pos[1 * 3]).toBeCloseTo(0.4, 5)
+  })
+})
+
+describe('motionTidy/tidy passSubtleMovement', () => {
+  function angleOf(q) { return 2 * Math.acos(THREE.MathUtils.clamp(Math.abs(q.w), -1, 1)) }
+  function quatAt(dense, name, i) {
+    const arr = dense.quat.get(name)
+    return new THREE.Quaternion(arr[i * 4], arr[i * 4 + 1], arr[i * 4 + 2], arr[i * 4 + 3])
+  }
+  // A sharp triangular swing (ramps up to a peak, then back down) — a
+  // simple shape to check that slowing a bone down rounds off its peak
+  // without needing to hand-predict the exact one-euro filter output.
+  function setTriangleSwing(dense, name) {
+    const arr = dense.quat.get(name)
+    const peak = (dense.count - 1) / 2
+    for (let i = 0; i < dense.count; i++) {
+      const angle = 0.8 * (1 - Math.abs(i - peak) / peak)
+      const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), angle)
+      arr.set([q.x, q.y, q.z, q.w], i * 4)
+    }
+  }
+
+  it('slows upper-body rotation (spine, arms), rounding off a sharp peak, and leaves the lower body untouched', () => {
+    const sk = buildRig()
+    const dense = makeStaticDense(sk, 11, 30)
+    setTriangleSwing(dense, 'Spine')
+    setTriangleSwing(dense, 'LeftArm')
+    setTriangleSwing(dense, 'LeftUpLeg')
+    const originalLegPeak = angleOf(quatAt(dense, 'LeftUpLeg', 5))
+
+    const report = passSubtleMovement(dense, sk, { upperPct: 0.8, lowerPct: 0 })
+    expect(report.changed).toBe(true)
+    expect(angleOf(quatAt(dense, 'Spine', 5))).toBeLessThan(0.75) // peak rounded off
+    expect(angleOf(quatAt(dense, 'LeftArm', 5))).toBeLessThan(0.75)
+    expect(angleOf(quatAt(dense, 'LeftUpLeg', 5))).toBeCloseTo(originalLegPeak, 5) // lower body untouched
+  })
+
+  it('slows lower-body rotation (hips, legs), rounding off a sharp peak, and leaves the upper body untouched', () => {
+    const sk = buildRig()
+    const dense = makeStaticDense(sk, 11, 30)
+    setTriangleSwing(dense, 'Hips')
+    setTriangleSwing(dense, 'LeftUpLeg')
+    setTriangleSwing(dense, 'Spine')
+    const originalSpinePeak = angleOf(quatAt(dense, 'Spine', 5))
+
+    const report = passSubtleMovement(dense, sk, { upperPct: 0, lowerPct: 0.8 })
+    expect(report.changed).toBe(true)
+    expect(angleOf(quatAt(dense, 'Hips', 5))).toBeLessThan(0.75)
+    expect(angleOf(quatAt(dense, 'LeftUpLeg', 5))).toBeLessThan(0.75)
+    expect(angleOf(quatAt(dense, 'Spine', 5))).toBeCloseTo(originalSpinePeak, 5) // upper body untouched
+  })
+
+  it('is a no-op when both percentages are 0', () => {
+    const sk = buildRig()
+    const dense = makeStaticDense(sk, 11, 30)
+    setTriangleSwing(dense, 'Spine')
+    const before = angleOf(quatAt(dense, 'Spine', 5))
+    const report = passSubtleMovement(dense, sk, { upperPct: 0, lowerPct: 0 })
+    expect(report.changed).toBe(false)
+    expect(angleOf(quatAt(dense, 'Spine', 5))).toBeCloseTo(before, 5)
   })
 })

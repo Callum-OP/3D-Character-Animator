@@ -794,7 +794,7 @@ export default function TitleBar({ onOpenSettings, onOpenPoseFinder, onOpenMotio
               />
               <RichItem
                 title="Tidy Poses…"
-                desc="Clean up foot slide, jitter and floor clipping, and turn a clip into a seamless loop"
+                desc="Fix foot sliding, jitter and clipping"
                 onClick={() => { setOpenMenu(null); onOpenMotionTidy?.() }}
               />
               <div className="titlebar-dropdown-sep" />

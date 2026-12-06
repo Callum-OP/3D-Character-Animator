@@ -6,17 +6,17 @@
 // AnimationClip directly, so this stays usable off the main thread later.
 //
 // Order (matches the brief's own section order, with one deliberate swap):
-// cleanup, facing, smoothing, joint limits, posture, foot contact
-// detection, root motion, foot plant, foot level, grounding -> protected-
-// frame restore -> loop construction -> adjustments (mirror, speed,
-// torso/head calm). Root motion runs before foot plant/level/grounding —
-// see the comment at that call site for why.
-// Limb-length safety and finger handling (brief's 11-12) need no separate
-// pass: solveTwoBone's analytic reach clamp already can't overstretch a
-// limb, and fingers are simply never touched by any pass here.
+// cleanup, facing, smoothing, joint limits, natural hands, posture, foot
+// contact detection, root motion, straighten path, subtle movement, foot
+// plant, foot level, grounding, avoid clipping -> protected-frame restore ->
+// loop construction -> adjustments (mirror, speed, torso/head calm). Root
+// motion, straighten path and subtle movement all run before foot
+// plant/level/grounding — see the comments at those call sites for why.
+// Limb-length safety needs no separate pass: solveTwoBone's analytic reach
+// clamp already can't overstretch a limb.
 // ---------------------------------------------------------------------------
 import { readClipDense, writeClipTracks } from './clipData.js'
-import { passCleanup, passFacing, passSmoothing, passJointLimits, passPosture, passFootPlant, passFootLevel, passGrounding, passRootMotion } from './tidy.js'
+import { passCleanup, passFacing, passSmoothing, passJointLimits, passNaturalHands, passPosture, passFootPlant, passFootLevel, passGrounding, passRootMotion, passStraightenPath, passSubtleMovement, passAvoidClipping } from './tidy.js'
 import { detectFloorY, detectFootContacts } from './analysis.js'
 import { findLoopPoints, closeSeamCrossfade, closeSeamPingPong, normalizeLoopRoot, repeatLoop, removeLoopTravelForBlending, reapplyLoopTravel, detectNaturalPeriodFrames, phaseAverageCycle } from './loop.js'
 import { applySpeed, mirrorDense, passTorsoCalm } from './adjust.js'
@@ -59,6 +59,7 @@ export function runPipeline(clip, skeleton, settings = {}) {
   if (settings.facing?.enabled) push(passFacing(dense, skeleton, settings.facing))
   if (settings.smoothing?.enabled) push(passSmoothing(dense, skeleton, settings.smoothing))
   if (settings.jointLimits?.enabled) push(passJointLimits(dense, skeleton))
+  if (settings.naturalHands?.enabled) push(passNaturalHands(dense, skeleton))
   if (settings.posture?.enabled) push(passPosture(dense, skeleton, settings.posture))
 
   let contacts = null
@@ -77,9 +78,19 @@ export function runPipeline(clip, skeleton, settings = {}) {
   // root to make the plant exact, cleaning up whatever small mismatch is
   // left over.
   if (settings.rootMotion?.enabled) push(passRootMotion(dense, skeleton, contacts, settings.rootMotion))
+  // Straightening runs before foot planting for the same reason: footPlant's
+  // IK re-aims each leg to wherever the hip ends up, so straightening the
+  // hip's path here carries the legs along with it automatically.
+  if (settings.straightenPath?.enabled) push(passStraightenPath(dense, skeleton, settings.straightenPath))
+  // Subtle movement (upper/lower body damping) also runs before foot
+  // planting, for the same reason straightening does: a damped leg needs
+  // foot planting to run afterward so its new, calmer pose is what gets
+  // held still, not what gets fought against.
+  if (settings.subtleMovement?.enabled) push(passSubtleMovement(dense, skeleton, settings.subtleMovement))
   if (settings.footPlant?.enabled) push(passFootPlant(skeleton, dense, contacts, settings.footPlant))
   if (settings.footLevel?.enabled) push(passFootLevel(skeleton, dense, contacts, settings.footLevel))
   if (settings.grounding?.enabled) push(passGrounding(dense, skeleton, { floorY, ...settings.grounding }))
+  if (settings.avoidClipping?.enabled) push(passAvoidClipping(skeleton, dense, settings.avoidClipping))
 
   if (settings.protectFrames?.length) restoreProtectedFrames(dense, original, settings.protectFrames)
 

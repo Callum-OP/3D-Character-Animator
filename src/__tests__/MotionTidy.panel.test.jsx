@@ -18,7 +18,7 @@ vi.mock('../dialogs.js', () => ({ confirmDialog: vi.fn(() => true) }))
 import MotionTidyPanel from '../panels/MotionTidyPanel.jsx'
 import { useStore } from '../store.js'
 import { getCurrentModel } from '../three/scene.js'
-import { findClip, buildEditClip, addGeneratedClip, removeClip, renameClip } from '../three/animation.js'
+import { findClip, buildEditClip, addGeneratedClip, removeClip, renameClip, selectClip } from '../three/animation.js'
 import { confirmDialog } from '../dialogs.js'
 
 function realBone(name, parent, position) {
@@ -180,6 +180,28 @@ describe('MotionTidyPanel', () => {
     expect(useStore.getState().importedClipNames).toContain('Walk_tidy')
     expect(useStore.getState().activeClipName).toBe('Walk_tidy')
     expect(useStore.getState().playbackSource).toBe('clip')
+  })
+
+  it('saving doesn\'t let a stale global "play in place" flag from an unrelated earlier clip suppress the new clip\'s own baked travel (regression)', async () => {
+    useStore.setState({
+      modelInfo: { clipNames: [] },
+      importedClipNames: ['Walk'],
+      loop: false,
+      speed: 1,
+      removeClipMovement: true, // left on from some other clip earlier in the session
+      animData: { tracks: {}, root: [] },
+    })
+    getCurrentModel.mockReturnValue(makeTestModel())
+    findClip.mockReturnValue(makeTestClip(30, 10))
+
+    render(<MotionTidyPanel onClose={() => {}} />)
+    fireEvent.click(screen.getByRole('button', { name: /run/i }))
+    await screen.findByLabelText('Output clip name')
+    fireEvent.click(screen.getByRole('button', { name: /save as new clip/i }))
+    await screen.findByText(/selected it/i)
+
+    expect(useStore.getState().removeClipMovement).toBe(false)
+    expect(selectClip).toHaveBeenLastCalledWith('Walk_tidy', expect.objectContaining({ inPlace: false }), expect.anything())
   })
 
   it('replacing the original removes it and renames the result in its place (after confirmation)', async () => {

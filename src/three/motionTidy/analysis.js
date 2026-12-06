@@ -73,18 +73,41 @@ export function facingYawSeries(skeleton, dense) {
   return out
 }
 
-// Smooth a run of fewer than `minRun` same-valued samples away by extending
-// its predecessor — the hysteresis/min-duration guard foot contact detection
-// needs so one noisy frame doesn't flicker stance/swing. Leading runs with no
-// predecessor are left as-is (nothing to extend from).
-function minRunFilter(raw, minRun) {
+// Bridges a gap (a run of 0s) shorter than `minRun` by filling it in with
+// contact — the hysteresis/min-duration guard foot contact detection needs
+// so a brief flicker of "not planted" doesn't split one real stance into
+// several, each getting its own, slightly different reference angle (see
+// passFootLevel). Leading gaps with no predecessor are left as-is (nothing
+// to bridge from). Deliberately asymmetric: a short RUN OF CONTACT is never
+// erased, however brief — a fast gait's stance can genuinely last just a
+// couple of frames, and treating that as noise reads as "this foot never
+// touches the ground" (found on a sprint clip, where an earlier symmetric
+// version of this wiped out every real foot contact for being shorter than
+// minRun).
+//
+// Won't bridge a gap that contains a frame whose speed clearly exceeds the
+// speed threshold (more than `maxBridgeRatio`x, default 2x) — that's a
+// real, if brief, burst of motion, not the handful-of-percent measurement
+// noise this bridging exists to smooth over. Found on a slow "sneak" clip:
+// its whole gait is quiet enough that a genuine swing could be as short as
+// 2-3 frames (shorter than minRun), but still many times faster than the
+// foot's own stance speed (one case peaked at ~8x threshold) — bridging it
+// anyway merged two separate stances and a real swing into one long
+// "planted" run, corrupting the single speed addFromFeet read out of it.
+function minRunFilter(raw, minRun, speeds, speedThreshold, maxBridgeRatio = 2) {
   const out = Uint8Array.from(raw)
   let i = 0
   while (i < out.length) {
     let j = i
     while (j < out.length && out[j] === out[i]) j++
-    if (j - i < minRun && i > 0) {
-      for (let k = i; k < j; k++) out[k] = out[i - 1]
+    if (out[i] === 0 && j - i < minRun && i > 0) {
+      let bridgeable = true
+      if (speeds && speedThreshold > 0) {
+        for (let k = i; k < j; k++) {
+          if (speeds[k] > speedThreshold * maxBridgeRatio) { bridgeable = false; break }
+        }
+      }
+      if (bridgeable) for (let k = i; k < j; k++) out[k] = 1
     }
     i = j
   }
@@ -96,36 +119,86 @@ function minRunFilter(raw, minRun) {
 // character as a whole is). A frame counts as planted when it's near the
 // floor AND nearly still relative to the hips; minDuration (seconds) removes
 // single-frame flicker at the edges.
+//
+// The HEIGHT/SPEED check reads the toe bone when the rig has one, not the
+// foot (ankle) bone: the ankle sits persistently elevated above the ground
+// by the foot's own height even when the sole is completely flat on the
+// floor, so comparing IT against a (toe-anchored) global floor can NEVER
+// read "near the floor" — detectFloorY takes the lowest point among feet
+// AND toes, which on any rig with toes is the toe's own lowest point, a
+// good 5-10cm below where the ankle ever reaches. `boneName` in the result
+// is still the foot bone, though: footPlant/footLevel/rootMotion want the
+// ankle as their IK target/leveling bone, not the toe's own limited-range
+// curl joint — only WHEN a frame counts as planted changes here, not what
+// gets held in place.
+function percentile(sortedAsc, p) {
+  if (!sortedAsc.length) return 0
+  const idx = THREE.MathUtils.clamp((sortedAsc.length - 1) * p, 0, sortedAsc.length - 1)
+  const lo = Math.floor(idx), hi = Math.ceil(idx)
+  return sortedAsc[lo] + (sortedAsc[hi] - sortedAsc[lo]) * (idx - lo)
+}
+
+// Height threshold is a fixed, absolute 8cm: "near the ground" means the
+// same thing in real units whether the clip is a slow walk or a full
+// sprint, so it doesn't need to scale with pace.
+//
+// Speed threshold is NOT fixed — it's a percentile of this foot's own
+// speed distribution across the clip (default: the 60th percentile),
+// because "how fast is slow" scales with how fast the whole gait is. A
+// walk's quietest stance moments still carry ~0.7-0.9 m/s of residual
+// toe/heel-roll motion; a jog's are ~2-2.5 m/s; a sprint's can be 4-5 m/s
+// just from how briefly and violently the foot is in contact — checked
+// against real reference clips of each. A single fixed absolute cutoff
+// (even one loose enough for a walk) catches almost nothing on faster
+// gaits, which leaves foot planting and add-travel-from-feet with no
+// signal to work from and they silently do nothing.
 export function detectFootContacts(skeleton, dense, floorY, opts = {}) {
-  const heightThreshold = opts.heightThreshold ?? 0.05
-  const speedThreshold = opts.speedThreshold ?? 0.15
-  const minRun = Math.max(1, Math.round((opts.minDuration ?? 0.05) * dense.fps))
+  const heightThreshold = opts.heightThreshold ?? 0.08
+  // 0.05s (barely over a frame at most clip rates) does nothing to bridge
+  // the brief 1-2 frame flicker that the height/speed check leaves right
+  // at the edges of a real stance — the frame-to-frame noise is enough to
+  // dip just above a threshold for an instant mid-stance, splitting what
+  // should be one contact into several. That flicker matters beyond just
+  // detection: passFootLevel establishes a fresh "touchdown" reference
+  // every time a run starts, so a stance chopped into several short runs
+  // gets several slightly different references instead of one stable one
+  // — found by comparing a walk clip's held foot angle to its own source
+  // data, where the chopped version was visibly noisier than the raw clip.
+  const minRun = Math.max(1, Math.round((opts.minDuration ?? 0.15) * dense.fps))
   const dt = 1 / dense.fps
 
   const result = {}
   for (const side of ['L', 'R']) {
     const footName = skeleton.bySlot.get(`foot.${side}`)?.[0]
     if (!footName) { result[side] = null; continue }
+    const contactName = skeleton.bySlot.get(`toe.${side}`)?.[0] || footName
     const heights = new Float32Array(dense.count)
     const speeds = new Float32Array(dense.count)
     const raw = new Uint8Array(dense.count)
-    let prevFoot = null
+    let prevContact = null
     let prevHip = null
     for (let i = 0; i < dense.count; i++) {
       const world = worldAtFrame(skeleton, dense, i)
-      const foot = world.get(footName)
+      const contact = world.get(contactName)
       const hip = skeleton.hips ? world.get(skeleton.hips) : null
-      heights[i] = foot.pos.y - floorY
-      if (prevFoot && hip && prevHip) {
-        const relDx = (foot.pos.x - prevFoot.x) - (hip.pos.x - prevHip.x)
-        const relDz = (foot.pos.z - prevFoot.z) - (hip.pos.z - prevHip.z)
+      heights[i] = contact.pos.y - floorY
+      if (prevContact && hip && prevHip) {
+        const relDx = (contact.pos.x - prevContact.x) - (hip.pos.x - prevHip.x)
+        const relDz = (contact.pos.z - prevContact.z) - (hip.pos.z - prevHip.z)
         speeds[i] = Math.hypot(relDx, relDz) / dt
       }
-      raw[i] = heights[i] <= heightThreshold && speeds[i] <= speedThreshold ? 1 : 0
-      prevFoot = foot.pos.clone()
+      prevContact = contact.pos.clone()
       prevHip = hip ? hip.pos.clone() : null
     }
-    result[side] = { boneName: footName, planted: minRunFilter(raw, minRun), heights, speeds }
+    let speedThreshold = opts.speedThreshold
+    if (speedThreshold == null) {
+      const sorted = Array.from(speeds).slice(1).sort((a, b) => a - b)
+      speedThreshold = percentile(sorted, opts.speedPercentile ?? 0.6)
+    }
+    for (let i = 0; i < dense.count; i++) {
+      raw[i] = heights[i] <= heightThreshold && (i === 0 || speeds[i] <= speedThreshold) ? 1 : 0
+    }
+    result[side] = { boneName: footName, planted: minRunFilter(raw, minRun, speeds, speedThreshold), heights, speeds }
   }
   return result
 }

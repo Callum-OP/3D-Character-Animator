@@ -292,6 +292,72 @@ export function passGrounding(dense, skeleton, opts = {}) {
 
 // ---- 10. Root motion handling ----------------------------------------------
 
+// Linearly interpolates across runs of frames with no valid value
+// (`valid[i]` falsy), using the nearest valid value on each side of the
+// run as endpoints. A run with a valid value on only one side (the start
+// or end of the whole array) just holds that one value across the run; a
+// run with no valid value anywhere is left untouched (stays at whatever
+// `arr` already had — the caller's own default, e.g. 0).
+function fillGaps(arr, valid) {
+  const n = arr.length
+  let i = 0
+  while (i < n) {
+    if (valid[i]) { i++; continue }
+    let j = i
+    while (j < n && !valid[j]) j++
+    const leftVal = i > 0 ? arr[i - 1] : null
+    const rightVal = j < n ? arr[j] : null
+    if (leftVal == null && rightVal == null) { i = j; continue }
+    for (let k = i; k < j; k++) {
+      if (leftVal == null) arr[k] = rightVal
+      else if (rightVal == null) arr[k] = leftVal
+      else arr[k] = leftVal + (rightVal - leftVal) * ((k - i + 1) / (j - i + 1))
+    }
+    i = j
+  }
+}
+
+// One foot's horizontal velocity across the clip, in world space
+// (sign-negated: a planted foot moving backward relative to the body means
+// the body is moving forward over it) — constant across each whole stance
+// run rather than read frame by frame. Right at touchdown (and, to a
+// lesser extent, right before liftoff) the frame-to-frame delta still
+// spans the swing-to-stance transition — the foot is still catching up
+// from its fast swing, not yet settled into the slower, steady backward
+// glide that actually tracks the body's speed — so those 1-2 edge frames'
+// readings can come out as a totally different, even reversed, direction
+// from the rest of the same stance. Found by comparing a jog clip's
+// per-component velocity against its own stride pattern, where every
+// touchdown's first couple of frames read opposite-sign from the steady
+// value just a frame or two later, and integrating that noise straight
+// into position produced a visible "move, stall, move" stutter once per
+// stride. Taking the PER-RUN MEDIAN rather than per-frame values discards
+// those edge outliers automatically (they're always a minority within a
+// run) without needing to guess how many frames to trim, which also means
+// it degrades gracefully on a short run (a sprint's brief ground contact)
+// instead of needing a fixed erosion depth that would eat such a run
+// entirely.
+function perFootVelocity(skeleton, dense, contact, dt) {
+  const n = dense.count
+  const rawX = new Float32Array(n), rawZ = new Float32Array(n)
+  let prevPos = null
+  for (let i = 0; i < n; i++) {
+    const w = worldAtFrame(skeleton, dense, i).get(contact.boneName)
+    if (prevPos) { rawX[i] = -(w.pos.x - prevPos.x) / dt; rawZ[i] = -(w.pos.z - prevPos.z) / dt }
+    prevPos = w.pos.clone()
+  }
+  const vx = new Float32Array(n), vz = new Float32Array(n), has = new Uint8Array(n)
+  for (const [start, end] of plantedRuns(contact.planted)) {
+    const from = Math.max(start, 1) // frame 0 has no preceding frame to diff against
+    if (from > end) continue
+    const xs = [], zs = []
+    for (let i = from; i <= end; i++) { xs.push(rawX[i]); zs.push(rawZ[i]) }
+    const mx = median(xs), mz = median(zs)
+    for (let i = start; i <= end; i++) { vx[i] = mx; vz[i] = mz; has[i] = 1 }
+  }
+  return { vx, vz, has }
+}
+
 // opts.mode: 'keep' | 'inPlace' (drop horizontal travel, keep vertical bob) |
 // 'addFromFeet' (derive travel from planted-foot backward speed).
 // `contacts` is detectFootContacts's output (needed for 'addFromFeet').
@@ -312,23 +378,30 @@ export function passRootMotion(dense, skeleton, contacts, opts = {}) {
     const dt = 1 / dense.fps
     const planted = ['L', 'R'].map((s) => contacts?.[s]).filter(Boolean)
     if (!planted.length) return { pass: 'rootMotion', mode, changed: false, warning: 'No foot contact data to derive travel from.' }
-    // Average horizontal velocity of whichever feet are planted this frame,
-    // in world space (sign-negated: a planted foot moving backward relative
-    // to the body means the body is moving forward over it).
+    // Each foot's own (per-run-median) velocity, then averaged across
+    // whichever feet are actually planted on a given frame (double-support
+    // in a walk has both; most of a jog or sprint's stride has only one,
+    // or briefly none at all).
+    const perFoot = planted.map((c) => perFootVelocity(skeleton, dense, c, dt))
     const vx = new Float32Array(dense.count), vz = new Float32Array(dense.count)
-    const prevWorld = new Map()
-    for (let i = 1; i < dense.count; i++) {
-      const world = worldAtFrame(skeleton, dense, i)
+    const hasVelocity = new Uint8Array(dense.count)
+    for (let i = 0; i < dense.count; i++) {
       let sx = 0, sz = 0, n = 0
-      for (const c of planted) {
-        if (!c.planted[i]) continue
-        const w = world.get(c.boneName)
-        const pw = prevWorld.get(c.boneName)
-        if (w && pw) { sx += -(w.pos.x - pw.x) / dt; sz += -(w.pos.z - pw.z) / dt; n++ }
-      }
-      if (n) { vx[i] = sx / n; vz[i] = sz / n }
-      for (const c of planted) { const w = world.get(c.boneName); if (w) prevWorld.set(c.boneName, w.pos.clone()) }
+      for (const f of perFoot) { if (f.has[i]) { sx += f.vx[i]; sz += f.vz[i]; n++ } }
+      if (n) { vx[i] = sx / n; vz[i] = sz / n; hasVelocity[i] = 1 }
     }
+    // No foot is planted on plenty of frames in a fast gait (sprinting has
+    // a genuine flight phase with both feet off the ground) — those frames
+    // have no contact to read a velocity from at all. Leaving them at the
+    // array's default zero would freeze the root in place for the whole
+    // flight phase, then suddenly jump forward the instant a foot lands —
+    // exactly the bursty "doesn't move, then jerks forward" look this is
+    // meant to fix. Linearly interpolating between the last known speed
+    // going into the gap and the next known speed coming out of it carries
+    // the motion through smoothly instead; a gap with no speed on either
+    // side (leading/trailing the whole clip) just holds the nearest one.
+    fillGaps(vx, hasVelocity)
+    fillGaps(vz, hasVelocity)
     let x = posArr[0], z = posArr[2]
     for (let i = 1; i < dense.count; i++) {
       x += vx[i] * dt * speedMul
@@ -339,6 +412,153 @@ export function passRootMotion(dense, skeleton, contacts, opts = {}) {
     return { pass: 'rootMotion', mode, changed: true, speedMultiplier: speedMul }
   }
   return { pass: 'rootMotion', mode, changed: false }
+}
+
+// Torso-only yaw per frame — same convention as analysis.js's
+// bodyYawAtFrame (yaw 0 = +Z, positive toward +X), but always reads the
+// shoulder line specifically rather than trying legs first the way
+// facingYawSeries does. "Facing" is a torso/head concept, not a legs one —
+// the legs swing through a much wider angle than the torso does during
+// locomotion as a normal part of the gait, which isn't what "which way is
+// the character facing" is asking about.
+function torsoYawAtFrame(skeleton, world) {
+  const lName = skeleton.bySlot.get('shoulder.L')?.[0]
+  const rName = skeleton.bySlot.get('shoulder.R')?.[0]
+  const l = lName && world.get(lName)
+  const r = rName && world.get(rName)
+  if (!l || !r) return null
+  const lx = l.pos.x - r.pos.x, lz = l.pos.z - r.pos.z
+  if (Math.hypot(lx, lz) < 0.02) return null
+  return Math.atan2(-lz, lx)
+}
+
+function torsoYawSeries(skeleton, dense) {
+  const out = new Float32Array(dense.count)
+  let prev = 0
+  for (let i = 0; i < dense.count; i++) {
+    const yaw = torsoYawAtFrame(skeleton, worldAtFrame(skeleton, dense, i))
+    out[i] = yaw == null ? prev : yaw
+    prev = out[i]
+  }
+  return out
+}
+
+// Projects the root's horizontal path onto a single straight line in the
+// clip's own (circular-mean) facing direction, removing lateral wobble or
+// curve from an otherwise straight walk/jog/etc. without touching the
+// per-frame PACING — how far it travels on each frame along that line is
+// exactly what it already was, only the sideways component is dropped.
+// Deliberately placed right after passRootMotion and before passFootPlant
+// in the pipeline: footPlant's two-bone IK re-aims each leg to wherever the
+// hip actually is every frame, so straightening the path HERE means the
+// legs automatically follow the new straight line too, with no separate
+// per-limb logic needed.
+//
+// This literally follows the character's own measured facing, which is NOT
+// always the same as its overall travel direction: real gait carries a
+// small natural torso twist relative to straight-ahead (found on a jog
+// clip, where the torso held a steady ~1.5deg average offset from the
+// feet-derived travel direction throughout — normal asymmetry, not noise).
+// Projecting across a long clip's full distance turns even a couple of
+// degrees of that into a visible sideways drift, which is an accepted
+// trade-off here: this is meant to make travel match facing, not the
+// other way around.
+export function passStraightenPath(dense, skeleton, opts = {}) {
+  const strength = THREE.MathUtils.clamp(opts.strength ?? 1, 0, 1)
+  const report = { pass: 'straightenPath', changed: false }
+  if (!strength) return report
+  const posArr = dense.root ? dense.root.pos : dense.pos.get(skeleton.hips)
+  if (!posArr) return report
+
+  const hasShoulders = skeleton.bySlot.get('shoulder.L')?.[0] && skeleton.bySlot.get('shoulder.R')?.[0]
+  const series = hasShoulders ? torsoYawSeries(skeleton, dense) : facingYawSeries(skeleton, dense)
+  // Circular mean, not a plain numeric median: yaw wraps across +-PI, and a
+  // character that's mostly facing e.g. 179deg with brief dips to -179deg
+  // would otherwise average to something facing the opposite way entirely.
+  let sx = 0, sz = 0
+  for (const yaw of series) { sx += Math.sin(yaw); sz += Math.cos(yaw) }
+  const len = Math.hypot(sx, sz)
+  if (len < 1e-6) return { ...report, warning: 'No steady facing direction to straighten the path toward.' }
+  const ux = sx / len, uz = sz / len
+
+  const x0 = posArr[0], z0 = posArr[2]
+  for (let i = 0; i < dense.count; i++) {
+    const dx = posArr[i * 3] - x0, dz = posArr[i * 3 + 2] - z0
+    const along = dx * ux + dz * uz
+    posArr[i * 3] = THREE.MathUtils.lerp(posArr[i * 3], x0 + ux * along, strength)
+    posArr[i * 3 + 2] = THREE.MathUtils.lerp(posArr[i * 3 + 2], z0 + uz * along, strength)
+  }
+  return { pass: 'straightenPath', changed: true }
+}
+
+// Slows down one bone's own local rotation — the primitive both
+// passSubtleMovement sliders use. The main lever is speed, not position:
+// `pct` lowers the cutoff of the same zero-phase one-euro filter
+// passSmoothing (above) uses elsewhere in this file, so the bone reacts
+// more sluggishly to its own original motion. Softening the transitions
+// this way naturally rounds off the sharpest peaks too (any low-pass does
+// that as a side effect), which is a modest, mostly-unavoidable amount of
+// "moves less wide" — on top of that we nudge the result a *little*
+// further toward rest, by at most 15% of `pct`, and only ever toward rest,
+// never away from it, so what little position change there is leans
+// consistently closer to the body rather than further from it. Zero-phase
+// means no lag, so a footfall or a hand hit doesn't land on a different
+// frame than it used to.
+function dampBoneSpeed(dense, skeleton, name, pct) {
+  const arr = dense.quat.get(name)
+  if (!arr) return
+  const n = arr.length / 4
+  if (n < 2) return
+  const info = skeleton.byName.get(name)
+  const rest = new THREE.Quaternion(info.restQuat.x, info.restQuat.y, info.restQuat.z, info.restQuat.w)
+  const restInv = rest.clone().invert()
+
+  const minCutoff = THREE.MathUtils.lerp(20, 3.0, pct)
+  const smoothed = zeroPhaseQuat(arr, n, 1 / dense.fps, { minCutoff, beta: 0 })
+
+  const nudge = pct * 0.15
+  const q = new THREE.Quaternion()
+  for (let i = 0; i < n; i++) {
+    q.set(smoothed[i * 4], smoothed[i * 4 + 1], smoothed[i * 4 + 2], smoothed[i * 4 + 3])
+    const delta = restInv.clone().multiply(q)
+    const nudged = nudge > 0 ? new THREE.Quaternion().slerp(delta, 1 - nudge) : delta
+    const out = rest.clone().multiply(nudged)
+    arr[i * 4] = out.x; arr[i * 4 + 1] = out.y; arr[i * 4 + 2] = out.z; arr[i * 4 + 3] = out.w
+  }
+}
+
+// opts.upperPct / opts.lowerPct (0..1 each): slows down the upper body's
+// (spine/chest, neck, head, both arms) or lower body's (hips, both legs)
+// own movement, independently — e.g. keep a sprint's legs driving the pace
+// as-is while reining in exaggerated arm swing, or the reverse. A bone not
+// in either selected half is untouched. Deliberately placed before foot
+// planting in the pipeline (see pipeline.js), same reasoning as
+// passStraightenPath: a slowed leg's new pose is what foot planting then
+// holds still for a planted foot — running this AFTER foot planting would
+// touch its precise holding rotation too and reintroduce sliding.
+export function passSubtleMovement(dense, skeleton, opts = {}) {
+  const upperPct = THREE.MathUtils.clamp(opts.upperPct ?? 0, 0, 1)
+  const lowerPct = THREE.MathUtils.clamp(opts.lowerPct ?? 0, 0, 1)
+  const report = { pass: 'subtleMovement', changed: false }
+  if (!upperPct && !lowerPct) return report
+
+  const upperNames = []
+  if (upperPct) {
+    upperNames.push(...skeleton.spineChain)
+    if (skeleton.neck) upperNames.push(skeleton.neck)
+    if (skeleton.head) upperNames.push(skeleton.head)
+    for (const s of ['L', 'R']) upperNames.push(...(skeleton.chains.arms?.[s] || []))
+  }
+  const lowerNames = []
+  if (lowerPct) {
+    if (skeleton.hips) lowerNames.push(skeleton.hips)
+    for (const s of ['L', 'R']) lowerNames.push(...(skeleton.chains.legs?.[s] || []))
+  }
+  if (!upperNames.length && !lowerNames.length) return { ...report, warning: 'No matching bones found for the selected body half(s).' }
+
+  for (const name of upperNames) dampBoneSpeed(dense, skeleton, name, upperPct)
+  for (const name of lowerNames) dampBoneSpeed(dense, skeleton, name, lowerPct)
+  return { pass: 'subtleMovement', changed: true, upperPct, lowerPct }
 }
 
 // ---- 4. Joint limits --------------------------------------------------------
@@ -368,6 +588,36 @@ export function passJointLimits(dense, skeleton) {
     }
   }
   return { pass: 'jointLimits', changed: framesClamped > 0, framesClamped, bonesClamped: [...bonesClamped] }
+}
+
+// Same clamp as passJointLimits, scoped to just finger/thumb bones (already
+// classified in skeleton.fingers) — lets a user fix curled-through-the-palm
+// or over-splayed fingers without also constraining body joints, or do both
+// independently. "Anatomically accurate" rather than "replace with the
+// closest hand-pose-library pose": that alternative would need a similarity
+// search against the pose library plus a decision for every frame in a
+// clip, and would look like discrete snapping between poses rather than a
+// clean fix — this reuses the same proven per-bone limit clamp instead.
+export function passNaturalHands(dense, skeleton) {
+  const fingerNames = [...skeleton.fingers.values()].flat()
+  if (!fingerNames.length) return { pass: 'naturalHands', changed: false, warning: 'No finger bones found on this rig.' }
+  const q = new THREE.Quaternion()
+  let framesClamped = 0
+  const bonesClamped = new Set()
+  for (const name of fingerNames) {
+    const info = skeleton.byName.get(name)
+    const arr = dense.quat.get(name)
+    if (!arr || !info?.bone) continue
+    for (let i = 0; i < dense.count; i++) {
+      q.set(arr[i * 4], arr[i * 4 + 1], arr[i * 4 + 2], arr[i * 4 + 3])
+      if (clampQuaternionForBone(info.bone, q)) {
+        arr[i * 4] = q.x; arr[i * 4 + 1] = q.y; arr[i * 4 + 2] = q.z; arr[i * 4 + 3] = q.w
+        framesClamped++
+        bonesClamped.add(name)
+      }
+    }
+  }
+  return { pass: 'naturalHands', changed: framesClamped > 0, framesClamped, bonesClamped: [...bonesClamped] }
 }
 
 // ---- detached working bones (for IK-driven passes) -------------------------
@@ -478,10 +728,54 @@ export function passFootPlant(skeleton, dense, contacts, opts = {}) {
 
 // ---- 8. Foot levelling -------------------------------------------------------
 
-// While planted, swing the foot so its rest-pose "up" axis points toward
-// world up (keeps the sole flat on the floor) — same idea as Pose Finder's
-// levelFeet, generalised to any rig's own foot rest orientation instead of
-// a fixed joint table.
+// Contiguous [start, end] (inclusive) index ranges where planted[i] is truthy.
+function plantedRuns(planted) {
+  const runs = []
+  let start = -1
+  for (let i = 0; i < planted.length; i++) {
+    if (planted[i] && start < 0) start = i
+    else if (!planted[i] && start >= 0) { runs.push([start, i - 1]); start = -1 }
+  }
+  if (start >= 0) runs.push([start, planted.length - 1])
+  return runs
+}
+
+// The average of a list of quaternions — component-sum-then-normalize,
+// a good approximation as long as the samples are reasonably close
+// together (true here: one stance run, not the whole clip). Each sample is
+// flipped to the same hemisphere as the first before summing (q and -q are
+// the same rotation, but cancel out under a naive sum).
+function averageQuats(quats) {
+  const first = quats[0]
+  let sx = 0, sy = 0, sz = 0, sw = 0
+  for (const q of quats) {
+    let { x, y, z, w } = q
+    if (x * first.x + y * first.y + z * first.z + w * first.w < 0) { x = -x; y = -y; z = -z; w = -w }
+    sx += x; sy += y; sz += z; sw += w
+  }
+  return new THREE.Quaternion(sx, sy, sz, sw).normalize()
+}
+
+// While planted, pulls the foot's WORLD orientation toward the AVERAGE
+// world orientation it held across that whole stance — damping out
+// within-stance wobble without assuming what a "correct" stance angle
+// should be. Works in world space (via FK through the current hip/knee,
+// not just the foot's own local track) because passFootPlant's two-bone IK
+// runs first and only constrains the foot's WORLD POSITION, leaving the
+// hip/knee free to roll around the leg's own axis — which it does, a
+// little differently frame to frame, as the solver's bend-plane shifts —
+// so the foot's world orientation can drift even while its own local
+// rotation is perfectly constant. Found by comparing the foot's world "up"
+// direction against its (stable) local rotation on real walk mocap.
+// Earlier versions tried to derive an explicit "flat sole" target from the
+// rig's geometry (rest-pose axes, then an exact cross-product sole normal,
+// then one perpendicular to the foot's own length axis) — all of them
+// either baked in a fixed bias (a flat-footed target is simply wrong for a
+// forefoot/midfoot strike, common in a jog or sprint, which plants at a
+// real non-flat angle on purpose) or turned out to be sensitive to exactly
+// which frame or bone was used as the reference. Averaging the run's own
+// world orientation sidesteps all of that: whatever the foot was actually
+// doing through this stance, on average, IS the target.
 export function passFootLevel(skeleton, dense, contacts, opts = {}) {
   const strength = THREE.MathUtils.clamp(opts.strength ?? 1, 0, 1)
   const easeFrames = opts.easeFrames ?? Math.round(dense.fps * 0.1)
@@ -489,45 +783,136 @@ export function passFootLevel(skeleton, dense, contacts, opts = {}) {
   if (!strength) return report
 
   const working = buildWorkingBones(skeleton)
-  const restUp = new THREE.Vector3()
-  const currentWorldUp = new THREE.Vector3()
   const worldQuat = new THREE.Quaternion()
   const parentQuat = new THREE.Quaternion()
-  const swing = new THREE.Quaternion()
   const newWorld = new THREE.Quaternion()
   const newLocal = new THREE.Quaternion()
 
   for (const side of ['L', 'R']) {
     const footName = contacts?.[side]?.boneName
     const planted = contacts?.[side]?.planted
-    if (!footName || !planted) continue
-    const info = skeleton.byName.get(footName)
-    // The rest-pose local axis closest to world up, expressed in the foot's
-    // own rest frame — that's the axis we swing back toward vertical. (For a
-    // rig whose rest pose already has the sole flat, this is just +Y.)
-    restUp.set(0, 1, 0).applyQuaternion(new THREE.Quaternion(info.restQuat.x, info.restQuat.y, info.restQuat.z, info.restQuat.w).invert())
+    if (!footName) continue
+    const arr = dense.quat.get(footName)
+    if (!arr) continue
 
-    for (let i = 0; i < dense.count; i++) {
-      const weight = stanceWeight(planted, i, easeFrames) * strength
-      if (weight <= 0) continue
-      setFrame(working, skeleton, dense, i)
-      const bone = working.get(footName)
-      bone.updateWorldMatrix(true, false)
-      // Where that rest-up axis is CURRENTLY pointing in world space — the
-      // thing that needs to come back to vertical.
-      bone.getWorldQuaternion(worldQuat)
-      currentWorldUp.copy(restUp).applyQuaternion(worldQuat)
-      swing.setFromUnitVectors(currentWorldUp, UP)
-      // Apply that world-space correction on top of the bone's current
-      // world orientation, then convert back to a local rotation.
-      newWorld.copy(swing).multiply(worldQuat)
-      parentQuat.copy(bone.parent ? bone.parent.getWorldQuaternion(new THREE.Quaternion()) : new THREE.Quaternion())
-      newLocal.copy(parentQuat).invert().multiply(newWorld)
-      bone.quaternion.slerp(newLocal, weight)
-      const arr = dense.quat.get(footName)
-      arr[i * 4] = bone.quaternion.x; arr[i * 4 + 1] = bone.quaternion.y; arr[i * 4 + 2] = bone.quaternion.z; arr[i * 4 + 3] = bone.quaternion.w
+    for (const [start, end] of plantedRuns(planted)) {
+      const worldQuats = []
+      for (let i = start; i <= end; i++) {
+        setFrame(working, skeleton, dense, i)
+        const bone = working.get(footName)
+        bone.updateWorldMatrix(true, false)
+        worldQuats.push(bone.getWorldQuaternion(new THREE.Quaternion()))
+      }
+      const avgWorld = averageQuats(worldQuats)
+
+      for (let i = start; i <= end; i++) {
+        const weight = stanceWeight(planted, i, easeFrames) * strength
+        if (weight <= 0) continue
+        setFrame(working, skeleton, dense, i)
+        const bone = working.get(footName)
+        bone.updateWorldMatrix(true, false)
+        bone.getWorldQuaternion(worldQuat)
+        const target = avgWorld.clone()
+        if (worldQuat.dot(target) < 0) target.set(-target.x, -target.y, -target.z, -target.w)
+        newWorld.copy(worldQuat).slerp(target, weight)
+        parentQuat.copy(bone.parent ? bone.parent.getWorldQuaternion(new THREE.Quaternion()) : new THREE.Quaternion())
+        newLocal.copy(parentQuat).invert().multiply(newWorld)
+        bone.quaternion.copy(newLocal)
+        arr[i * 4] = bone.quaternion.x; arr[i * 4 + 1] = bone.quaternion.y; arr[i * 4 + 2] = bone.quaternion.z; arr[i * 4 + 3] = bone.quaternion.w
+      }
     }
     report.changed = true
   }
   return report
+}
+
+// ---- avoid clipping ---------------------------------------------------------
+
+function nearestPointOnSegment(a, b, p, out) {
+  const abx = b.x - a.x, aby = b.y - a.y, abz = b.z - a.z
+  const len2 = abx * abx + aby * aby + abz * abz
+  const t = len2 > 1e-12 ? THREE.MathUtils.clamp(((p.x - a.x) * abx + (p.y - a.y) * aby + (p.z - a.z) * abz) / len2, 0, 1) : 0
+  out.set(a.x + abx * t, a.y + aby * t, a.z + abz * t)
+  return out.distanceTo(p)
+}
+
+// Closest point (and distance) on a polyline (a sequence of connected
+// segments) to `p`. Used to treat the spine chain as a rough torso
+// "capsule" centreline for the hand/arm to stay outside of.
+function nearestPointOnPolyline(points, p, out) {
+  let bestDist = Infinity
+  const candidate = new THREE.Vector3()
+  for (let i = 0; i < points.length - 1; i++) {
+    const d = nearestPointOnSegment(points[i], points[i + 1], p, candidate)
+    if (d < bestDist) { bestDist = d; out.copy(candidate) }
+  }
+  return bestDist
+}
+
+// Nudges a hand outward, with the minimum two-bone IK correction, whenever
+// it comes within `radiusFactor` x shoulder-width of the spine/head
+// centreline — the common "hand/forearm sinks into the belly or chest"
+// clipping case. The radius is relative to the character's own shoulder
+// width rather than an absolute number specifically so it works regardless
+// of whether the rig is modelled in metres, centimetres, or anything else.
+// Only ever moves the arm that's clipping; never touches the torso itself.
+export function passAvoidClipping(skeleton, dense, opts = {}) {
+  const strength = THREE.MathUtils.clamp(opts.strength ?? 1, 0, 1)
+  const report = { pass: 'avoidClipping', changed: false }
+  if (!strength) return report
+  if (!skeleton.hips || !skeleton.spineChain.length) return { ...report, warning: 'No spine chain found — cannot check for clipping.' }
+
+  const armsBySide = {}
+  for (const side of ['L', 'R']) {
+    const chain = skeleton.chains.arms?.[side]
+    if (chain && chain.length >= 3) armsBySide[side] = chain
+  }
+  if (!Object.keys(armsBySide).length) return { ...report, warning: 'No arms found — cannot check for clipping.' }
+
+  const centrelineNames = [skeleton.hips, ...skeleton.spineChain, ...(skeleton.neck ? [skeleton.neck] : []), ...(skeleton.head ? [skeleton.head] : [])]
+  const radiusFactor = opts.radiusFactor ?? 0.4
+  const working = buildWorkingBones(skeleton)
+
+  const shoulderL = new THREE.Vector3(), shoulderR = new THREE.Vector3()
+  const handPos = new THREE.Vector3(), nearest = new THREE.Vector3(), dir = new THREE.Vector3(), target = new THREE.Vector3()
+  let framesChanged = 0
+  const sidesTouched = new Set()
+
+  for (let i = 0; i < dense.count; i++) {
+    setFrame(working, skeleton, dense, i)
+    working.get(skeleton.hips).updateWorldMatrix(true, true)
+
+    let shoulderWidth = null
+    if (armsBySide.L && armsBySide.R) {
+      working.get(armsBySide.L[0]).getWorldPosition(shoulderL)
+      working.get(armsBySide.R[0]).getWorldPosition(shoulderR)
+      shoulderWidth = shoulderL.distanceTo(shoulderR)
+    }
+    if (!shoulderWidth) continue
+    const radius = radiusFactor * shoulderWidth
+    const centreline = centrelineNames.map((n) => working.get(n).getWorldPosition(new THREE.Vector3()))
+
+    for (const side of Object.keys(armsBySide)) {
+      const chain = armsBySide[side]
+      const handName = chain[chain.length - 1]
+      const handBone = working.get(handName)
+      handBone.getWorldPosition(handPos)
+      const dist = nearestPointOnPolyline(centreline, handPos, nearest)
+      if (dist >= radius) continue
+
+      dir.copy(handPos).sub(nearest)
+      if (dir.lengthSq() < 1e-10) dir.set(side === 'L' ? 1 : -1, 0, 0)
+      dir.normalize()
+      target.copy(nearest).addScaledVector(dir, radius)
+      target.lerp(handPos, 1 - strength) // strength < 1 only partially pushes it out
+
+      const root = working.get(chain[chain.length - 3])
+      const mid = working.get(chain[chain.length - 2])
+      solveTwoBone(root, mid, handBone, target, {})
+      readFrame(working, skeleton, dense, i, [chain[chain.length - 3], chain[chain.length - 2]])
+      framesChanged++
+      sidesTouched.add(side)
+    }
+  }
+  return { pass: 'avoidClipping', changed: framesChanged > 0, framesChanged, sides: [...sidesTouched] }
 }
