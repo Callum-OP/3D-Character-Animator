@@ -23,7 +23,8 @@ export function captureLibraryRig(model) {
   }
 }
 
-function restoreSource(rig) {
+// Rebuild a saved rig's rest hierarchy as live objects: { root, bones }.
+export function restoreSource(rig) {
   if (!Array.isArray(rig?.nodes) || !rig.nodes.length) throw new Error('The saved source rig is invalid.')
   const root = new THREE.Group()
   const nodes = rig.nodes.map((item) => {
@@ -42,7 +43,10 @@ function restoreSource(rig) {
   let reachable = 0
   root.traverse(() => { reachable++ })
   if (reachable !== nodes.length + 1) throw new Error('The saved source rig has an invalid hierarchy.')
-  const bones = nodes.filter((node) => node.isBone)
+  // Hierarchy order (parents first), whatever order the rig was saved in: a rig captured from a loaded model lists its
+  // bones in skin order (Spine2 before Spine, or starting at a fingertip), and bone matching expects parents first.
+  const bones = []
+  root.traverse((node) => { if (node.isBone) bones.push(node) })
   if (!bones.length || new Set(bones.map((bone) => bone.name)).size !== bones.length) {
     throw new Error('The saved source rig needs uniquely named bones for retargeting.')
   }

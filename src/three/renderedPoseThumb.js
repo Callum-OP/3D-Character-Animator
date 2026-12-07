@@ -2,7 +2,7 @@ import * as THREE from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { analyseHands, analyticHandPose, handPoseToBoneQuats, handPosesFromBVH, migrateHandPose, restQuatLookup, rigsForSide } from './handPose.js'
 import { applyClipFrame, posedBoneBounds, representativeClipTime } from './poseThumb.js'
-import { loadPresetPoseText, loadPresetText } from './poseLibraryPresets.js'
+import { entryBVHText, entryPoseText, isBVHEntry } from './poseLibraryFiles.js'
 import { retargetLibraryPreview, retargetPreviewBVH } from './posePreviewRetarget.js'
 
 const SIZE = 192
@@ -91,9 +91,9 @@ function reset(runtime) {
 async function applyEntry(runtime, entry) {
   const { root } = runtime
   if (entry.kind === 'body') {
-    if (entry.source === 'preset') {
+    if (isBVHEntry(entry)) {
       // retargeted like applying it (and like the live preview), not copied bone-for-bone
-      const clip = await retargetPreviewBVH(await loadPresetPoseText(entry), root, entry.name)
+      const clip = await retargetPreviewBVH(await entryPoseText(entry), root, entry.name)
       applyClipFrame(root, clip, 0, (name) => findBone(root, name))
     } else if (entry.data?.rig) {
       applyClipFrame(root, retargetLibraryPreview(entry, root), 0, (name) => findBone(root, name))
@@ -110,9 +110,9 @@ async function applyEntry(runtime, entry) {
     let poses
     if (entry.source === 'basic') {
       poses = Object.fromEntries(rigs.map((rig) => [rig.side, analyticHandPose(rig, entry)]))
-    } else if (entry.source === 'preset') {
+    } else if (isBVHEntry(entry)) {
       const { BVHLoader } = await import('three/examples/jsm/loaders/BVHLoader.js')
-      poses = handPosesFromBVH(new BVHLoader().parse(await loadPresetPoseText(entry)))
+      poses = handPosesFromBVH(new BVHLoader().parse(await entryPoseText(entry)))
     } else {
       poses = Object.fromEntries(Object.entries(entry.data?.poses || {}).map(([side, pose]) => [side, migrateHandPose(pose)]))
     }
@@ -127,8 +127,8 @@ async function applyEntry(runtime, entry) {
   } else if (entry.kind === 'animation') {
     let clip
     let resolver = null
-    if (entry.source === 'preset') {
-      clip = await retargetPreviewBVH(await loadPresetText(entry), root, entry.name)
+    if (isBVHEntry(entry)) {
+      clip = await retargetPreviewBVH(await entryBVHText(entry), root, entry.name)
     } else {
       const json = entry.data?.clip
       clip = entry.data?.rig ? retargetLibraryPreview(entry, root) : THREE.AnimationClip.parse(json?.clip || json)

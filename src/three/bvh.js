@@ -424,6 +424,24 @@ export function buildSlotFallbackMap(bones) {
 // e.g. "Bone_01", "Bone_02"),
 // then fall back to guessing the rest from the skeleton's shape. Returns the slot
 // map plus which keys were filled by the position guess rather than a name.
+// Slot matching reads bone names parent-first (the first spine bone found is the lowest). A loaded model lists its
+// bones in skin order, which can put Spine2 before Spine (or start at a fingertip), and then the chest was matched to
+// the lower spine and the back folded over. When the bones themselves are known, order the names by depth (stable,
+// so siblings keep their order).
+function parentFirst(names, boneObjs) {
+  if (!boneObjs?.length) return names
+  const depth = new Map()
+  for (const b of boneObjs) {
+    let d = 0
+    for (let p = b.parent; p; p = p.parent) d++
+    if (b.name && !depth.has(b.name)) depth.set(b.name, d)
+  }
+  return names
+    .map((name, i) => ({ name, i, d: depth.has(name) ? depth.get(name) : Infinity }))
+    .sort((a, b) => a.d - b.d || a.i - b.i)
+    .map((x) => x.name)
+}
+
 function classifyOrGuess(names, boneObjs) {
   const map = firstBySlot(names)
   const guessedKeys = new Set()
@@ -455,8 +473,8 @@ function classifyOrGuess(names, boneObjs) {
 // what's there" behaviour the mapping editor already relies on for
 // hand-fixing a mapping.
 export function buildSlotMapping(targetNames, sourceNames, targetBones, sourceBones) {
-  const { map: t, guessedKeys: tGuessed } = classifyOrGuess(targetNames, targetBones)
-  const { map: s, guessedKeys: sGuessed } = classifyOrGuess(sourceNames, sourceBones)
+  const { map: t, guessedKeys: tGuessed } = classifyOrGuess(parentFirst(targetNames, targetBones), targetBones)
+  const { map: s, guessedKeys: sGuessed } = classifyOrGuess(parentFirst(sourceNames, sourceBones), sourceBones)
   return HUMANOID_SLOTS.map((slot) => ({
     key: slot.key,
     label: slot.label,
@@ -469,12 +487,14 @@ export function buildSlotMapping(targetNames, sourceNames, targetBones, sourceBo
 // Normalize a bone name for direct matching across conventions: drop case, the
 // DEF- and namespace prefixes, separators, and a trailing "bb" marker. So
 // "spine2_bb_" ~ "Spine2", "lefthandindex1_bb_" ~ "LeftHandIndex1", and
-// "rig:LeftArm" ~ "leftarm".
+// "rig:LeftArm" ~ "leftarm", "mixamorigSpine1" ~ "Spine1".
 function normBoneName(n) {
   return n
     .toLowerCase()
     .replace(/^[^:]+:/, '')
     .replace(/^def-/, '')
+    // Mixamo's prefix with no separator after it ("mixamorigSpine1", as FBX files often name them)
+    .replace(/^mixamorig\d*/, '')
     .replace(/[ _.:-]/g, '')
     .replace(/bb$/, '')
 }

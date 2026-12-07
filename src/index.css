@@ -3934,6 +3934,8 @@ img.pl-thumb-model { object-fit: contain; }
 .icon-btn.active { background: var(--accent); color: #fff; }
 .pl-dots { margin-left: auto; width: 24px; height: 24px; line-height: 1; border: 0; border-radius: 6px; background: transparent; color: inherit; opacity: .35; cursor: pointer; }
 .pl-dots:hover, .pl-dots.active { opacity: 1; }
+.pl-panel.pl-dropping { outline: 2px dashed var(--accent, #e8863a); outline-offset: -6px; }
+.pl-drop-hint { position: absolute; inset: 12px; display: flex; align-items: center; justify-content: center; text-align: center; padding: 24px; border-radius: 10px; background: rgba(0,0,0,.55); font-weight: 600; pointer-events: none; z-index: 5; }
 /* "Clips on this character" rows in Animate > Manage clips */
 .kf-list-row.clip-row {
   display: flex;

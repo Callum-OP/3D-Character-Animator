@@ -2,7 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { useStore } from '../store.js'
-import { listPresets, presetThumb, loadPresetPoseText, loadPresetText } from '../three/poseLibraryPresets.js'
+import { listPresets, presetThumb } from '../three/poseLibraryPresets.js'
+import {
+  isBVHEntry, entryBVHText, entryPoseText, importFilesToLibrary, describeImport, importAccept,
+  exportability, entryToBVH, entriesToBVHZip, downloadBlob,
+} from '../three/poseLibraryFiles.js'
 import {
   listEntries, deleteEntry, renameEntry, exportLibraryJSON, importLibraryJSON, isPersistent,
   getRenderedThumb, putRenderedThumb, listTypes, addType, renameType, deleteType, setEntryCategory,
@@ -338,10 +342,10 @@ function PosePreview({ tab, entry, side, strength, handAdjust, previewVersion })
             }
           }
         } else if (tab === 'body') {
-          if (entry.source === 'preset') {
+          if (isBVHEntry(entry)) {
             // Retarget the preset the same way applying it does, so the example shows what the character will get
             // whatever rig convention the BVH was written in (copying its raw rotations only suits one convention).
-            const text = await loadPresetPoseText(entry)
+            const text = await entryPoseText(entry)
             if (cancelled) return
             const clip = await retargetPreviewBVH(text, preview.root, entry.name)
             if (cancelled) return
@@ -368,9 +372,9 @@ function PosePreview({ tab, entry, side, strength, handAdjust, previewVersion })
                 if (bone) bone.quaternion.set(value[0], value[1], value[2], value[3])
               }
             }
-          } else if (entry.source === 'preset') {
+          } else if (isBVHEntry(entry)) {
             const { BVHLoader } = await import('three/examples/jsm/loaders/BVHLoader.js')
-            const text = await loadPresetPoseText(entry)
+            const text = await entryPoseText(entry)
             if (cancelled) return
             const parsed = new BVHLoader().parse(text)
             poses = handPosesFromBVH(parsed)
@@ -392,8 +396,8 @@ function PosePreview({ tab, entry, side, strength, handAdjust, previewVersion })
         } else if (tab === 'animation') {
           let clip
           let entryResolver = null
-          if (entry.source === 'preset') {
-            const text = await loadPresetText(entry)
+          if (isBVHEntry(entry)) {
+            const text = await entryBVHText(entry)
             if (cancelled) return
             clip = await retargetPreviewBVH(text, preview.root, entry.name)
             if (cancelled) return
@@ -433,7 +437,7 @@ function PosePreview({ tab, entry, side, strength, handAdjust, previewVersion })
   )
 }
 
-function Card({ entry, rendered, onApply, onDelete, onRename, onPreview, onMenu }) {
+function Card({ entry, rendered, onApply, onDelete, onRename, onPreview, onMenu, onExport }) {
   const [thumb, setThumb] = useState(entry.thumb || null)
   const [image, setImage] = useState(null)
   const ref = useRef(null)
@@ -511,7 +515,9 @@ function Card({ entry, rendered, onApply, onDelete, onRename, onPreview, onMenu 
           />
         ) : <span className="pl-name">{entry.name}</span>}
         <span className="pl-sub">
-          {entry.source === 'preset' ? (entry.category || 'Preset') : (entry.category ? `Mine · ${entry.category}` : 'Mine')}
+          {entry.source === 'preset'
+            ? (entry.category || 'Preset')
+            : `${entry.importedFrom ? 'Imported' : 'Mine'}${entry.category ? ` · ${entry.category}` : ''}`}
           {duration ? ` · ${duration.toFixed(1)}s` : ''}
         </span>
       </button>
@@ -519,6 +525,7 @@ function Card({ entry, rendered, onApply, onDelete, onRename, onPreview, onMenu 
         <span className="pl-card-tools">
           <button title="Rename" onClick={() => setEditing(true)}>✎</button>
           <button title="Change type" aria-label="Change type" onClick={(e) => onMenu?.(e, entry)}>🏷</button>
+          {exportability(entry).ok && <button title="Export as BVH" aria-label="Export as BVH" onClick={() => onExport?.(entry)}>⤓</button>}
           <button title="Delete" className="danger" onClick={() => onDelete(entry)}>×</button>
         </span>
       )}
@@ -549,6 +556,9 @@ export default function PoseLibrary({ onOpenPoseFinder }) {
   const [newType, setNewType] = useState(null) // { entry? } while a new type's name is being typed
   const [newTypeName, setNewTypeName] = useState('')
   const fileRef = useRef(null)
+  const addFilesRef = useRef(null)
+  const [importing, setImporting] = useState(false)
+  const [dropping, setDropping] = useState(false)
   const layout = useFloatingPanel('poseLibrary')
   const [previewEntry, setPreviewEntry] = useState(null)
   const [handAdjust, setHandAdjust] = useState(null)
@@ -651,6 +661,7 @@ export default function PoseLibrary({ onOpenPoseFinder }) {
     ...(canRetargetManually(entry)
       ? [{ id: 'retarget', label: 'Retarget manually…', disabled: !hasCharacter }]
       : []),
+    ...(exportability(entry).ok ? [{ id: 'export-bvh', label: 'Export as BVH…' }] : []),
     ...(entry.source === 'mine' ? [
       { separator: true },
       { id: 'type:', label: `${entry.category ? '\u2003' : '✓ '}No type` },
@@ -663,6 +674,7 @@ export default function PoseLibrary({ onOpenPoseFinder }) {
   const onCardMenu = (e, entry) => rowMenu.openAt(e, menuItems(entry), (id) => {
     if (id === 'apply') onApply(entry)
     else if (id === 'retarget') onStartRetarget(entry)
+    else if (id === 'export-bvh') onExportBVH(entry)
     else if (id === 'delete') onDelete(entry)
     else if (id === 'type-new') { setNewType({ entry }); setNewTypeName('') }
     else if (id.startsWith('type:')) setEntryCategory(entry.id, id.slice(5)).then(refresh)
@@ -690,8 +702,58 @@ export default function PoseLibrary({ onOpenPoseFinder }) {
     if (file) run(async () => { const n = await importLibraryJSON(JSON.parse(await file.text())); await refresh(); return `Imported ${n} entr${n === 1 ? 'y' : 'ies'}.` })
   }
 
+  const onExportBVH = (entry) => run(async () => {
+    const { text, fileName } = await entryToBVH(entry)
+    downloadBlob(new Blob([text], { type: 'text/plain' }), fileName)
+    return `Exported “${entry.name}” as ${fileName}.`
+  })
+  const mineHere = mine.filter((e) => e.kind === tab)
+  const exportableMine = mineHere.filter((e) => exportability(e).ok)
+  const onExportAllBVH = () => run(async () => {
+    const { blob, count, skipped } = await entriesToBVHZip(exportableMine)
+    if (!count) throw new Error('None of your entries here can be exported as BVH.')
+    downloadBlob(blob, `pose-library-${tab}-bvh.zip`)
+    return `Exported ${count} BVH file${count === 1 ? '' : 's'}${skipped ? ` (${skipped} skipped)` : ''}.`
+  })
+  const addFiles = async (files) => {
+    const list = [...(files || [])]
+    if (!list.length || importing) return
+    setImporting(true)
+    setMsg(`Reading ${list.length === 1 ? list[0].name : `${list.length} files`}…`)
+    try {
+      const result = await importFilesToLibrary(list, tab, saveType)
+      await refresh()
+      if (result.added.length) { setSource('all'); setCategory('all'); setQuery('') }
+      setMsg(describeImport(result))
+    } catch (e) {
+      setMsg(e.message || String(e))
+    } finally {
+      setImporting(false)
+    }
+  }
+  const onAddFiles = (e) => {
+    const files = [...(e.target.files || [])]
+    e.target.value = ''
+    addFiles(files)
+  }
+  const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files')
+  const dropProps = {
+    onDragOver: (e) => { if (!hasFiles(e)) return; e.preventDefault(); e.stopPropagation(); if (!dropping) setDropping(true) },
+    onDragLeave: (e) => { if (!e.currentTarget.contains(e.relatedTarget)) setDropping(false) },
+    onDrop: (e) => {
+      if (!hasFiles(e)) return
+      e.preventDefault()
+      e.stopPropagation()
+      setDropping(false)
+      addFiles(e.dataTransfer.files)
+    },
+  }
+  const addFilesTitle = tab === 'animation'
+    ? 'Add .bvh files, or 3D models (FBX, GLB, glTF, DAE, .blend, zip) whose animations are added one entry per clip. You can also drop files on the library.'
+    : `Add .bvh files as ${tab} poses (the last frame is the pose). You can also drop files on the library.`
+
   return (
-    <aside className="pl-panel" role="dialog" aria-label="Pose Library" ref={layout.panelRef} style={layout.style}>
+    <aside className={'pl-panel' + (dropping ? ' pl-dropping' : '')} role="dialog" aria-label="Pose Library" ref={layout.panelRef} style={layout.style} {...dropProps}>
       <div className="pl-head" onPointerDown={layout.onDragStart} title="Drag here to move the library">
         <div className="seg">
           {TABS.map(([key, label]) => (
@@ -781,6 +843,7 @@ export default function PoseLibrary({ onOpenPoseFinder }) {
             onApply={onApply}
             onDelete={onDelete}
             onRename={onRename}
+            onExport={onExportBVH}
             onPreview={(next) => {
               setHandAdjust(null)
               setPreviewEntry(next)
@@ -818,16 +881,21 @@ export default function PoseLibrary({ onOpenPoseFinder }) {
             <button className="btn" disabled={!hasCharacter} onClick={() => onSave(() => saveCurrentHandPose('R', nameOrUndefined(), saveType))}>Save right hand</button>
           </>
         )}
-        {tab === 'animation' && onOpenPoseFinder && (
+        {tab === 'animation' && <button className="btn" disabled={!activeClipName} title={activeClipName ? '' : 'Pick a clip in Animate first'} onClick={() => onSave(() => saveClipToLibrary(activeClipName, nameOrUndefined(), saveType))}>Save current clip</button>}
+        {(tab === 'animation' || tab === 'body') && onOpenPoseFinder && (
           <button
             className="btn secondary"
-            title={window.animare?.pose ? 'Turn a video into a mocap clip with Pose Finder' : 'Pose Finder runs on your own computer, so it needs the desktop app'}
+            title={window.animare?.pose
+              ? (tab === 'body' ? 'Turn a photo into a pose with Pose Finder (open an image there)' : 'Turn a video into a mocap clip with Pose Finder')
+              : 'Pose Finder runs on your own computer, so it needs the desktop app'}
             onClick={() => { close(); onOpenPoseFinder() }}
           >
-            Make from video…
+            {tab === 'body' ? 'Make from image…' : 'Make from video…'}
           </button>
         )}
-        {tab === 'animation' && <button className="btn" disabled={!activeClipName} title={activeClipName ? '' : 'Pick a clip in Animate first'} onClick={() => onSave(() => saveClipToLibrary(activeClipName, nameOrUndefined(), saveType))}>Save current clip</button>}
+        <button className="btn secondary" disabled={importing} title={addFilesTitle} onClick={() => addFilesRef.current?.click()}>
+          {importing ? 'Adding…' : 'Add from file…'}
+        </button>
         <button className={'pl-dots' + (manage ? ' active' : '')} title="More: import / export library" aria-label="More options" aria-pressed={manage} onClick={() => setManage((m) => !m)}>⋯</button>
       </div>
       {newType && (
@@ -864,9 +932,26 @@ export default function PoseLibrary({ onOpenPoseFinder }) {
             <button className="btn secondary" onClick={onExport}>Export library</button>
             <button className="btn secondary" onClick={() => fileRef.current?.click()}>Import library</button>
           </div>
+          {tab !== 'hand' && (
+            <>
+              <b>BVH files</b>
+              <div className="pl-foot">
+                <button className="btn secondary" disabled={importing} title={addFilesTitle} onClick={() => addFilesRef.current?.click()}>Add from file…</button>
+                <button
+                  className="btn secondary" disabled={!exportableMine.length}
+                  title={exportableMine.length ? `Every ${tab} entry of yours here, one .bvh each, in a zip` : `Nothing of yours on this tab can be exported yet`}
+                  onClick={onExportAllBVH}
+                >
+                  Export mine as BVH (.zip)
+                </button>
+              </div>
+            </>
+          )}
         </div>
       )}
       <input ref={fileRef} type="file" accept=".json,application/json" style={{ display: 'none' }} onChange={onImport} />
+      <input ref={addFilesRef} type="file" multiple accept={importAccept(tab)} style={{ display: 'none' }} onChange={onAddFiles} data-testid="pl-add-files" />
+      {dropping && <div className="pl-drop-hint">{tab === 'animation' ? 'Drop .bvh or model files to add their animations' : `Drop .bvh files to add them as ${tab} poses`}</div>}
       {!isPersistent() && <div className="pl-msg">Browser storage isn’t available, so saved poses will be lost when you close the app. Use Export library to keep them.</div>}
       {msg && <div className="pl-msg">{msg}</div>}
       {rowMenu.element}

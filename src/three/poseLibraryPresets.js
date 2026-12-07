@@ -16,7 +16,7 @@ const FILES = import.meta.glob('../poseLibrary/**/*.bvh', { query: '?url', impor
 
 export const KINDS = ['body', 'hand', 'animation']
 
-function prettify(file) {
+export function prettify(file) {
   return file
     .replace(/\.bvh$/i, '')
     .replace(/([a-z])([A-Z])/g, '$1 $2')
@@ -87,6 +87,16 @@ async function parseText(text, name) {
   return { skeleton: result.skeleton, clip: result.clip, name }
 }
 
+// A stick-figure thumbnail (and, for animations, the duration) for BVH text: the middle frame of an animation, the
+// last frame of a pose. Throws when the text is not a BVH it can read.
+export async function bvhTextThumb(text, kind, name = 'pose') {
+  const info = bvhInfo(text)
+  const mid = info ? (kind === 'animation' ? Math.floor(info.frames / 2) : info.frames - 1) : 0
+  const parsed = await parseText(bvhSingleFrame(text, mid), name)
+  const thumb = thumbFromParsedBVH(parsed, kind)
+  return { ...thumb, duration: kind === 'animation' && info ? info.duration : undefined }
+}
+
 // A stick-figure thumbnail (and, for animations, the duration) for a preset. Cached; failures give an empty thumbnail.
 export function presetThumb(preset) {
   if (!thumbs.has(preset.id)) {
@@ -94,12 +104,7 @@ export function presetThumb(preset) {
       preset.id,
       (async () => {
         try {
-          const text = await loadPresetText(preset)
-          const info = bvhInfo(text)
-          const mid = info ? (preset.kind === 'animation' ? Math.floor(info.frames / 2) : info.frames - 1) : 0
-          const parsed = await parseText(bvhSingleFrame(text, mid), preset.name)
-          const thumb = thumbFromParsedBVH(parsed, preset.kind)
-          return { ...thumb, duration: preset.kind === 'animation' && info ? info.duration : undefined }
+          return await bvhTextThumb(await loadPresetText(preset), preset.kind, preset.name)
         } catch {
           return { segs: [] }
         }

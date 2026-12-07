@@ -19,7 +19,11 @@ vi.mock('../three/poseLibraryActions.js', () => ({
   beginHandAdjust: vi.fn(), setHandCurl: vi.fn(), endHandAdjust: vi.fn(),
 }))
 vi.mock('../three/clipMovement.js', () => ({ setClipMovementRemoved: vi.fn() }))
-vi.mock('../three/poseLibraryPresets.js', () => ({ listPresets: () => [], presetThumb: async () => ({ segs: [] }) }))
+vi.mock('../three/poseLibraryPresets.js', () => ({
+  listPresets: () => [], presetThumb: async () => ({ segs: [] }),
+  bvhTextThumb: async () => ({ segs: [[1, 1, 2, 2]], duration: 1 }),
+  prettify: (s) => s.split(/[_-]+/).map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' '),
+}))
 
 const PoseLibrary = (await import('../panels/PoseLibrary.jsx')).default
 const actions = await import('../three/poseLibraryActions.js')
@@ -34,6 +38,42 @@ beforeEach(async () => {
 })
 
 describe('Pose Library panel', () => {
+  it('adds BVH files to the library and exports them again as BVH', async () => {
+    const bvh = [
+      'HIERARCHY', 'ROOT Hips', '{', ' OFFSET 0 0 0', ' CHANNELS 6 Xposition Yposition Zposition Zrotation Xrotation Yrotation',
+      ' End Site', ' {', '  OFFSET 0 1 0', ' }', '}', 'MOTION', 'Frames: 2', 'Frame Time: 0.5', '0 0 0 0 0 0', '0 0 1 0 0 0', '',
+    ].join('\n')
+    useStore.setState({ poseLibraryTab: 'animation' })
+    const { container } = render(<PoseLibrary />)
+    const input = container.querySelector('[data-testid="pl-add-files"]')
+    expect(input.getAttribute('accept')).toContain('.fbx')
+    fireEvent.change(input, { target: { files: [new File([bvh], 'side_step.bvh')] } })
+    expect(await screen.findByText(/Added 1 entry/)).toBeTruthy()
+    expect(await screen.findByTitle('Apply “Side Step”')).toBeTruthy()
+    expect(screen.getByText(/^Imported/)).toBeTruthy()
+
+    const created = []
+    const origCreate = URL.createObjectURL
+    URL.createObjectURL = (blob) => { created.push(blob); return 'blob:x' }
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    try {
+      fireEvent.click(screen.getByTitle('Export as BVH'))
+      expect(await screen.findByText(/Exported “Side Step” as Side Step\.bvh/)).toBeTruthy()
+      expect(await created[0].text()).toBe(bvh)
+      expect(click).toHaveBeenCalled()
+    } finally {
+      URL.createObjectURL = origCreate
+      click.mockRestore()
+    }
+  })
+
+  it('body tab only takes BVH files', async () => {
+    useStore.setState({ poseLibraryTab: 'body' })
+    const { container } = render(<PoseLibrary />)
+    await screen.findByText('Save current pose')
+    expect(container.querySelector('[data-testid="pl-add-files"]').getAttribute('accept')).toBe('.bvh')
+  })
+
   it('Animation tab can send you to Pose Finder, and closes the library', async () => {
     const onOpenPoseFinder = vi.fn()
     useStore.setState({ poseLibraryTab: 'animation' })
@@ -48,6 +88,21 @@ describe('Pose Library panel', () => {
     render(<PoseLibrary onOpenPoseFinder={() => {}} />)
     await screen.findByText('Save current pose')
     expect(screen.queryByText('Make from video…')).toBeNull()
+  })
+
+  it('Body tab can send you to Pose Finder to make a pose from an image; Hand cannot', async () => {
+    const onOpenPoseFinder = vi.fn()
+    useStore.setState({ poseLibraryTab: 'body' })
+    render(<PoseLibrary onOpenPoseFinder={onOpenPoseFinder} />)
+    fireEvent.click(await screen.findByText('Make from image…'))
+    expect(onOpenPoseFinder).toHaveBeenCalledTimes(1)
+    expect(useStore.getState().poseLibraryTab).toBeNull()
+    cleanup()
+    useStore.setState({ poseLibraryTab: 'hand' })
+    render(<PoseLibrary onOpenPoseFinder={onOpenPoseFinder} />)
+    await screen.findByText('Save left hand')
+    expect(screen.queryByText('Make from image…')).toBeNull()
+    expect(screen.getAllByText('Add from file…').length).toBeGreaterThan(0)
   })
 
   it('is hidden until opened from the menu', () => {

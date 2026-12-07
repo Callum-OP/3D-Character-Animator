@@ -29,7 +29,7 @@ import {
 } from './handPose.js'
 import { fingerInfo } from './fingers.js'
 import { animationThumbFromClipJSON, bodyThumb, handThumbFromBones } from './poseThumb.js'
-import { loadPresetPoseText, loadPresetText } from './poseLibraryPresets.js'
+import { entryBVHText, entryPoseText, isBVHEntry } from './poseLibraryFiles.js'
 import { bvhInfo } from './bvhText.js'
 import { cleanTypeName, putEntry } from './poseLibraryStore.js'
 import { libraryRigsMatch } from './libraryRetarget.js'
@@ -99,8 +99,8 @@ export function canRetargetManually(entry) {
 export async function beginManualRetarget(entry) {
   if (!canRetargetManually(entry)) throw new Error('Hand poses are placed finger by finger, so there is no bone mapping to edit.')
   if (!useStore.getState().modelInfo) throw new Error('Load a character first.')
-  if (entry.source === 'preset') {
-    const text = entry.kind === 'body' ? await loadPresetPoseText(entry) : await loadPresetText(entry)
+  if (isBVHEntry(entry)) {
+    const text = entry.kind === 'body' ? await entryPoseText(entry) : await entryBVHText(entry)
     return beginBVHTextMapping(text, entry.name)
   }
   return beginLibraryMapping(entry.data?.rig, entry.name)
@@ -112,15 +112,16 @@ export async function beginManualRetarget(entry) {
 export async function applyBodyEntry(entry, { keepHands = true, slots = null } = {}) {
   let bones
   let positionOffsets
-  if (entry.source !== 'preset' && entry.data.positionOffsets) {
+  const fromBVH = isBVHEntry(entry)
+  if (!fromBVH && entry.data.positionOffsets) {
     const sameRig = !slots && libraryRigsMatch(entry.data.rig, getLibraryRig())
     if (!sameRig && Object.keys(entry.data.positionOffsets).length) {
       throw new Error('This pose contains hip movement and can only be applied to its original rig.')
     }
     if (sameRig) positionOffsets = entry.data.positionOffsets
   }
-  if (entry.source === 'preset') {
-    const text = await loadPresetPoseText(entry)
+  if (fromBVH) {
+    const text = await entryPoseText(entry)
     bones = await poseFromBVHText(text, entry.name, { slots })
     if (!Object.keys(bones).length) throw new Error(`"${entry.name}" didn't match any of this character's bones.`)
   } else if (slots) {
@@ -133,7 +134,7 @@ export async function applyBodyEntry(entry, { keepHands = true, slots = null } =
   if (keepHands) {
     for (const name of fingerBoneNames()) delete bones[name]
   }
-  if (entry.source !== 'preset' && !entry.data.rig && Object.keys(bones).length &&
+  if (!fromBVH && !entry.data.rig && Object.keys(bones).length &&
       !getPoseBones().some((bone) => Object.hasOwn(bones, bone.name))) {
     throw new Error('This older library pose has no source rig and cannot be retargeted. Save it again from its original character.')
   }
@@ -151,7 +152,7 @@ export async function applyHandEntry(entry, { side = 'both', amount = 1 } = {}) 
     for (const rig of targets) Object.assign(quats, handPoseToBoneQuats(rig, analyticHandPose(rig, entry), amount))
   } else {
     let poses
-    if (entry.source === 'preset') poses = await presetHandPoses(entry)
+    if (isBVHEntry(entry)) poses = await presetHandPoses(entry)
     else poses = Object.fromEntries(Object.entries(entry.data.poses || {}).map(([k, p]) => [k, migrateHandPose(p)]))
     if (!poses || (!poses.L && !poses.R)) throw new Error(`"${entry.name}" has no hand pose in it.`)
     for (const rig of targets) Object.assign(quats, handPoseToBoneQuats(rig, poseForRig(poses, rig), amount))
@@ -163,7 +164,7 @@ export async function applyHandEntry(entry, { side = 'both', amount = 1 } = {}) 
 
 async function presetHandPoses(entry) {
   const { BVHLoader } = await import('three/examples/jsm/loaders/BVHLoader.js')
-  const text = await loadPresetPoseText(entry)
+  const text = await entryPoseText(entry)
   const result = new BVHLoader().parse(text)
   return handPosesFromBVH({ skeleton: result.skeleton, clip: result.clip })
 }
@@ -171,8 +172,8 @@ async function presetHandPoses(entry) {
 // Put an animation on the character as a new clip, paused on its first frame. Resolves with { name }.
 export async function applyAnimationEntry(entry, { slots = null } = {}) {
   const s = useStore.getState()
-  if (entry.source === 'preset') {
-    const text = await loadPresetText(entry)
+  if (isBVHEntry(entry)) {
+    const text = await entryBVHText(entry)
     let base = entry.name
     let n = 2
     while (s.importedClipNames.includes(base)) base = `${entry.name} (${n++})`
