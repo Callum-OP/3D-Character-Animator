@@ -851,6 +851,9 @@ function Viewport() {
     function onKeyDown(e) {
       const tag = e.target?.tagName
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) return
+      // Keys pressed inside a dialog (Help, Settings, tool windows) belong to it: arrow keys there move between
+      // tabs, not frames. Only ? (toggle help) still works.
+      if (e.key !== '?' && e.target?.closest?.('[role="dialog"]')) return
       const s = useStore.getState()
       const plainKey = !e.ctrlKey && !e.metaKey && !e.altKey
       if (e.key === '?') {

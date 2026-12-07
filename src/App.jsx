@@ -193,7 +193,7 @@ function AppInner() {
       {motionTidyOpen && <MotionTidyPanel onClose={() => setMotionTidyOpen(false)} />}
       {settingsOpen && <SettingsDialog onClose={closeSettings} />}
       <PoseLibrary onOpenPoseFinder={() => setPoseFinderOpen(true)} />
-      <HelpOverlay />
+      <HelpOverlay onOpenSettings={() => setSettingsOpen(true)} />
       <AutoRiggerDialog />
       </div>
     </div>

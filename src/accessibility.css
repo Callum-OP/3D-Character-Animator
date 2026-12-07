@@ -64,7 +64,7 @@ input:not([type='hidden']):not([type='file']),
 }
 :root.ui-readable-font :is(button, input, select, textarea) { font-family: var(--ui-font); }
 :root.ui-text-spacing body { line-height: 1.6; }
-:root.ui-text-spacing :is(p, li, .radio-hint, .help-intro, small) { line-height: 1.75; }
+:root.ui-text-spacing :is(p, li, dd, .radio-hint, .help-intro, small) { line-height: 1.75; }
 :root.ui-underline-links a { text-decoration: underline; text-underline-offset: 2px; }
 
 /* Keyboard focus: always visible when using the keyboard; thicker with "Strong focus outline" / high contrast. */
@@ -406,5 +406,49 @@ body.floating-panel-dragging .sidebar-resizer::after { opacity: 0.85; }
 
 /* Drawn × in close buttons (CloseIcon.jsx): centred in its box, sized with the text. */
 .close-icon { display: block; width: calc(14px * var(--ui-text, 1)); height: calc(14px * var(--ui-text, 1)); flex: 0 0 auto; }
-.help-close, .ve-notice-close { display: grid; place-items: center; }
+.ve-notice-close { display: grid; place-items: center; }
 .ve-notice-close .close-icon { width: calc(12px * var(--ui-text, 1)); height: calc(12px * var(--ui-text, 1)); }
+
+/* Help & Shortcuts: the tool-window frame (mt-*) with the Settings tab list. A fixed height, so switching tabs
+   doesn't make the window jump; each tab scrolls on its own. */
+.help-dialog { display: flex; flex-direction: column; overflow: hidden; height: min(calc(700px * var(--ui-layout)), 88vh); }
+.popup-frame.floating-moved > .help-dialog { height: 100%; }
+.help-body { flex: 1 1 auto; min-height: 0; }
+.help-pane { display: flex; flex-direction: column; gap: 10px; padding-bottom: 8px; }
+.help-pane .mt-card { margin-top: 0; padding: 12px 14px; }
+.help-pane h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 4px; font-size: calc(14px * var(--ui-text, 1)); }
+.help-pane p { margin: 0; }
+.help-pane code { padding: 0 4px; border: 1px solid var(--panel-border); border-radius: 4px; background: var(--panel-bg); color: var(--text); font-size: 0.92em; }
+.help-pane .mt-dim b { color: var(--text); }
+.help-hero { background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 14%, var(--panel-bg-2)), var(--panel-bg-2) 70%); border-color: color-mix(in srgb, var(--accent) 30%, var(--panel-border)); }
+.help-hero h3 { font-size: calc(17px * var(--ui-text, 1)); }
+/* Steps and shortcut groups flow in newspaper columns, so a short card doesn't leave a gap beside a tall one. */
+.help-steps { columns: calc(300px * var(--ui-layout)) 2; column-gap: 10px; margin: 0; padding: 0; list-style: none; }
+.help-steps > li, .help-groups > section { break-inside: avoid; margin-bottom: 10px; }
+.help-steps > li:last-child, .help-groups > section:last-child { margin-bottom: 0; }
+.help-step { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; align-items: start; }
+.help-step .autorig-step { width: 24px; height: 24px; margin-top: 1px; font-size: calc(12px * var(--ui-text, 1)); }
+.help-optional { padding: 1px 7px; border: 1px solid var(--panel-border); border-radius: 99px; color: var(--text-dim); font-size: calc(10.5px * var(--ui-text, 1)); font-weight: 500; text-transform: uppercase; letter-spacing: 0.05em; }
+.help-search { width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid var(--panel-border); border-radius: 8px; background: var(--panel-bg-2); color: var(--text); font: inherit; font-size: calc(13px * var(--ui-text, 1)); }
+.help-search:focus { border-color: var(--accent); outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); }
+.help-groups { columns: calc(330px * var(--ui-layout)) 3; column-gap: 10px; }
+/* Tips: cards side by side in rows, each row as tall as its fuller card. */
+.help-tips { display: grid; grid-template-columns: repeat(auto-fit, minmax(calc(300px * var(--ui-layout)), 1fr)); gap: 10px; }
+.help-tips > .mt-card { display: flex; flex-direction: column; }
+.help-tips .help-inline-btn { align-self: flex-start; margin-top: auto; }
+.help-list { margin: 8px 0 0; padding: 0; list-style: none; display: grid; gap: 6px; font-size: calc(12.5px * var(--ui-text, 1)); line-height: 1.5; color: var(--text-dim); }
+.help-list li { position: relative; padding-left: 14px; }
+.help-list li::before { content: ''; position: absolute; left: 2px; top: 0.62em; width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
+.help-list b { color: var(--text); }
+.help-keys { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 12px; margin: 4px 0 0; font-size: calc(12.5px * var(--ui-text, 1)); align-items: baseline; }
+.help-keys dt { margin: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px; max-width: calc(150px * var(--ui-layout)); }
+.help-keys dd { margin: 0; color: var(--text-dim); line-height: 1.45; }
+.help-or, .help-plus { color: var(--text-dim); font-size: 0.9em; }
+.help-combo { display: inline-flex; align-items: baseline; gap: 3px; white-space: nowrap; }
+.help-pane .kbd { font-family: inherit; font-weight: 600; color: var(--text); }
+.help-pane a { color: var(--accent); }
+.help-or { margin: 0 2px; }
+.help-mouse { padding: 0 6px; border-radius: 4px; background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--text); font-size: 0.92em; white-space: nowrap; }
+.help-empty { padding: 8px 2px; }
+.help-inline-btn { width: auto; margin-top: 10px; padding: 6px 14px; }
+.help-tips .help-list { margin-bottom: 12px; }

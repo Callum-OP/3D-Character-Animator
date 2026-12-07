@@ -1747,7 +1747,7 @@ input.xform-value {
   opacity: 0.85;
 }
 
-/* --- Help & shortcuts overlay --- */
+/* --- Small modal dialogs (unsaved changes, save errors). Named help-* from when Help used them too. --- */
 .help-backdrop {
   position: fixed;
   inset: 0;
@@ -1776,86 +1776,11 @@ input.xform-value {
   font-size: calc(19px * var(--ui-text, 1));
 }
 
-.help-modal h3 {
-  font-size: calc(12px * var(--ui-text, 1));
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--text-dim);
-  margin: 14px 0 6px;
-}
-
 .help-intro {
   font-size: calc(13px * var(--ui-text, 1));
   color: var(--text-dim);
   line-height: 1.6;
   margin: 0 0 6px;
-}
-
-.help-cols {
-  display: grid;
-  grid-template-columns: 1.4fr 1fr;
-  gap: 20px;
-}
-
-.help-steps,
-.help-keys {
-  margin: 0;
-  padding-left: 18px;
-  font-size: calc(13px * var(--ui-text, 1));
-  line-height: 1.7;
-}
-
-.help-keys {
-  list-style: none;
-  padding-left: 0;
-}
-
-.help-steps code,
-.help-keys b {
-  color: var(--text);
-}
-
-.help-steps code {
-  background: var(--panel-bg-2);
-  border: 1px solid var(--panel-border);
-  border-radius: 4px;
-  padding: 0 4px;
-  font-size: calc(12px * var(--ui-text, 1));
-}
-
-.help-tip {
-  margin-top: 16px;
-  padding: 10px 12px;
-  background: color-mix(in srgb, var(--accent) 8%, transparent);
-  border: 1px solid color-mix(in srgb, var(--accent) 25%, transparent);
-  border-radius: 8px;
-  font-size: calc(12.5px * var(--ui-text, 1));
-  color: var(--text);
-  line-height: 1.5;
-}
-
-.help-close {
-  position: absolute;
-  top: 12px;
-  right: 14px;
-  width: 30px;
-  height: 30px;
-  border: none;
-  background: transparent;
-  color: var(--text-dim);
-  font-size: calc(24px * var(--ui-text, 1));
-  line-height: 1;
-  cursor: pointer;
-}
-
-.help-close:hover {
-  color: var(--text);
-}
-
-@media (max-width: 560px) {
-  .help-cols {
-    grid-template-columns: 1fr;
-  }
 }
 
 /* --- Objects panel --- */
@@ -3889,14 +3814,12 @@ body {
 }
 .obj-del,
 .kf-del,
-.help-close,
 .ve-notice-close,
 .icon-btn.danger {
   color: var(--danger);
 }
 .obj-del:hover,
 .kf-del:hover,
-.help-close:hover,
 .ve-notice-close:hover,
 .icon-btn.danger:hover {
   color: #ff6b70;

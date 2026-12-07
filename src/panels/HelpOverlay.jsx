@@ -1,185 +1,452 @@
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { useStore } from '../store.js'
 import { PRIVACY_POLICY_URL } from '../links.js'
 import CloseIcon from './CloseIcon.jsx'
+import { useFloatingPanel } from './useFloatingPanel.js'
+import { FloatingFrame, PanelLayoutTools } from './PanelLayout.jsx'
 
-// Full-screen help & shortcuts overlay. Explains, in plain language, what the app
-// is for and how to drive it — for people who've never touched animation software.
-// Toggled by the "?" key, the header button, or Help in the menu bar.
-// Keep this in step with the real UI: panel names (Character / Pose / Mesh /
-// Animate / Scene / Look / Export), button labels and the key handlers in
-// Viewport.jsx and AnimationPanel.jsx.
-export default function HelpOverlay() {
+// Help & shortcuts, styled like the other tool windows (Tidy Poses, Pose Finder): movable, resizable, with 📌 / ⟲.
+// Explains, in plain language, what the app is for and how to drive it, for people who've never touched animation
+// software. Opened by the ? key or Help ▸ Help & Shortcuts in the title bar.
+// Keep this in step with the real UI: panel names (Character / Pose / Mesh / Animate / Scene / Look / Export),
+// button labels and the key handlers in Viewport.jsx, AnimationPanel.jsx, App.jsx and three/scene.js.
+
+const TABS = [
+  { id: 'start', icon: '🚀', label: 'Getting started' },
+  { id: 'shortcuts', icon: '⌨️', label: 'Shortcuts' },
+  { id: 'tips', icon: '💡', label: 'Tips' },
+]
+
+const STEPS = [
+  {
+    title: 'Load a character',
+    body: (
+      <>
+        Drag a <code>.glb</code>, <code>.gltf</code>, <code>.fbx</code> or <code>.usdz</code> file onto the view, or use{' '}
+        <b>Load object or character</b> in the Character panel. Files with bones come in as a character; anything else as
+        an object.
+      </>
+    ),
+  },
+  {
+    title: 'Pose it',
+    body: (
+      <>
+        In <b>Pose</b> mode, click a dot on the character (or a name in the Pose list), then drag the coloured ring, or
+        the X/Y/Z sliders, to bend that joint. Shift or Ctrl-click more joints to rotate or move them together.{' '}
+        <b>Mirror</b> swaps the left and right sides; choose the whole pose, upper body or lower body (the half-body
+        choices leave the hips unchanged). Ready-made poses are in the <b>Pose Library</b>.
+      </>
+    ),
+  },
+  {
+    title: 'Adjust its parts',
+    optional: true,
+    body: (
+      <>
+        In <b>Mesh</b> mode, click a part (eyes, hair, clothing) to move, rotate or resize just that piece, or set its
+        shape keys (face expressions).
+      </>
+    ),
+  },
+  {
+    title: 'Animate it',
+    body: (
+      <>
+        In <b>Animate</b>, play a built-in clip, import motion capture (<code>.bvh</code>), or make your own: set the
+        Duration, move the playhead and press <b>Key Position</b> to save the character's place, pose and shape keys at
+        that moment. Sliding feet, jitter or floor clipping? <b>Tools ▸ Tidy Poses…</b> cleans a clip up and can make
+        it loop seamlessly.
+      </>
+    ),
+  },
+  {
+    title: 'Build the scene',
+    optional: true,
+    body: (
+      <>
+        In <b>Scene</b>, Objects adds props and backgrounds, Cameras captures the current view (look through it with 📷
+        and keyframe it to move), and Lights places lights. Models with transparent textures get a{' '}
+        <b>Transparency</b> checkbox: untick it if inner parts (like teeth) show through the skin.
+      </>
+    ),
+  },
+  {
+    title: 'Style it',
+    body: (
+      <>
+        In <b>Look</b>, pick Flat colour, Cartoon, Soft Anime or Realistic (or a ready-made style), add an outline,
+        tweak the light, and hide parts you don't want.
+      </>
+    ),
+  },
+  {
+    title: 'Export it',
+    body: (
+      <>
+        In <b>Export</b> (or File ▸ Export As), save an image (PNG), preview or record a video (MP4 or WebM), or export
+        the animation (<code>.bvh</code>) or the whole scene (<code>.glb</code> / <code>.gltf</code>).
+      </>
+    ),
+  },
+  {
+    title: 'Save your work',
+    body: (
+      <>
+        File ▸ <b>Save</b> (or the Character panel) keeps everything as a project file you can reopen later with{' '}
+        <b>Open Project…</b>.
+      </>
+    ),
+  },
+]
+
+// keys: each entry is one way to do it; within an entry, '+' joins keys pressed together.
+const SHORTCUTS = [
+  {
+    group: 'Mouse',
+    items: [
+      { keys: ['Left-drag'], what: 'Orbit around the scene' },
+      { keys: ['Right-drag'], what: 'Slide the view' },
+      { keys: ['Scroll'], what: 'Zoom in / out' },
+      { keys: ['Click a dot'], what: 'Select a joint to pose (Pose mode)' },
+      { keys: ['Shift+drag'], what: 'Box-select several joints or parts (Pose / Mesh mode; Ctrl works too)' },
+      { keys: ['Click a part'], what: 'Select it to move / resize; Shift / Ctrl-click for more (Mesh mode)' },
+      { keys: ['Click an object'], what: 'Select a prop, camera or light; Shift / Ctrl-click for more (Object mode)' },
+    ],
+  },
+  {
+    group: 'Modes & tools',
+    items: [
+      { keys: ['1', '2', '3', '4'], what: 'View, Object, Pose or Mesh mode' },
+      { keys: ['W', 'E', 'R'], what: 'Move, rotate or resize (Object & Mesh mode)' },
+      { keys: ['F'], what: 'Frame the selected object, part or joint' },
+      { keys: ['H'], what: 'Hide / show the selected object, character or mesh part' },
+      { keys: ['0'], what: 'Look through a camera / back to the free view' },
+      { keys: ['Shift'], what: 'While rotating a joint: snap to 15° steps' },
+    ],
+  },
+  {
+    group: 'Editing',
+    items: [
+      { keys: ['Ctrl+Z'], what: 'Undo the latest edit across modes' },
+      { keys: ['Ctrl+Shift+Z'], what: 'Redo (Ctrl+Y works too)' },
+      { keys: ['Ctrl+C'], what: 'Copy the selected pose, object, character or mesh transform' },
+      { keys: ['Ctrl+X'], what: 'Cut it' },
+      { keys: ['Ctrl+V'], what: 'Paste into the current mode (Ctrl+P works too)' },
+      { keys: ['Esc'], what: 'Leave the camera view, deselect, or close a window' },
+    ],
+  },
+  {
+    group: 'Playback',
+    items: [
+      { keys: ['Space'], what: 'Play / pause the animation' },
+      { keys: ['←', '→'], what: 'Step one frame back / forward' },
+    ],
+  },
+  {
+    group: 'Window & keyboard use',
+    items: [
+      { keys: ['?'], what: 'Open / close this help' },
+      { keys: ['Ctrl+B'], what: 'Hide / show the side panel' },
+      { keys: ['Tab'], what: 'Move between controls; the first Tab offers “Skip to side panel”' },
+      { keys: ['Arrow keys'], what: 'With the 3D view focused: pan it (hold Shift to orbit)' },
+      { keys: ['+', '−'], what: 'With the 3D view focused: zoom in / out' },
+      { keys: ['Shift+Arrow'], what: 'On a slider: ten steps at a time (Page Up / Down too)' },
+      { keys: ['←', '→'], what: 'On the side panel’s left edge: make it wider / narrower (Enter resets)' },
+    ],
+  },
+]
+
+const isMac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform || '')
+const keyLabel = (k) => (isMac ? k.replace(/^Ctrl$/, '⌘') : k)
+
+function Keys({ keys }) {
+  return keys.map((combo, i) => (
+    <Fragment key={combo + i}>
+      {i > 0 && <span className="help-or">/</span>}
+      <span className="help-combo">
+        {combo.split(/(?<=.)\+(?=.)/).map((k, j) => (
+          <Fragment key={j}>
+            {j > 0 && <span className="help-plus">+</span>}
+            {/* Mouse actions read as words, keys as key caps. */}
+            {/drag$|^Scroll$|^Click /.test(k) ? <span className="help-mouse">{k}</span> : <kbd className="kbd">{keyLabel(k)}</kbd>}
+          </Fragment>
+        ))}
+      </span>
+    </Fragment>
+  ))
+}
+
+function StartPane() {
+  return (
+    <>
+      <div className="mt-card help-hero">
+        <h3>Welcome to Animare</h3>
+        <p className="mt-dim">
+          Load a 3D character, pose it, animate it and choose how it looks. It renders on a transparent background by
+          default, ready to drop straight into your 2D artwork. Nothing you do here changes your original file.
+        </p>
+      </div>
+      <ol className="help-steps">
+        {STEPS.map((s, i) => (
+          <li key={s.title} className="mt-card help-step">
+            <span className="autorig-step" aria-hidden="true">{i + 1}</span>
+            <div>
+              <h3>
+                {s.title}
+                {s.optional && <span className="help-optional">optional</span>}
+              </h3>
+              <p className="mt-dim">{s.body}</p>
+            </div>
+          </li>
+        ))}
+      </ol>
+    </>
+  )
+}
+
+function ShortcutsPane() {
+  const [query, setQuery] = useState('')
+  const q = query.trim().toLowerCase()
+  const groups = useMemo(
+    () =>
+      SHORTCUTS.map((g) => ({
+        ...g,
+        items: q ? g.items.filter((it) => `${g.group} ${it.what} ${it.keys.join(' ')}`.toLowerCase().includes(q)) : g.items,
+      })).filter((g) => g.items.length),
+    [q],
+  )
+  return (
+    <>
+      <input
+        type="search"
+        className="help-search"
+        placeholder="Search shortcuts… (e.g. undo, zoom, frame)"
+        aria-label="Search shortcuts"
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+      />
+      {groups.length === 0 && <p className="mt-dim help-empty">No shortcuts match “{query}”.</p>}
+      <div className="help-groups">
+        {groups.map((g) => (
+          <section key={g.group} className="mt-card help-group">
+            <h3>{g.group}</h3>
+            <dl className="help-keys">
+              {g.items.map((it) => (
+                <Fragment key={it.what}>
+                  <dt>
+                    <Keys keys={it.keys} />
+                  </dt>
+                  <dd>{it.what}</dd>
+                </Fragment>
+              ))}
+            </dl>
+          </section>
+        ))}
+      </div>
+      {isMac && <p className="settings-note">On a Mac, ⌘ works wherever Ctrl is shown.</p>}
+    </>
+  )
+}
+
+function TipsPane({ onOpenSettings }) {
+  return (
+    <div className="help-tips">
+      <section className="mt-card help-group">
+        <h3>New to animation?</h3>
+        <p className="mt-dim">
+          Load a character and drag the rings: you can always undo (<Keys keys={['Ctrl+Z']} />) and your original file
+          never changes. These do the hard parts for you:
+        </p>
+        <ul className="help-list">
+          <li>
+            <b>Pose Library</b> (title bar): ready-made body poses, hand poses and animations to start from.
+          </li>
+          <li>
+            <b>Tools ▸ Rig a character…</b>: model has no skeleton? The Auto Rigger places joint markers for you to
+            check, then adds a humanoid skeleton and skin weights so it can be posed and animated. Needs the desktop app
+            and Blender 2.80+ (free from blender.org).
+          </li>
+          <li>
+            <b>Tools ▸ Pose Finder…</b>: turn a video of someone moving into a motion-capture clip (desktop app).
+          </li>
+          <li>
+            <b>Tools ▸ Tidy Poses…</b>: fix foot sliding, jitter and floor clipping, or make a clip loop seamlessly.
+          </li>
+        </ul>
+      </section>
+      <section className="mt-card help-group">
+        <h3>Make it yours</h3>
+        <p className="mt-dim">Settings (⚙ at the top right) has three sections, each with its own reset button:</p>
+        <ul className="help-list">
+          <li>
+            <b>Viewport</b>: display quality, performance and undo options.
+          </li>
+          <li>
+            <b>Accessibility</b>: light mode, high contrast, text and button size, easier sliders, a stronger focus
+            outline, a readable font and reduced motion.
+          </li>
+          <li>
+            <b>Customise</b>: accent presets, your own colours for every part of the app, and resetting panel sizes.
+          </li>
+          <li>
+            <b>Keyboard only?</b> Everything works with <Keys keys={['Tab']} />, the arrow keys and{' '}
+            <Keys keys={['Enter']} />; the Shortcuts tab lists the rest.
+          </li>
+        </ul>
+        {onOpenSettings && (
+          <button type="button" className="btn help-inline-btn" onClick={onOpenSettings}>
+            Open Settings
+          </button>
+        )}
+      </section>
+      <section className="mt-card help-group">
+        <h3>Arrange your workspace</h3>
+        <ul className="help-list">
+          <li>Drag a window's title to move it, and its edges or corners to resize it.</li>
+          <li>
+            📌 keeps a window's place and size for next time; ⟲ puts it back.
+          </li>
+          <li>Drag the side panel's left edge to widen it (or focus it and use the arrow keys).</li>
+          <li>
+            Hide the side panel with the panel button at the top right (<Keys keys={['Ctrl+B']} />) for a full-width 3D
+            view.
+          </li>
+        </ul>
+      </section>
+      <section className="mt-card help-group">
+        <h3>Your data</h3>
+        <ul className="help-list">
+          <li>Your models, poses and projects stay on your device.</li>
+          <li>The Auto Rigger and Pose Finder run on your own computer; nothing is uploaded.</li>
+          <li>Save a project (File ▸ Save) to keep everything in one file you can reopen later.</li>
+          <li>Exports (images, videos, mocap, models) are written only where you choose to save them.</li>
+          <li>
+            <a href={PRIVACY_POLICY_URL} target="_blank" rel="noopener noreferrer">
+              Read the privacy policy
+            </a>
+          </li>
+        </ul>
+      </section>
+    </div>
+  )
+}
+
+export default function HelpOverlay({ onOpenSettings }) {
   const show = useStore((s) => s.showHelp)
-  const setShow = useStore((s) => s.setShowHelp)
   if (!show) return null
+  return <HelpWindow onOpenSettings={onOpenSettings} />
+}
+
+function HelpWindow({ onOpenSettings }) {
+  const setShow = useStore((s) => s.setShowHelp)
+  const layout = useFloatingPanel('help')
+  const [tab, setTab] = useState('start')
+  const tabRefs = useRef({})
+  const dialogRef = useRef(null)
+  const close = () => setShow(false)
+
+  // Focus moves into the window when it opens and back to whatever opened it when it closes; Tab stays inside.
+  useEffect(() => {
+    const opener = document.activeElement
+    tabRefs.current.start?.focus()
+    const onKey = (e) => {
+      if (e.key === 'Escape') {
+        // In the search box, Esc first clears it.
+        if (e.target?.type === 'search' && e.target.value) return
+        setShow(false)
+      }
+      if (e.key === 'Tab' && dialogRef.current) {
+        const items = [...dialogRef.current.querySelectorAll('button, [href], input, [tabindex]:not([tabindex="-1"])')].filter(
+          (el) => !el.disabled && el.offsetParent !== null && el.tabIndex !== -1,
+        )
+        if (!items.length) return
+        const first = items[0]
+        const last = items[items.length - 1]
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault()
+          last.focus()
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault()
+          first.focus()
+        }
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      if (opener && typeof opener.focus === 'function' && document.contains(opener)) opener.focus()
+    }
+  }, [setShow])
+
+  function onTabKey(e) {
+    const i = TABS.findIndex((t) => t.id === tab)
+    const dir = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key]
+    let next = null
+    if (dir) next = TABS[(i + dir + TABS.length) % TABS.length].id
+    else if (e.key === 'Home') next = TABS[0].id
+    else if (e.key === 'End') next = TABS[TABS.length - 1].id
+    if (!next) return
+    e.preventDefault()
+    setTab(next)
+    tabRefs.current[next]?.focus()
+  }
 
   return (
-    <div className="help-backdrop" onClick={() => setShow(false)}>
-      <div className="help-modal" onClick={(e) => e.stopPropagation()}>
-        <button className="help-close" title="Close (Esc)" aria-label="Close help" onClick={() => setShow(false)}>
-          <CloseIcon />
-        </button>
-        <h2>Welcome to Animare</h2>
-        <p className="help-intro">
-          Load a 3D character, pose it, animate it and choose how it looks. It
-          renders on a transparent background by default, ready to drop straight
-          into your 2D artwork.
-        </p>
-
-        <div className="help-cols">
-          <div>
-            <h3>Getting started</h3>
-            <ol className="help-steps">
-              <li>
-                <b>Load a character.</b> Drag a <code>.glb</code>, <code>.gltf</code>{' '}
-                <code>.fbx</code> or <code>.usdz</code> file onto the view, or use{' '}
-                <b>Load object or character</b> in the Character panel. Files with
-                bones come in as a character; anything else as an object.
-              </li>
-              <li>
-                <b>Pose it.</b> In <b>Pose</b> mode, click a dot on the character
-                (or a name in the Pose list), then drag the coloured ring — or the
-                X/Y/Z sliders — to bend that joint. Shift or Ctrl-click more
-                joints to rotate or move them together (Rotate / Move buttons
-                above the view). <b>Mirror</b> swaps the left and right sides
-                of a pose. Choose the whole pose, upper body or lower body;
-                the half-body choices leave the hips unchanged.
-              </li>
-              <li>
-                <b>Adjust its parts (optional).</b> In <b>Mesh</b> mode, click a
-                part — eyes, hair, clothing — to move, rotate or resize just that
-                piece, or set its shape keys (face expressions).
-              </li>
-              <li>
-                <b>Animate it.</b> In <b>Animate</b>, play a built-in clip, import
-                motion capture (<code>.bvh</code>), or make your own: set the
-                Duration, move the playhead and press <b>Key Position</b> to save
-                where the character stands, its pose and its shape keys at that
-                moment. Pick a shape key from the <b>Shape key…</b> drop-down to
-                set it with a slider. In <b>Manage clips</b>, choose the whole
-                body or above or below the hips for a mirrored continuation.
-                If a clip has sliding feet, shaky jitter or floor clipping, open{' '}
-                <b>Tools ▸ Tidy Poses…</b> to clean it up, and optionally turn it
-                into a seamless loop.
-              </li>
-              <li>
-                <b>Build the scene (optional).</b> In <b>Scene</b>, the Objects tab
-                adds props and backgrounds, Cameras captures the current view (look
-                through it with 📷 and keyframe it to move during the animation),
-                and Lights places lights. If a model uses transparent textures it
-                gets a <b>Transparency</b> checkbox — untick it if inner parts
-                (like teeth) show through the skin.
-              </li>
-              <li>
-                <b>Style it.</b> In <b>Look</b>, pick Flat colour, Cartoon, Soft
-                Anime or Realistic (or a ready-made style), add an outline, tweak
-                the light, and hide parts you don't want.
-              </li>
-              <li>
-                <b>Export it.</b> In <b>Export</b>, save an image (PNG), preview or
-                record a video (MP4 or WebM), or export the animation (
-                <code>.bvh</code>) or the whole scene (<code>.glb</code> /{' '}
-                <code>.gltf</code>).
-              </li>
-              <li>
-                <b>Save your work.</b> Use File ▸ <b>Save</b> (or the Character
-                panel) to keep everything as a project file you can reopen later
-                with <b>Open Project…</b>.
-              </li>
-            </ol>
+    <div className="mt-backdrop" onClick={close}>
+      <FloatingFrame layout={layout} maxWidth={1040}>
+        <div className="mt-dialog help-dialog" role="dialog" aria-modal="true" aria-labelledby="help-title" ref={dialogRef}>
+          <div className="mt-head drag-handle" onPointerDown={layout.onDragStart}>
+            <div>
+              <span className="mt-eyebrow">Help</span>
+              <h2 id="help-title">Help &amp; Shortcuts</h2>
+            </div>
+            <div className="panel-layout-tools">
+              <PanelLayoutTools layout={layout} name="window" />
+              <button className="icon-btn danger" title="Close (Esc)" aria-label="Close help" onClick={close}>
+                <CloseIcon />
+              </button>
+            </div>
           </div>
 
-          <div>
-            <h3>Mouse</h3>
-            <ul className="help-keys">
-              <li>
-                <b>Left-drag</b> — orbit around the scene
-              </li>
-              <li>
-                <b>Right-drag</b> — slide the view
-              </li>
-              <li>
-                <b>Scroll</b> — zoom in / out
-              </li>
-              <li>
-                <b>Click a dot</b> — select a joint to pose (Pose mode)
-              </li>
-              <li>
-                <b>Shift / Ctrl-drag a box</b> — select several joints (Pose mode)
-              </li>
-              <li>
-                <b>Click a part</b> — select it to move / resize (Mesh mode)
-              </li>
-              <li>
-                <b>Shift / Ctrl-click a part, or Shift / Ctrl-drag a box</b> — select several
-                parts and move / rotate / resize them together (Mesh mode)
-              </li>
-              <li>
-                <b>Click a prop, camera or light</b> — select it to move / rotate /
-                resize (Object mode). Shift / Ctrl-click to select more than one.
-              </li>
-            </ul>
-            <h3>Keyboard</h3>
-            <ul className="help-keys">
-              <li>
-                <b>?</b> — open / close this help
-              </li>
-              <li>
-                <b>1 / 2 / 3 / 4</b> — View, Object, Pose or Mesh mode
-              </li>
-              <li>
-                <b>W / E / R</b> — move, rotate or resize (Object &amp; Mesh mode)
-              </li>
-              <li>
-                <b>F</b> — frame the selected object, part or joint (also the camera
-                button beside the zoom controls)
-              </li>
-              <li>
-                <b>H</b> — hide / show the selected object, character or mesh part
-              </li>
-              <li>
-                <b>Ctrl / Cmd + C</b> — copy the selected pose, object, character or mesh transform
-              </li>
-              <li>
-                <b>Ctrl / Cmd + X</b> — cut it
-              </li>
-              <li>
-                <b>Ctrl / Cmd + P or V</b> — paste into the current mode
-              </li>
-              <li>
-                <b>0</b> — look through a camera / back to the free view
-              </li>
-              <li>
-                <b>Esc</b> — leave the camera view, deselect or close
-              </li>
-              <li>
-                <b>Ctrl / Cmd + Z</b> — undo the latest edit across modes
-              </li>
-              <li>
-                <b>Ctrl / Cmd + Shift + Z</b> (or <b>Ctrl / Cmd + Y</b>) — redo
-              </li>
-              <li>
-                <b>Shift</b> (while rotating a joint) — snap to 15° steps
-              </li>
-              <li>
-                <b>Space</b> — play / pause the animation
-              </li>
-              <li>
-                <b>← / →</b> — step one frame back / forward
-              </li>
-            </ul>
+          <div className="settings-body help-body">
+            <nav className="settings-nav" role="tablist" aria-label="Help sections" aria-orientation="vertical">
+              {TABS.map((t) => (
+                <button
+                  key={t.id}
+                  ref={(el) => (tabRefs.current[t.id] = el)}
+                  type="button"
+                  role="tab"
+                  id={`help-tab-${t.id}`}
+                  aria-selected={tab === t.id}
+                  aria-controls={`help-pane-${t.id}`}
+                  tabIndex={tab === t.id ? 0 : -1}
+                  onClick={() => setTab(t.id)}
+                  onKeyDown={onTabKey}
+                >
+                  <span aria-hidden="true">{t.icon}</span>
+                  {t.label}
+                </button>
+              ))}
+            </nav>
+            <div className="settings-pane help-pane" role="tabpanel" id={`help-pane-${tab}`} aria-labelledby={`help-tab-${tab}`}>
+              {tab === 'start' && <StartPane />}
+              {tab === 'shortcuts' && <ShortcutsPane />}
+              {tab === 'tips' && (
+                <TipsPane
+                  onOpenSettings={
+                    onOpenSettings &&
+                    (() => {
+                      setShow(false)
+                      onOpenSettings()
+                    })
+                  }
+                />
+              )}
+            </div>
           </div>
         </div>
-
-        <div className="help-tip">
-          New to this? Just load a character and drag the rings — nothing you do
-          here changes your original file. Display and performance options are
-          under ⚙ at the top.{' '}
-          <a href={PRIVACY_POLICY_URL} target="_blank" rel="noopener noreferrer">
-            Privacy Policy
-          </a>
-        </div>
-      </div>
+      </FloatingFrame>
     </div>
   )
 }
