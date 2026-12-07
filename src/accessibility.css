@@ -452,3 +452,50 @@ body.floating-panel-dragging .sidebar-resizer::after { opacity: 0.85; }
 .help-empty { padding: 8px 2px; }
 .help-inline-btn { width: auto; margin-top: 10px; padding: 6px 14px; }
 .help-tips .help-list { margin-bottom: 12px; }
+
+/* Title bar menus (MenuParts.jsx): a tick column, the label, and a right-aligned shortcut or ▸ for a fly-out. */
+.titlebar-dropdown-menu { min-width: 230px; }
+.titlebar-dropdown button.mi {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px 5px 6px;
+  width: 100%;
+}
+.mi-check { color: var(--accent); font-size: 0.95em; text-align: center; }
+.mi-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mi-hint, .mi-arrow { color: var(--text-dim); font-size: calc(11.5px * var(--ui-text, 1)); padding-left: 18px; white-space: nowrap; }
+.mi-arrow { padding-left: 12px; font-size: 0.8em; }
+.titlebar-dropdown button.mi:hover:not(:disabled) .mi-hint,
+.titlebar-dropdown button.mi:hover:not(:disabled) .mi-arrow,
+.titlebar-dropdown button.mi:hover:not(:disabled) .mi-check { color: inherit; }
+.titlebar-dropdown button.mi:disabled .mi-hint { opacity: 0.6; }
+.titlebar-dropdown button.mi.mi-open { background: rgba(var(--tint-rgb), 0.08); }
+.titlebar-dropdown button.mi-danger { color: var(--danger); }
+.titlebar-dropdown .titlebar-dropdown-label { padding: 6px 10px 2px 26px; }
+.mi-sub { position: relative; }
+.titlebar-dropdown.mi-flyout { top: -5px; left: calc(100% + 2px); border-radius: 6px; width: max-content; min-width: 200px; max-width: 380px; }
+.titlebar-dropdown.mi-flyout-scroll { max-height: calc(100vh - 60px); overflow-y: auto; max-width: 340px; }
+.titlebar-dropdown.mi-flyout-left { left: auto; right: calc(100% + 2px); }
+.mi-flyout-wide { min-width: 280px; }
+.mi-project { display: flex; flex-direction: column; gap: 1px; padding: 6px 10px 8px 26px; margin-bottom: 4px; border-bottom: 1px solid rgba(var(--tint-rgb), 0.1); max-width: 320px; }
+.mi-project-name { font-size: calc(12.5px * var(--ui-text, 1)); font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mi-project-dirty { font-size: calc(11px * var(--ui-text, 1)); color: var(--accent); }
+/* Project name in the middle of the title bar. */
+.titlebar-drag-fill { display: flex; align-items: center; justify-content: center; min-width: 0; overflow: hidden; }
+.titlebar-doc { color: var(--text-dim); font-size: calc(12px * var(--ui-text, 1)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; padding: 0 12px; }
+.titlebar-doc-dirty { color: var(--accent); }
+
+/* Character panel: the formats under the Load button instead of inside it, and a right-sized Unload button. */
+.load-formats { margin: 6px 2px 0; color: var(--text-dim); font-size: calc(11px * var(--ui-text, 1)); line-height: 1.5; text-align: center; }
+.model-card .unload-btn { display: block; width: auto; margin: 10px 0 0 auto; padding: 5px 14px; font-size: calc(12px * var(--ui-text, 1)); border-radius: 6px; }
+/* Section arrows big enough to see. */
+.acc-chevron { width: 14px; text-align: center; font-size: calc(13px * var(--ui-text, 1)); color: var(--text-dim); }
+.acc.open .acc-chevron { color: var(--accent); }
+
+/* Only a section's own arrow shows it open: a collapsed section inside an open one keeps the plain arrow. */
+.acc.open > .acc-head .acc-chevron { transform: rotate(90deg); color: var(--accent); }
+.acc:not(.open) > .acc-head .acc-chevron { transform: none; color: var(--text-dim); }
+/* Export ▸ frame rate: the custom box shares the row with the 24 / 30 / 60 buttons and shrinks rather than spilling out. */
+.export-fps-input { width: 64px; min-width: 44px; flex: 0 1 64px; box-sizing: border-box; }

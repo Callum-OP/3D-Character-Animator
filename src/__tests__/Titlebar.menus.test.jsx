@@ -35,6 +35,9 @@ import { useStore } from '../store.js'
 const menuButton = (name) => screen.getByRole('button', { name })
 const open = (name) => fireEvent.click(menuButton(name))
 const item = (label) => screen.getByRole('menuitem', { name: label })
+const radio = (label) => screen.getByRole('menuitemradio', { name: label })
+// Fly-outs open on click like any menu item.
+const sub = (label) => fireEvent.click(item(label))
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -56,10 +59,10 @@ afterEach(() => {
 })
 
 describe('title bar layout', () => {
-  it('shows File, Edit, Animation, Pose Library, Tools in that order (Help and Settings are icons)', () => {
+  it('shows File, Edit, View, Animation, Pose Library, Tools in that order (Help and Settings are icons)', () => {
     const { container } = render(<TitleBar />)
     const labels = [...container.querySelectorAll('.titlebar-menu-btn')].map((b) => b.textContent)
-    expect(labels).toEqual(['File', 'Edit', 'Animation', 'Pose Library', 'Tools'])
+    expect(labels).toEqual(['File', 'Edit', 'View', 'Animation', 'Pose Library', 'Tools'])
   })
 
   it('has quick Help, Settings and side panel buttons at the right end', () => {
@@ -120,8 +123,8 @@ describe('File > Quit', () => {
     window.animare = { quit }
     render(<TitleBar />)
     open('File')
-    const items = screen.getAllByRole('menuitem').map((b) => b.textContent)
-    expect(items[items.length - 1]).toBe('Quit') // last item in the menu
+    const items = screen.getAllByRole('menuitem')
+    expect(items[items.length - 1].querySelector('.mi-label').textContent).toBe('Quit') // last item in the menu
     fireEvent.click(item('Quit'))
     expect(quit).toHaveBeenCalledTimes(1)
   })
@@ -131,25 +134,26 @@ describe('Animation menu', () => {
   it('toggles loop', () => {
     render(<TitleBar />)
     open('Animation')
-    fireEvent.click(item('✓ Loop'))
+    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Loop' }))
     expect(useStore.getState().loop).toBe(false)
   })
 
   it('sets the playback speed from its own list', () => {
     render(<TitleBar />)
     open('Animation')
-    fireEvent.click(item('Speed: 1× ▸'))
-    fireEvent.click(item('2×'))
+    sub('Speed (1×)')
+    expect(radio('1× (normal)').getAttribute('aria-checked')).toBe('true')
+    fireEvent.click(radio('2×'))
     expect(useStore.getState().speed).toBe(2)
   })
 
   it('lists the character’s clips and switches to the one picked', () => {
     render(<TitleBar />)
     open('Animation')
-    fireEvent.click(item('Clips ▸'))
-    expect(item('✓ Editable animation (keyframes)')).toBeTruthy()
-    for (const name of ['Idle', 'Run', 'Mocap 1']) expect(item(name)).toBeTruthy()
-    fireEvent.click(item('Run'))
+    sub('Clip')
+    expect(radio('Editable animation (keyframes)').getAttribute('aria-checked')).toBe('true')
+    for (const name of ['Idle', 'Run', 'Mocap 1']) expect(radio(name)).toBeTruthy()
+    fireEvent.click(radio('Run'))
     expect(switchToClip).toHaveBeenCalledWith('Run', { loop: true, speed: 1 })
   })
 
@@ -157,9 +161,9 @@ describe('Animation menu', () => {
     useStore.setState({ playbackSource: 'clip', activeClipName: 'Run' })
     render(<TitleBar />)
     open('Animation')
-    fireEvent.click(item('Clips ▸'))
-    expect(item('✓ Run')).toBeTruthy()
-    fireEvent.click(item('Editable animation (keyframes)'))
+    sub('Clip')
+    expect(radio('Run').getAttribute('aria-checked')).toBe('true')
+    fireEvent.click(radio('Editable animation (keyframes)'))
     expect(switchToEditAnimation).toHaveBeenCalled()
   })
 
@@ -174,7 +178,7 @@ describe('Animation menu', () => {
     useStore.setState({ modelInfo: null })
     render(<TitleBar />)
     open('Animation')
-    expect(item('Clips ▸').disabled).toBe(true)
+    expect(item('Clip').disabled).toBe(true)
     expect(item('Manage clips…').disabled).toBe(true)
   })
 })
@@ -184,7 +188,7 @@ describe('File > Export As', () => {
   const openExport = async () => {
     await waitFor(() => expect(menuButton('File').disabled).toBe(false))
     open('File')
-    fireEvent.click(item('Export As… ▸'))
+    sub('Export')
   }
 
   it('offers every format the Export panel can write', async () => {
@@ -196,12 +200,17 @@ describe('File > Export As', () => {
       'Current view (.png)',
       'All animation frames (.zip)',
       'Animation (.bvh)',
+      'More export options…',
+    ]) {
+      expect(item(label)).toBeTruthy()
+    }
+    sub('Scene model')
+    for (const label of [
       'Scene model (.glb) — recommended',
       'Scene model (.gltf)',
       'Scene model (.obj)',
       'Scene model (.stl)',
       'Scene model (.ply)',
-      'More export options…',
     ]) {
       expect(item(label)).toBeTruthy()
     }
@@ -217,6 +226,7 @@ describe('File > Export As', () => {
   it('writes the chosen 3D format for the scene', async () => {
     render(<TitleBar />)
     await openExport()
+    sub('Scene model')
     fireEvent.click(item('Scene model (.obj)'))
     await Promise.resolve()
     expect(saveSceneModel).toHaveBeenCalledWith('obj', 'Hero')

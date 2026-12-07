@@ -223,7 +223,7 @@ export default function ExportPanel() {
 
   // Play every loaded character's own selected clip/animation once from the
   // start — recording it to a file, or just previewing exactly what a
-  // recording would show. Shared with the title bar's Export As > Video item
+  // recording would show. Shared with the title bar's File > Export > Video items
   // via exportShot.js, so neither can drift out of sync with the other.
   function runShot(record) {
     if (busy) return
@@ -318,7 +318,7 @@ export default function ExportPanel() {
               onBlur={commitVideoFps}
               disabled={busy}
               title={`Choose a frame rate from ${MIN_VIDEO_FPS} to ${MAX_VIDEO_FPS} fps`}
-              style={{ width: 72 }}
+              className="export-fps-input"
             />
           </Row>
           <Row label="Quality" title="Sets the video bitrate. Higher = sharper, bigger files.">

@@ -93,6 +93,23 @@ export function setUndoHistoryLimit(value) {
   return historyLimit
 }
 
+// Which kind of edit Undo (or Redo) would act on next, or null when there is nothing to undo / redo. Lets menus grey
+// out Undo and say what it will undo ("Undo pose change").
+export function peekUndoHistory(direction = 'undo') {
+  let selected = null
+  let latestOrder = -1
+  for (const [domain, getStacks] of histories) {
+    const stack = getStacks()[direction]
+    if (!stack.length) continue
+    const order = stack[stack.length - 1].historyOrder || 0
+    if (order > latestOrder) {
+      latestOrder = order
+      selected = domain
+    }
+  }
+  return selected
+}
+
 export function resolveUndoHistoryTarget(state, direction = 'undo') {
   let selected = null
   let latestOrder = -1

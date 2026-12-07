@@ -40,9 +40,18 @@ import {
   getPose,
   applyPose,
   resetPose,
+  mirrorPose,
+  symmetrisePose,
 } from '../three/posing.js'
 import { startObjectAnimation, stopObjectAnimation } from '../three/objects.js'
 import { performUndo, performRedo } from '../three/undoPriority.js'
+import { peekUndoHistory } from '../three/undoHistory.js'
+import { isProjectDirty } from '../three/projectDirty.js'
+import { getContextMenuItems, runContextMenuAction } from '../three/contextMenu.js'
+import { setCameraToSelection, setCameraToTarget } from '../three/scene.js'
+import { resetAllPanelLayouts } from './useFloatingPanel.js'
+import { resetSidebarWidth } from './SidebarResizer.jsx'
+import { MenuItem, MenuSep, MenuLabel, SubMenu, ContextItems } from './MenuParts.jsx'
 import { addLightAndSelect, addCameraAndSelect } from '../three/addSceneItems.js'
 import {
   canCopyCurrentEdit,
@@ -53,6 +62,57 @@ import {
 } from '../three/editClipboard.js'
 
 const SPEEDS = [0.25, 0.5, 1, 1.5, 2]
+
+// Undo / Redo say what they'll act on: "Undo pose change".
+const UNDO_NAMES = {
+  bone: 'pose change',
+  object: 'object change',
+  mesh: 'mesh edit',
+  keyframe: 'keyframe edit',
+  scene: 'scene change',
+  look: 'look change',
+}
+
+const VIEW_MODES = [
+  { value: 'view', label: 'View', key: '1', title: 'Just look around — nothing is selectable' },
+  { value: 'object', label: 'Object', key: '2', title: 'Select and move props, characters, cameras and lights' },
+  { value: 'bone', label: 'Pose', key: '3', title: 'Select joints and bend or move them', needsCharacter: true },
+  { value: 'mesh', label: 'Mesh', key: '4', title: 'Move, rotate or resize parts like eyes and hair' },
+]
+
+const TRANSFORM_TOOLS = [
+  { value: 'translate', label: 'Move', key: 'W' },
+  { value: 'rotate', label: 'Rotate', key: 'E' },
+  { value: 'scale', label: 'Resize', key: 'R' },
+]
+
+// What's selected right now, in the shape the right-click menu uses, so Edit ▸ Selected offers the same actions.
+function selectionTarget(s) {
+  if (s.mode === 'mesh') {
+    const uuids = s.selectedMeshUuids?.length ? s.selectedMeshUuids : s.selectedMeshUuid ? [s.selectedMeshUuid] : []
+    return uuids.length ? { kind: 'meshes', uuids: [...uuids] } : null
+  }
+  if (s.mode !== 'object') return null
+  if (s.selectedCameraId != null) return { kind: 'camera', id: s.selectedCameraId }
+  if (s.selectedLightId != null) return { kind: 'light', id: s.selectedLightId }
+  const ids = s.selectedObjectIds?.length ? s.selectedObjectIds : s.selectedObjectId != null ? [s.selectedObjectId] : []
+  return ids.length ? { kind: 'objects', ids: [...ids] } : null
+}
+
+function selectionLabelFor(target, s) {
+  if (!target) return ''
+  if (target.kind === 'meshes') return target.uuids.length > 1 ? `Selected ${target.uuids.length} parts` : 'Selected part'
+  if (target.kind === 'camera') return 'Selected camera'
+  if (target.kind === 'light') return 'Selected light'
+  if (target.ids.length > 1) return `Selected ${target.ids.length} objects`
+  return s.sceneObjects.find((o) => o.id === target.ids[0])?.isCharacter ? 'Selected character' : 'Selected object'
+}
+
+const fullscreenSupported = typeof document !== 'undefined' && !!document.documentElement?.requestFullscreen
+function toggleFullscreen() {
+  if (document.fullscreenElement) document.exitFullscreen?.()
+  else document.documentElement.requestFullscreen?.().catch(() => {})
+}
 
 // A dropdown row with a title and a one-line description under it, so a menu explains itself.
 // Desktop app: the window's own minimise / maximise / close buttons are drawn over the right end of the title bar.
@@ -137,12 +197,10 @@ function RichItem({ title, desc, onClick, disabled, tip }) {
 // opening from here and saving from the sidebar (or vice versa) stay in
 // sync — there's only one place that actually owns the file I/O. Likewise
 // video export shares exportShot.js with the Export panel.
-const MENU_ORDER = ['file', 'edit', 'animation', 'tools', 'help']
+const MENU_ORDER = ['file', 'edit', 'view', 'animation', 'tools', 'help']
 
 export default function TitleBar({ onOpenSettings, onOpenPoseFinder, onOpenMotionTidy }) {
   const [openMenu, setOpenMenu] = useState(null) // 'file' | 'edit' | 'animation' | 'tools' | 'help' | null
-  const [fileView, setFileView] = useState('root') // 'root' | 'import' | 'export'
-  const [animView, setAnimView] = useState('root') // 'root' | 'clips' | 'speed'
   const [recents, setRecents] = useState([])
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState(null)
@@ -192,6 +250,31 @@ export default function TitleBar({ onOpenSettings, onOpenPoseFinder, onOpenMotio
   const loop = useStore((s) => s.loop)
   const speed = useStore((s) => s.speed)
   const canRecord = canRecordVideo()
+  const nativeApp = typeof window !== 'undefined' && !!window.animare?.isElectron
+  const showGrid = useStore((s) => s.showGrid)
+  const showGround = useStore((s) => s.showGround)
+  const showStats = useStore((s) => s.showStats)
+  const showTimelineBar = useStore((s) => s.showTimelineBar)
+  const sceneCameras = useStore((s) => s.sceneCameras)
+  const viewCameraId = useStore((s) => s.viewCameraId)
+  const selectedCameraId = useStore((s) => s.selectedCameraId)
+  const transformTool = useStore((s) =>
+    s.mode === 'mesh' ? s.meshGizmoMode : s.selectedCameraId != null ? s.cameraGizmoMode : s.objectMode,
+  )
+  const [fullscreen, setFullscreen] = useState(() => typeof document !== 'undefined' && !!document.fullscreenElement)
+  useEffect(() => {
+    const onChange = () => setFullscreen(!!document.fullscreenElement)
+    document.addEventListener('fullscreenchange', onChange)
+    return () => document.removeEventListener('fullscreenchange', onChange)
+  }, [])
+  // The open project's name and whether it has unsaved changes, shown in the title bar and the File menu.
+  const [projectDirty, setProjectDirty] = useState(false)
+  useEffect(() => {
+    const check = () => setProjectDirty(isProjectDirty())
+    check()
+    const t = setInterval(check, 1000)
+    return () => clearInterval(t)
+  }, [openMenu])
 
   // Desktop build: load a .3dcp the OS opened us with (double-click / "Open with"),
   // both at launch and while the app is already running.
@@ -229,16 +312,42 @@ export default function TitleBar({ onOpenSettings, onOpenPoseFinder, onOpenMotio
     listRecentProjects().then(setRecents).catch(() => setRecents([]))
   }, [openMenu])
 
-  useEffect(() => {
-    if (openMenu !== 'file') setFileView('root')
-    if (openMenu !== 'animation') setAnimView('root')
-  }, [openMenu])
 
   useEffect(() => {
     if (!msg) return
     const t = setTimeout(() => setMsg(null), 5000)
     return () => clearTimeout(t)
   }, [msg])
+
+  // App-wide file shortcuts, like any desktop app: Ctrl+S / Ctrl+Shift+S / Ctrl+O (and Ctrl+N / Ctrl+Q in the desktop
+  // app, where the browser doesn't own them), Ctrl+, for Settings and F11 for full screen. The handlers are re-read
+  // from a ref so they always see the current project.
+  const shortcutsRef = useRef({})
+  useEffect(() => {
+    function onKey(e) {
+      const h = shortcutsRef.current
+      const mod = e.ctrlKey || e.metaKey
+      const key = e.key.toLowerCase()
+      if (e.key === 'F11' && !mod && fullscreenSupported) {
+        e.preventDefault()
+        toggleFullscreen()
+        return
+      }
+      if (!mod || e.altKey) return
+      let action
+      if (key === 's') action = e.shiftKey ? h.saveAs : h.save
+      else if (key === 'o' && !e.shiftKey) action = h.open
+      else if (key === ',' && !e.shiftKey) action = h.settings
+      else if (key === 'n' && !e.shiftKey && h.native) action = h.newProject
+      else if (key === 'q' && !e.shiftKey && h.canQuit) action = h.quit
+      if (action === undefined) return
+      // Claimed even when it can't run right now (nothing to save yet), so the browser's own "Save page" doesn't open.
+      e.preventDefault()
+      if (action && !h.busy) action()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
 
   // Close on outside click / Escape, same as any menu bar.
   useEffect(() => {
@@ -250,13 +359,16 @@ export default function TitleBar({ onOpenSettings, onOpenPoseFinder, onOpenMotio
       const root = rootRef.current
       if (e.key === 'Escape') {
         // Back to the menu's own button, so keyboard users don't lose their place.
-        root?.querySelector('.titlebar-menu-btn.active')?.focus()
+        root?.querySelector('[data-menu][aria-expanded="true"]')?.focus()
         setOpenMenu(null)
         return
       }
       if (!root) return
       // Keyboard: ↑ / ↓ / Home / End move through the open menu, ← / → go to the next menu.
-      const items = [...root.querySelectorAll('.titlebar-dropdown [role="menuitem"]')].filter((el) => !el.disabled)
+      // Only the items of the menu that has focus (an open fly-out is a menu of its own).
+      const menu = document.activeElement?.closest?.('[role="menu"]') || root.querySelector('.titlebar-dropdown')
+      if (!menu || !root.contains(menu)) return
+      const items = [...menu.querySelectorAll('[role^="menuitem"]')].filter((el) => !el.disabled && el.closest('[role="menu"]') === menu)
       const at = items.indexOf(document.activeElement)
       let next = null
       if (e.key === 'ArrowDown') next = items[at < 0 ? 0 : (at + 1) % items.length]
@@ -433,7 +545,7 @@ export default function TitleBar({ onOpenSettings, onOpenPoseFinder, onOpenMotio
     stopObjectAnimation()
   }
 
-  // ---- File > Import As ----
+  // ---- File > Import ----
   // One picker for models: whichever file is chosen, importModelAuto (in
   // scene.js) decides character-vs-prop by whether the file has a skeleton,
   // so there's nothing to ask the user up front.
@@ -477,7 +589,7 @@ export default function TitleBar({ onOpenSettings, onOpenPoseFinder, onOpenMotio
     })
   }
 
-  // ---- File > Export As ----
+  // ---- File > Export ----
 
   const name = useStore.getState().modelInfo?.name || 'render'
 
@@ -519,6 +631,7 @@ export default function TitleBar({ onOpenSettings, onOpenPoseFinder, onOpenMotio
   // ---- Animation: loop, speed, clip list ----
 
   function onToggleLoop() {
+    setOpenMenu(null)
     const next = !loop
     useStore.getState().setLoop(next)
     engineSetLoop(next)
@@ -527,7 +640,7 @@ export default function TitleBar({ onOpenSettings, onOpenPoseFinder, onOpenMotio
   function onSetSpeed(value) {
     useStore.getState().setSpeed(value)
     engineSetSpeed(value)
-    setAnimView('root')
+    setOpenMenu(null)
   }
 
   function onPickClip(clipName) {
@@ -653,6 +766,85 @@ export default function TitleBar({ onOpenSettings, onOpenPoseFinder, onOpenMotio
 
   const poseToolsAvailable = hasCharacter && mode === 'bone'
 
+  // Wraps a menu action so the menu closes first.
+  const run = (fn) => () => {
+    setOpenMenu(null)
+    fn()
+  }
+  const transport = (action) => run(() => useStore.getState().requestTransport(action))
+
+  const undoDomain = openMenu === 'edit' ? peekUndoHistory('undo') : null
+  const redoDomain = openMenu === 'edit' ? peekUndoHistory('redo') : null
+
+  const selectedObject = sceneObjects.find((entry) => entry.id === selectedObjectId)
+  const copyLabel = mode === 'object' ? (selectedObject?.isCharacter ? 'Copy Character' : 'Copy Object') : mode === 'mesh' ? 'Copy Mesh Transform' : 'Copy'
+  const pasteLabel = mode === 'object' ? 'Paste Object or Character' : mode === 'mesh' ? 'Paste Mesh Transform' : 'Paste'
+
+  // Edit ▸ Selected …: the right-click menu's actions for whatever is selected (minus Copy / Paste, listed above).
+  const selTarget = openMenu === 'edit' ? selectionTarget(useStore.getState()) : null
+  const selectionItems = selTarget ? getContextMenuItems(selTarget).filter((it) => it.id !== 'copy' && it.id !== 'paste') : []
+  const selectionLabel = selectionLabelFor(selTarget, useStore.getState())
+  function onSelectionAction(actionId) {
+    setOpenMenu(null)
+    Promise.resolve(runContextMenuAction(actionId, selTarget)).catch((e) => setMsg(e?.message || String(e)))
+  }
+
+  function onMirror(region) {
+    setOpenMenu(null)
+    if (mirrorPose(region) < 0) setMsg(`Couldn't identify the ${region} body bones on this rig.`)
+  }
+
+  function setTransformTool(tool) {
+    const s = useStore.getState()
+    if (s.mode === 'mesh') s.setMeshGizmoMode(tool)
+    else if (s.selectedCameraId != null) s.setCameraGizmoMode(tool)
+    else s.setObjectMode(tool)
+  }
+
+  // Same as the F key: the selected camera or light, else the part / joint / object.
+  function frameSelection() {
+    const s = useStore.getState()
+    if (s.selectedCameraId != null) setCameraToTarget('camera', s.selectedCameraId)
+    else if (s.selectedLightId != null) setCameraToTarget('light', s.selectedLightId)
+    else setCameraToSelection()
+  }
+
+  function onResetLayout() {
+    resetAllPanelLayouts()
+    resetSidebarWidth()
+  }
+
+  const allClipNames = [...(bakedClipNames || []), ...importedClipNames]
+
+  const canSave = hasSceneContent || !!current
+  shortcutsRef.current = {
+    busy,
+    native: nativeApp,
+    canQuit,
+    save: canSave ? onSave : null,
+    saveAs: canSave ? onSaveAs : null,
+    open: onOpen,
+    newProject: canSave ? onNewProject : null,
+    settings: () => onOpenSettings?.(),
+    quit: onQuit,
+  }
+
+  // A top-level menu button (File, Edit, View, Animation, Tools).
+  const menuButton = (id, label, disabled = false) => (
+    <button
+      className={'titlebar-menu-btn' + (openMenu === id ? ' active' : '')}
+      onClick={() => toggleMenu(id)}
+      // Once one menu is open, pointing at another opens it, like any menu bar.
+      onMouseEnter={() => openMenu && openMenu !== id && !disabled && setOpenMenu(id)}
+      data-menu={id}
+      aria-haspopup="menu"
+      aria-expanded={openMenu === id}
+      disabled={disabled}
+    >
+      {label}
+    </button>
+  )
+
   return (
     <div className="titlebar" ref={rootRef}>
       <input ref={modelInputRef} type="file" accept={MODEL_ACCEPT} multiple style={{ display: 'none' }} onChange={onImportModelFile} />
@@ -665,208 +857,248 @@ export default function TitleBar({ onOpenSettings, onOpenPoseFinder, onOpenMotio
 
       <div className="titlebar-menu">
         <div className="titlebar-menu-item">
-          <button
-            className={'titlebar-menu-btn' + (openMenu === 'file' ? ' active' : '')}
-            onClick={() => toggleMenu('file')}
-            data-menu="file"
-            aria-haspopup="menu"
-            aria-expanded={openMenu === 'file'}
-            disabled={busy}
-          >
-            File
-          </button>
-          {openMenu === 'file' && fileView === 'root' && (
-            <div className="titlebar-dropdown" role="menu">
-              <button role="menuitem" onClick={onNewProject} disabled={!hasSceneContent && !current}>New Project</button>
-              <div className="titlebar-dropdown-sep" />
-              <button role="menuitem" onClick={onOpen}>Open Project…</button>
-              <button role="menuitem" onClick={onSave} disabled={!hasSceneContent && !current}>Save</button>
-              <button role="menuitem" onClick={onSaveAs} disabled={!hasSceneContent && !current}>Save As…</button>
-              <div className="titlebar-dropdown-sep" />
-              <button role="menuitem" onClick={onImportProject} title="Add another project's characters, objects and animations to this one">Import Project…</button>
-              <button role="menuitem" onClick={() => setFileView('import')}>Import As… ▸</button>
-              <button role="menuitem" onClick={() => setFileView('export')} disabled={!hasSceneContent}>Export As… ▸</button>
-              {recents.length > 0 && (
-                <>
-                  <div className="titlebar-dropdown-sep" />
-                  <div className="titlebar-dropdown-label">Recent Projects</div>
-                  {recents.map((r) => (
-                    <button
-                      key={r.id}
-                      role="menuitem"
-                      disabled={!r.handle}
-                      title={r.handle ? r.name : `${r.name} — reopen via "Open Project…"`}
-                      onClick={() => onOpenRecentFile(r)}
-                    >
-                      {r.name}
-                    </button>
+          {menuButton('file', 'File', busy)}
+          {openMenu === 'file' && (
+            <div className="titlebar-dropdown titlebar-dropdown-menu" role="menu" aria-label="File">
+              <div className="mi-project" title={projectDirty ? 'This project has changes that are not saved yet' : undefined}>
+                <span className="mi-project-name">{current?.name || 'Untitled project'}</span>
+                {projectDirty && <span className="mi-project-dirty">unsaved changes</span>}
+              </div>
+              <MenuItem label="New Project" hint={nativeApp ? 'Ctrl+N' : undefined} onClick={onNewProject} disabled={!hasSceneContent && !current} />
+              <MenuItem label="Open Project…" hint="Ctrl+O" onClick={onOpen} />
+              <SubMenu label="Open Recent" scroll disabled={recents.length === 0} title={recents.length ? undefined : 'Projects you open or save show up here'}>
+                {recents.map((r) => (
+                  <MenuItem
+                    key={r.id}
+                    label={r.name}
+                    disabled={!r.handle}
+                    title={r.handle ? r.name : `${r.name} — reopen via "Open Project…"`}
+                    onClick={() => onOpenRecentFile(r)}
+                  />
+                ))}
+              </SubMenu>
+              <MenuSep />
+              <MenuItem label="Save" hint="Ctrl+S" onClick={onSave} disabled={!hasSceneContent && !current} />
+              <MenuItem label="Save As…" hint="Ctrl+Shift+S" onClick={onSaveAs} disabled={!hasSceneContent && !current} />
+              <MenuSep />
+              <SubMenu label="Import">
+                <MenuItem
+                  label="Model or character…"
+                  onClick={onPickImportModel}
+                  title="FBX, GLB / glTF, OBJ, DAE, STL, PLY, USDZ, BLEND, ZIP or RAR. Rigged files (with bones) come in as a new character; everything else as an object"
+                />
+                <MenuItem label="Model folder…" onClick={onPickImportModelFolder} title="Pick a model's folder — its textures and materials come along" />
+                <MenuItem
+                  label="Animation (.bvh)…"
+                  onClick={onPickImportBVH}
+                  disabled={!hasCharacter}
+                  title={hasCharacter ? 'Applies to the active character, using the best-guess bone mapping' : 'Load a character first'}
+                />
+                <MenuSep />
+                <MenuItem label="Another project into this one…" onClick={onImportProject} title="Add another project's characters, objects and animations to this one" />
+              </SubMenu>
+              <SubMenu label="Export" disabled={!hasSceneContent} title={hasSceneContent ? undefined : 'Load something first'}>
+                <MenuLabel>Video</MenuLabel>
+                <MenuItem
+                  label={`Record video (${videoFormat === 'mp4' ? '.mp4' : '.webm'})`}
+                  onClick={() => onExportVideo(true)}
+                  disabled={!canRecord}
+                  title={canRecord ? 'Records the whole animation using the Export panel’s size, frame rate and quality' : 'Not supported in this browser'}
+                />
+                <MenuItem label="Preview video" onClick={() => onExportVideo(false)} title="Plays the animation exactly as the video would look — nothing is saved" />
+                <MenuLabel>Image</MenuLabel>
+                <MenuItem label="Current view (.png)" onClick={onExportPNG} />
+                <MenuItem label="All animation frames (.zip)" onClick={onExportFrames} title="Every animation frame as a numbered PNG in one zip" />
+                <MenuLabel>Animation &amp; 3D</MenuLabel>
+                <MenuItem label="Animation (.bvh)" onClick={onExportBVH} disabled={!hasCharacter} />
+                <SubMenu label="Scene model">
+                  {MODEL_FORMATS.map((f) => (
+                    <MenuItem
+                      key={f.value}
+                      label={`Scene model (.${f.ext})${f.value === 'glb' ? ' — recommended' : ''}`}
+                      onClick={() => onExportModel(f.value)}
+                      title={f.hint}
+                    />
                   ))}
-                </>
-              )}
-              <div className="titlebar-dropdown-sep" />
-              <button role="menuitem" onClick={() => { setOpenMenu(null); onOpenSettings?.() }}>Settings</button>
+                </SubMenu>
+                <MenuSep />
+                <MenuItem label="More export options…" onClick={onMoreExportOptions} title="Size, frame rate, quality, pose and material options live in the Export section of the side panel" />
+              </SubMenu>
+              <MenuSep />
+              <MenuItem label="Settings…" hint="Ctrl+," onClick={run(() => onOpenSettings?.())} />
               {canQuit && (
                 <>
-                  <div className="titlebar-dropdown-sep" />
-                  <button role="menuitem" onClick={onQuit} title="Close the app (asks to save first if there are unsaved changes)">Quit</button>
+                  <MenuSep />
+                  <MenuItem label="Quit" hint="Ctrl+Q" onClick={onQuit} title="Close the app (asks to save first if there are unsaved changes)" />
                 </>
               )}
-            </div>
-          )}
-          {openMenu === 'file' && fileView === 'import' && (
-            <div className="titlebar-dropdown" role="menu">
-              <button role="menuitem" onClick={() => setFileView('root')}>◂ Back</button>
-              <div className="titlebar-dropdown-sep" />
-              <button role="menuitem" onClick={onPickImportModel} title="Rigged files (with bones) come in as a new character; everything else as an object">
-                Import Model… (.fbx .glb .gltf .obj .dae .stl .ply .usdz .blend .zip .rar)
-              </button>
-              <button role="menuitem" onClick={onPickImportModelFolder} title="Pick a model's folder — its textures and materials come along">
-                Import Model Folder…
-              </button>
-              <button role="menuitem" onClick={onPickImportBVH} disabled={!hasCharacter} title={hasCharacter ? 'Applies to the active character, using the best-guess bone mapping' : 'Load a character first'}>
-                Import Animation… (.bvh)
-              </button>
-            </div>
-          )}
-          {openMenu === 'file' && fileView === 'export' && (
-            <div className="titlebar-dropdown titlebar-dropdown-tall" role="menu">
-              <button role="menuitem" onClick={() => setFileView('root')}>◂ Back</button>
-              <div className="titlebar-dropdown-sep" />
-              <div className="titlebar-dropdown-label">Video</div>
-              <button role="menuitem" onClick={() => onExportVideo(true)} disabled={!canRecord} title={canRecord ? 'Records the whole animation using the Export panel’s size, frame rate and quality' : 'Not supported in this browser'}>
-                Record video ({videoFormat === 'mp4' ? '.mp4' : '.webm'})
-              </button>
-              <button role="menuitem" onClick={() => onExportVideo(false)} title="Plays the animation exactly as the video would look — nothing is saved">Preview video</button>
-              <div className="titlebar-dropdown-label">Image</div>
-              <button role="menuitem" onClick={onExportPNG}>Current view (.png)</button>
-              <button role="menuitem" onClick={onExportFrames} title="Every animation frame as a numbered PNG in one zip">All animation frames (.zip)</button>
-              <div className="titlebar-dropdown-label">Mocap</div>
-              <button role="menuitem" onClick={onExportBVH}>Animation (.bvh)</button>
-              <div className="titlebar-dropdown-label">3D model</div>
-              {MODEL_FORMATS.map((f) => (
-                <button key={f.value} role="menuitem" onClick={() => onExportModel(f.value)} title={f.hint}>
-                  Scene model ({'.' + f.ext}){f.value === 'glb' ? ' — recommended' : ''}
-                </button>
-              ))}
-              <div className="titlebar-dropdown-sep" />
-              <button role="menuitem" onClick={onMoreExportOptions} title="Size, frame rate, quality, pose and material options live in the Export section of the side panel">More export options…</button>
             </div>
           )}
         </div>
 
         <div className="titlebar-menu-item">
-          <button
-            className={'titlebar-menu-btn' + (openMenu === 'edit' ? ' active' : '')}
-            onClick={() => toggleMenu('edit')}
-            data-menu="edit"
-            aria-haspopup="menu"
-            aria-expanded={openMenu === 'edit'}
-          >
-            Edit
-          </button>
+          {menuButton('edit', 'Edit')}
           {openMenu === 'edit' && (
-            <div className="titlebar-dropdown" role="menu">
-              <button role="menuitem" onClick={onUndo}>Undo</button>
-              <button role="menuitem" onClick={onRedo}>Redo</button>
-              <div className="titlebar-dropdown-sep" />
+            <div className="titlebar-dropdown titlebar-dropdown-menu" role="menu" aria-label="Edit">
+              <MenuItem label={undoDomain ? `Undo ${UNDO_NAMES[undoDomain] || 'last edit'}` : 'Undo'} hint="Ctrl+Z" onClick={onUndo} disabled={!undoDomain} />
+              <MenuItem label={redoDomain ? `Redo ${UNDO_NAMES[redoDomain] || 'last edit'}` : 'Redo'} hint="Ctrl+Shift+Z" onClick={onRedo} disabled={!redoDomain} />
+              <MenuSep />
               {poseToolsAvailable ? (
                 <>
-                  <button role="menuitem" onClick={onCopyPose}>Copy Pose</button>
-                  <button role="menuitem" onClick={onCutPose}>Cut Pose</button>
-                  <button role="menuitem" onClick={onPastePose} disabled={!poseClipboard}>Paste Pose</button>
+                  <MenuItem label="Cut Pose" hint="Ctrl+X" onClick={onCutPose} title="Copy the pose, then straighten the character back to its rest pose" />
+                  <MenuItem label="Copy Pose" hint="Ctrl+C" onClick={onCopyPose} />
+                  <MenuItem label="Paste Pose" hint="Ctrl+V" onClick={onPastePose} disabled={!poseClipboard} />
                 </>
               ) : (
                 <>
-                  <button role="menuitem" onClick={onCopyCurrentEdit} disabled={!editCopyAvailable}>
-                    {mode === 'object'
-                      ? (sceneObjects.find((entry) => entry.id === selectedObjectId)?.isCharacter ? 'Copy Character' : 'Copy Object')
-                      : mode === 'mesh' ? 'Copy Mesh Transform' : 'Copy'}
-                  </button>
-                  <button role="menuitem" onClick={onPasteCurrentEdit} disabled={!editPasteAvailable}>
-                    {mode === 'object' ? 'Paste Object or Character' : mode === 'mesh' ? 'Paste Mesh Transform' : 'Paste'}
-                  </button>
+                  <MenuItem label={copyLabel} hint="Ctrl+C" onClick={onCopyCurrentEdit} disabled={!editCopyAvailable} />
+                  <MenuItem label={pasteLabel} hint="Ctrl+V" onClick={onPasteCurrentEdit} disabled={!editPasteAvailable} />
                 </>
               )}
-              {visibilityAvailable && (
-                <>
-                  <div className="titlebar-dropdown-sep" />
-                  <button
-                    role="menuitem"
-                    title={`${currentVisible ? 'Hide' : 'Unhide'} selected ${mode === 'mesh' ? 'mesh part' : 'object'} (H)`}
-                    onClick={() => {
-                      setOpenMenu(null)
-                      toggleCurrentVisibility()
-                    }}
-                  >
-                    {currentVisible ? 'Hide' : 'Unhide'}
-                  </button>
-                </>
+              {selectionItems.length > 0 && (
+                <SubMenu label={selectionLabel}>
+                  <ContextItems items={selectionItems} onRun={onSelectionAction} />
+                </SubMenu>
               )}
-              {sceneObjects.length > 0 && (
-                <button role="menuitem" onClick={onToggleAllVisibility}>
-                  {anyObjectHidden ? 'Unhide All' : 'Hide All'}
-                </button>
-              )}
-              <div className="titlebar-dropdown-sep" />
-              <button role="menuitem" onClick={onAddLight}>Add Light</button>
-              <button role="menuitem" onClick={onAddCamera}>Add Camera</button>
+              <MenuSep />
+              <SubMenu label="Pose" disabled={!hasCharacter} title={hasCharacter ? undefined : 'Load a character first'}>
+                <MenuItem label="Reset to rest pose" onClick={run(() => resetPose())} title="Straighten every joint back to the rest pose" />
+                <MenuLabel>Mirror</MenuLabel>
+                <MenuItem label="Whole pose" onClick={() => onMirror('whole')} title="Swap the left and right sides of the pose" />
+                <MenuItem label="Upper body" onClick={() => onMirror('upper')} title="Swap left and right above the hips" />
+                <MenuItem label="Lower body" onClick={() => onMirror('lower')} title="Swap left and right below the hips" />
+                <MenuLabel>Make symmetrical</MenuLabel>
+                <MenuItem label="Copy left side to right" onClick={run(() => symmetrisePose('left'))} />
+                <MenuItem label="Copy right side to left" onClick={run(() => symmetrisePose('right'))} />
+                <MenuItem label="Meet in the middle" onClick={run(() => symmetrisePose('average'))} />
+              </SubMenu>
+              <SubMenu label="Show / Hide" disabled={!visibilityAvailable && sceneObjects.length === 0}>
+                <MenuItem
+                  label={currentVisible ? 'Hide selected' : 'Show selected'}
+                  hint="H"
+                  disabled={!visibilityAvailable}
+                  title={visibilityAvailable ? undefined : 'Select an object (Object mode) or a part (Mesh mode) first'}
+                  onClick={run(() => toggleCurrentVisibility())}
+                />
+                <MenuItem label={anyObjectHidden ? 'Show all objects' : 'Hide all objects'} onClick={onToggleAllVisibility} disabled={sceneObjects.length === 0} />
+              </SubMenu>
+              <SubMenu label="Add">
+                <MenuItem label="Model or character…" onClick={onPickImportModel} title="Rigged files come in as a new character; everything else as an object" />
+                <MenuItem label="Light" onClick={onAddLight} />
+                <MenuItem label="Camera" onClick={onAddCamera} />
+              </SubMenu>
             </div>
           )}
         </div>
-        
+
         <div className="titlebar-menu-item">
-          <button
-            className={'titlebar-menu-btn' + (openMenu === 'animation' ? ' active' : '')}
-            onClick={() => toggleMenu('animation')}
-            data-menu="animation"
-            aria-haspopup="menu"
-            aria-expanded={openMenu === 'animation'}
-          >
-            Animation
-          </button>
-          {openMenu === 'animation' && animView === 'root' && (
-            <div className="titlebar-dropdown" role="menu">
-              <button role="menuitem" onClick={onPlay} disabled={!hasCharacter}>Play</button>
-              <button role="menuitem" onClick={onPause} disabled={!hasCharacter || playback !== 'playing'}>Pause</button>
-              <button role="menuitem" onClick={onStop} disabled={!hasCharacter}>Stop</button>
-              <div className="titlebar-dropdown-sep" />
-              <button role="menuitem" onClick={onPlayAll} disabled={!hasCharacter && !hasObjectAnimation}>Play All</button>
-              <button role="menuitem" onClick={onStopAll} disabled={!hasCharacter && !hasObjectAnimation}>Stop All</button>
-              <div className="titlebar-dropdown-sep" />
-              <button role="menuitem" onClick={onToggleLoop} disabled={!hasCharacter}>{loop ? '✓ ' : ''}Loop</button>
-              <button role="menuitem" onClick={() => setAnimView('speed')} disabled={!hasCharacter}>Speed: {speed}× ▸</button>
-              <div className="titlebar-dropdown-sep" />
-              <button role="menuitem" onClick={() => setAnimView('clips')} disabled={!hasCharacter}>Clips ▸</button>
-              <button role="menuitem" onClick={onManageClips} disabled={!hasCharacter} title="Open the clip tools in the Animate section: rename, trim, mirror, combine, delete">Manage clips…</button>
-              <div className="titlebar-dropdown-sep" />
-              <button role="menuitem" onClick={() => { setOpenMenu(null); bvhInputRef.current?.click() }} disabled={!hasCharacter} title={hasCharacter ? 'Applies to the active character, using the best-guess bone mapping' : 'Load a character first'}>Import animation (.bvh)…</button>
-              <button role="menuitem" onClick={onExportBVH} disabled={!hasCharacter}>Export animation (.bvh)</button>
+          {menuButton('view', 'View')}
+          {openMenu === 'view' && (
+            <div className="titlebar-dropdown titlebar-dropdown-menu" role="menu" aria-label="View">
+              <MenuLabel>Mode</MenuLabel>
+              {VIEW_MODES.map((m) => (
+                <MenuItem
+                  key={m.value}
+                  label={m.label}
+                  hint={m.key}
+                  radio
+                  checked={mode === m.value}
+                  disabled={m.needsCharacter && !hasCharacter}
+                  title={m.title}
+                  onClick={run(() => useStore.getState().setMode(m.value))}
+                />
+              ))}
+              <SubMenu label="Transform tool" disabled={mode !== 'object' && mode !== 'mesh'} title={mode === 'object' || mode === 'mesh' ? undefined : 'For Object and Mesh mode'}>
+                {TRANSFORM_TOOLS.filter((t) => !(t.value === 'scale' && mode === 'object' && selectedCameraId != null)).map((t) => (
+                  <MenuItem key={t.value} label={t.label} hint={t.key} radio checked={transformTool === t.value} onClick={run(() => setTransformTool(t.value))} />
+                ))}
+              </SubMenu>
+              <MenuSep />
+              <MenuItem label="Frame selected" hint="F" onClick={run(frameSelection)} disabled={!hasSceneContent} title="Move the view to centre on the selection" />
+              <SubMenu label="Look through camera" scroll disabled={sceneCameras.length === 0} title={sceneCameras.length ? undefined : 'Add a camera first (Edit ▸ Add ▸ Camera)'}>
+                <MenuItem label="Free view" hint="0" radio checked={viewCameraId == null} onClick={run(() => useStore.getState().setViewCameraId(null))} />
+                <MenuSep />
+                {sceneCameras.map((c) => (
+                  <MenuItem key={c.id} label={c.name || 'Camera'} radio checked={viewCameraId === c.id} onClick={run(() => useStore.getState().setViewCameraId(c.id))} />
+                ))}
+              </SubMenu>
+              <MenuSep />
+              <MenuItem label="Side panel" hint="Ctrl+B" checked={!sidebarHidden} onClick={run(toggleSidebar)} />
+              <MenuItem label="Timeline bar" checked={showTimelineBar} onClick={run(() => useStore.getState().setShowTimelineBar(!showTimelineBar))} />
+              <MenuItem label="Grid" checked={showGrid} onClick={run(() => useStore.getState().setShowGrid(!showGrid))} />
+              <MenuItem label="Ground" checked={showGround} onClick={run(() => useStore.getState().setShowGround(!showGround))} />
+              <MenuItem label="Performance stats" checked={showStats} onClick={run(() => useStore.getState().setShowStats(!showStats))} />
+              <MenuSep />
+              <MenuItem label="Full screen" hint="F11" checked={fullscreen} onClick={run(toggleFullscreen)} disabled={!fullscreenSupported} />
+              <MenuItem label="Reset panel layout" onClick={run(onResetLayout)} title="Put the side panel, Pose Library and tool windows back to their usual size and place" />
             </div>
           )}
-          {openMenu === 'animation' && animView === 'speed' && (
-            <div className="titlebar-dropdown" role="menu">
-              <button role="menuitem" onClick={() => setAnimView('root')}>◂ Back</button>
-              <div className="titlebar-dropdown-sep" />
-              {SPEEDS.map((v) => (
-                <button key={v} role="menuitem" onClick={() => onSetSpeed(v)}>{speed === v ? '✓ ' : ''}{v}×{v === 1 ? ' (normal)' : ''}</button>
-              ))}
-            </div>
-          )}
-          {openMenu === 'animation' && animView === 'clips' && (
-            <div className="titlebar-dropdown titlebar-dropdown-tall" role="menu">
-              <button role="menuitem" onClick={() => setAnimView('root')}>◂ Back</button>
-              <div className="titlebar-dropdown-sep" />
-              <button role="menuitem" onClick={() => onPickClip(null)} title="The character's own keyframe animation, edited in the Animate section">
-                {playbackSource === 'edit' ? '✓ ' : ''}Editable animation (keyframes)
-              </button>
-              {[...(bakedClipNames || []), ...importedClipNames].length > 0 && <div className="titlebar-dropdown-label">Clips on this character</div>}
-              {[...(bakedClipNames || []), ...importedClipNames].map((clipName) => (
-                <button key={clipName} role="menuitem" onClick={() => onPickClip(clipName)} title={clipName}>
-                  {playbackSource === 'clip' && activeClipName === clipName ? '✓ ' : ''}{clipName}
-                </button>
-              ))}
-              <div className="titlebar-dropdown-sep" />
-              <button role="menuitem" onClick={onManageClips}>Manage clips…</button>
+        </div>
+
+        <div className="titlebar-menu-item">
+          {menuButton('animation', 'Animation')}
+          {openMenu === 'animation' && (
+            <div className="titlebar-dropdown titlebar-dropdown-menu" role="menu" aria-label="Animation">
+              {playback === 'playing' ? (
+                <MenuItem label="Pause" hint="Space" onClick={onPause} disabled={!hasCharacter} />
+              ) : (
+                <MenuItem label="Play" hint="Space" onClick={onPlay} disabled={!hasCharacter} />
+              )}
+              <MenuItem label="Stop" onClick={onStop} disabled={!hasCharacter} />
+              <SubMenu label="Go to" disabled={!hasCharacter}>
+                <MenuItem label="Start" hint="Home" onClick={transport('start')} />
+                <MenuItem label="Previous frame" hint="←" onClick={transport('stepBack')} />
+                <MenuItem label="Next frame" hint="→" onClick={transport('stepForward')} />
+                <MenuItem label="End" hint="End" onClick={transport('end')} />
+              </SubMenu>
+              <MenuItem
+                label="Key Position"
+                hint="K"
+                onClick={transport('keyPosition')}
+                disabled={!hasCharacter || playback === 'playing'}
+                title="Save the character's current pose, position and face at the current frame"
+              />
+              <MenuSep />
+              <MenuItem label="Loop" checked={loop} onClick={onToggleLoop} disabled={!hasCharacter} />
+              <SubMenu label={`Speed (${speed}×)`} disabled={!hasCharacter}>
+                {SPEEDS.map((v) => (
+                  <MenuItem key={v} label={`${v}×${v === 1 ? ' (normal)' : ''}`} radio checked={speed === v} onClick={() => onSetSpeed(v)} />
+                ))}
+              </SubMenu>
+              <MenuSep />
+              <SubMenu label="Clip" scroll disabled={!hasCharacter}>
+                <MenuItem
+                  label="Editable animation (keyframes)"
+                  radio
+                  checked={playbackSource === 'edit'}
+                  onClick={() => onPickClip(null)}
+                  title="The character's own keyframe animation, edited in the Animate section"
+                />
+                {allClipNames.length > 0 && <MenuLabel>Clips on this character</MenuLabel>}
+                {allClipNames.map((clipName) => (
+                  <MenuItem
+                    key={clipName}
+                    label={clipName}
+                    radio
+                    checked={playbackSource === 'clip' && activeClipName === clipName}
+                    onClick={() => onPickClip(clipName)}
+                    title={clipName}
+                  />
+                ))}
+              </SubMenu>
+              <MenuItem label="Manage clips…" onClick={onManageClips} disabled={!hasCharacter} title="Open the clip tools in the Animate section: rename, trim, mirror, combine, delete" />
+              <MenuSep />
+              <SubMenu label="Whole scene" disabled={!hasCharacter && !hasObjectAnimation}>
+                <MenuItem label="Play all" onClick={onPlayAll} title="Play every character's clip and all object motion together" />
+                <MenuItem label="Stop all" onClick={onStopAll} />
+              </SubMenu>
+              <SubMenu label="Motion capture">
+                <MenuItem label="Import animation (.bvh)…" onClick={onPickImportBVH} disabled={!hasCharacter} title={hasCharacter ? 'Applies to the active character, using the best-guess bone mapping' : 'Load a character first'} />
+                <MenuItem label="Export animation (.bvh)" onClick={onExportBVH} disabled={!hasCharacter} />
+                <MenuSep />
+                <MenuItem label="Video to motion (Pose Finder)…" onClick={run(() => onOpenPoseFinder?.())} />
+                <MenuItem label="Clean up a clip (Tidy Poses)…" onClick={run(() => onOpenMotionTidy?.())} />
+              </SubMenu>
             </div>
           )}
         </div>
@@ -881,15 +1113,7 @@ export default function TitleBar({ onOpenSettings, onOpenPoseFinder, onOpenMotio
         </div>
 
         <div className="titlebar-menu-item">
-          <button
-            className={'titlebar-menu-btn' + (openMenu === 'tools' ? ' active' : '')}
-            onClick={() => toggleMenu('tools')}
-            data-menu="tools"
-            aria-haspopup="menu"
-            aria-expanded={openMenu === 'tools'}
-          >
-            Tools
-          </button>
+          {menuButton('tools', 'Tools')}
           {openMenu === 'tools' && (
             <div className="titlebar-dropdown titlebar-dropdown-wide" role="menu">
               <div className="titlebar-dropdown-label">Rigging</div>
@@ -916,7 +1140,13 @@ export default function TitleBar({ onOpenSettings, onOpenPoseFinder, onOpenMotio
 
       </div>
 
-      <div className="titlebar-drag-fill" />
+      {/* The open project's name (• when it has unsaved changes), centred in the drag strip like most desktop apps. */}
+      <div className="titlebar-drag-fill">
+        <span className="titlebar-doc" title={projectDirty ? 'Unsaved changes' : undefined}>
+          {current?.name || (hasSceneContent ? 'Untitled project' : '')}
+          {projectDirty && hasSceneContent && <span className="titlebar-doc-dirty" aria-label="unsaved changes"> •</span>}
+        </span>
+      </div>
 
       {/* Quick tools at the right end, just left of the window's minimise / maximise / close buttons. */}
       <div className="titlebar-actions" role="toolbar" aria-label="Quick tools" style={captionGap ? { marginRight: captionGap } : undefined}>

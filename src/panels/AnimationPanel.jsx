@@ -1015,13 +1015,47 @@ export default function AnimationPanel() {
     })
   }, [modelInfo, importedClipNames])
 
-  // Space = play/pause, ←/→ = step the shared character playhead. Re-registered every render so the
-  // handler always closes over fresh state; ignored while typing in a field.
+  // Transport actions shared by the keyboard and the title bar's Animation menu (which asks via the store):
+  // play / pause, step a frame, jump to the start or end, and Key Position. Returns whether it did anything.
+  function runTransport(action) {
+    if (!modelInfo || !hasCharacterSelected) return false
+    if (action === 'playPause') {
+      onPauseToggle()
+      return true
+    }
+    if (action === 'keyPosition') {
+      if (playback === 'playing') return false
+      onKeyPositionHere()
+      return true
+    }
+    const end = source === 'edit' ? animDuration : duration
+    if (source !== 'edit' && !activeClipName) return false
+    const frame = (t) => Math.min(Math.max(t, 0), end)
+    if (action === 'stepBack' || action === 'stepForward') {
+      const dir = action === 'stepBack' ? -1 : 1
+      onScrub(frame((Math.round(currentTime * animFps) + dir) / animFps))
+      return true
+    }
+    if (action === 'start') {
+      onScrub(0)
+      return true
+    }
+    if (action === 'end') {
+      onScrub(frame(end))
+      return true
+    }
+    return false
+  }
+
+  // Space = play/pause, ←/→ = step a frame, Home / End = jump to the start / end, K = Key Position. Re-registered
+  // every render so the handler always closes over fresh state; ignored while typing in a field or inside a dialog.
   useEffect(() => {
     function onKey(e) {
       const tag = e.target.tagName
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target.isContentEditable)
         return
+      if (e.target.closest?.('[role="dialog"], [role="menu"], [role="slider"], [role="separator"]')) return
+      if (e.ctrlKey || e.metaKey || e.altKey) return
       if (!modelInfo || !hasCharacterSelected) return
       if (e.key === ' ') {
         // Space is the transport toggle everywhere outside text fields — a
@@ -1029,23 +1063,33 @@ export default function AnimationPanel() {
         // fires on keyup too. Buttons remain keyboard-activatable via Enter.
         e.preventDefault()
         if (tag === 'BUTTON') e.target.blur()
-        onPauseToggle()
-      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-        const dir = e.key === 'ArrowLeft' ? -1 : 1
-        const step = (t, dur) =>
-          Math.min(Math.max((Math.round(t * animFps) + dir) / animFps, 0), dur)
-        if (source === 'edit' && playback === 'stopped') {
-          e.preventDefault()
-          onScrub(step(currentTime, animDuration))
-        } else if (source === 'edit' || activeClipName) {
-          e.preventDefault()
-          onScrub(step(currentTime, source === 'edit' ? animDuration : duration))
-        }
+        runTransport('playPause')
+        return
       }
+      const action = {
+        ArrowLeft: 'stepBack',
+        ArrowRight: 'stepForward',
+        Home: 'start',
+        End: 'end',
+        k: 'keyPosition',
+        K: 'keyPosition',
+      }[e.key]
+      // The 3D view uses the arrow keys itself when it has focus (pan / orbit).
+      if (!action || (e.key.startsWith('Arrow') && tag === 'CANVAS')) return
+      if (runTransport(action)) e.preventDefault()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   })
+
+  // The title bar's Animation menu asks for the same actions through the store.
+  const transportRequest = useStore((s) => s.transportRequest)
+  useEffect(() => {
+    if (!transportRequest) return
+    st().clearTransportRequest()
+    runTransport(transportRequest.action)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [transportRequest])
 
   // These effects must run on every render, even when nothing is
   // loaded — see the comment on the early returns just below for why moving

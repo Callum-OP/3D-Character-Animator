@@ -4,7 +4,7 @@ import { exportAnimationBVH } from './animation.js'
 import { hideGizmosForShot } from './exportShot.js'
 import { createZip } from './zipStore.js'
 
-// The export actions behind both the Export panel and the title bar's File > Export As menu, so a
+// The export actions behind both the Export panel and the title bar's File > Export menu, so a
 // file saved from either place is produced by the same code and can't drift apart.
 // Each one returns { ok, message } — the message is what to show the person.
 

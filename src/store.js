@@ -1513,6 +1513,11 @@ export const useStore = create((set) => ({
   speed: 1,
   manageClipsRequested: false, // set by the title bar's Animation > Manage clips…; the Animate panel opens its clip tools and clears it
   setManageClipsRequested: (manageClipsRequested) => set({ manageClipsRequested }),
+  // Title bar Animation menu → Animate panel: { action: 'playPause' | 'stepBack' | 'stepForward' | 'start' | 'end' |
+  // 'keyPosition', n } (n makes repeats distinct). The Animate panel runs it with its own handlers and clears it.
+  transportRequest: null,
+  requestTransport: (action) => set((s) => ({ transportRequest: { action, n: (s.transportRequest?.n || 0) + 1 } })),
+  clearTransportRequest: () => set({ transportRequest: null }),
   // When true, editing a root (character world-placement) keyframe shifts
   // every LATER keyframe by the same delta — so nudging where a walk clip
   // is at frame 20 carries every step after it along, instead of leaving

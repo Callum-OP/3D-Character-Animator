@@ -84,7 +84,7 @@ const STEPS = [
     title: 'Export it',
     body: (
       <>
-        In <b>Export</b> (or File ▸ Export As), save an image (PNG), preview or record a video (MP4 or WebM), or export
+        In <b>Export</b> (or File ▸ Export), save an image (PNG), preview or record a video (MP4 or WebM), or export
         the animation (<code>.bvh</code>) or the whole scene (<code>.glb</code> / <code>.gltf</code>).
       </>
     ),
@@ -141,6 +141,18 @@ const SHORTCUTS = [
     items: [
       { keys: ['Space'], what: 'Play / pause the animation' },
       { keys: ['←', '→'], what: 'Step one frame back / forward' },
+      { keys: ['Home', 'End'], what: 'Jump to the start / end' },
+      { keys: ['K'], what: 'Key Position: save the pose and place at this frame' },
+    ],
+  },
+  {
+    group: 'Files & app',
+    items: [
+      { keys: ['Ctrl+S'], what: 'Save the project' },
+      { keys: ['Ctrl+Shift+S'], what: 'Save the project as a new file' },
+      { keys: ['Ctrl+O'], what: 'Open a project' },
+      { keys: ['Ctrl+,'], what: 'Open Settings' },
+      { keys: ['F11'], what: 'Full screen' },
     ],
   },
   {

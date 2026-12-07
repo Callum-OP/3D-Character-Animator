@@ -156,13 +156,15 @@ describe('title-bar project saves', () => {
     render(<TitleBar />)
 
     fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Unhide All' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Show / Hide' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Show all objects' }))
     expect(useStore.getState().sceneObjects.every((entry) => entry.visible === true)).toBe(true)
     expect(setObjectVisibleById).toHaveBeenNthCalledWith(1, 'first', true)
     expect(setObjectVisibleById).toHaveBeenNthCalledWith(2, 'second', true)
 
     fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Hide All' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Show / Hide' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Hide all objects' }))
     expect(useStore.getState().sceneObjects.every((entry) => entry.visible === false)).toBe(true)
     expect(setObjectVisibleById).toHaveBeenNthCalledWith(3, 'first', false)
     expect(setObjectVisibleById).toHaveBeenNthCalledWith(4, 'second', false)

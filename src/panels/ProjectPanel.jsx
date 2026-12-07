@@ -281,8 +281,11 @@ export default function ProjectPanel() {
           onClick={() => fileInputRef.current?.click()}
           disabled={loading}
         >
-          {loading ? 'Loading…' : '＋ Load object or character (.fbx / .glb / .usdz / .blend / folder / .zip / .rar…)'}
+          {loading ? 'Loading…' : '＋ Load object or character'}
         </button>
+        <div className="load-formats" title="You can also drop files, a whole folder or a .zip / .rar straight onto the 3D view">
+          FBX · GLB · glTF · OBJ · DAE · STL · PLY · USDZ · BLEND · folder · ZIP · RAR
+        </div>
         <input
           ref={fileInputRef}
           type="file"
@@ -340,8 +343,7 @@ export default function ProjectPanel() {
               <span className="chip">{modelInfo.clipNames.length} clips</span>
             </div>
             <button
-              className="btn secondary btn-tiny danger"
-              style={{ marginTop: 8 }}
+              className="btn secondary btn-tiny danger unload-btn"
               onClick={() => {
                 if (!confirmDialog('Are you sure you want to delete this character?')) return
                 removeCharacter(activeCharacterId)
@@ -361,8 +363,7 @@ export default function ProjectPanel() {
           {current && <span className="subpanel-count" title={current.name}>{current.name}</span>}
         </div>
         <p className="panel-hint">
-          A project stores characters, props, poses and scene settings in one file.
-          Open a project or save this workspace. Save updates the open file; Save As creates a copy.
+          Keep characters, props, poses and scene settings in one file you can reopen later.
           {!fsAccess && ' Your browser can open project files but can\'t write back to the same spot automatically, so Save will ask where to put the file each time.'}
         </p>
 
@@ -371,7 +372,7 @@ export default function ProjectPanel() {
             <button className="btn secondary" onClick={onNewProject} disabled={busy} title="Start a new, blank project">
               New Project
             </button>
-            <button className="btn" onClick={onOpen} disabled={busy}>
+            <button className="btn secondary" onClick={onOpen} disabled={busy}>
               {loading || busy ? 'Working…' : 'Open Project…'}
             </button>
           </div>

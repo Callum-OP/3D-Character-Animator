@@ -104,7 +104,7 @@ function armShotView(view) {
 // character's own selected clip/animation AND any keyed object motion —
 // recording it to an .mp4 / .webm, or just previewing exactly what a recording would
 // show. One shared code path (used by the Export panel's
-// Preview/Record buttons AND the title bar's Export As > Video item) so a
+// Preview/Record buttons AND the title bar's File > Export > Video items) so a
 // preview can never end up showing something different from what gets saved.
 // onStatus(message) reports progress/errors/completion as it happens.
 let shotStarting = false // true while a recording is waiting on the encoder to become ready

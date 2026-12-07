@@ -59,7 +59,7 @@ describe('AnimationPanel stays mounted across modelInfo going to null', () => {
 
     // Open File > New Project, same as the user's reported steps.
     fireEvent.click(screen.getByText('File'))
-    const newProjectBtn = screen.getAllByText('New Project').find((el) => el.getAttribute('role') === 'menuitem')
+    const newProjectBtn = screen.getByRole('menuitem', { name: 'New Project' })
     await act(async () => {
       fireEvent.click(newProjectBtn)
       await new Promise((r) => setTimeout(r, 50))
