@@ -20,8 +20,10 @@ import HandPoseSection from './HandPoseSection.jsx'
 import RetargetEditor from './RetargetEditor.jsx'
 import { useRowMenu } from './rowMenu.jsx'
 import { useFloatingPanel } from './useFloatingPanel.js'
+import { ResizeHandles, PanelLayoutTools } from './PanelLayout.jsx'
 import { confirmDialog } from '../dialogs.js'
 import { setClipMovementRemoved } from '../three/clipMovement.js'
+import CloseIcon from './CloseIcon.jsx'
 
 const TABS = [['body', 'Body'], ['hand', 'Hand'], ['animation', 'Animation']]
 const EMPTY = {
@@ -547,7 +549,7 @@ export default function PoseLibrary({ onOpenPoseFinder }) {
   const [newType, setNewType] = useState(null) // { entry? } while a new type's name is being typed
   const [newTypeName, setNewTypeName] = useState('')
   const fileRef = useRef(null)
-  const layout = useFloatingPanel('animare.poseLibraryLayout')
+  const layout = useFloatingPanel('poseLibrary')
   const [previewEntry, setPreviewEntry] = useState(null)
   const [handAdjust, setHandAdjust] = useState(null)
   const [renderedCards, setRenderedCards] = useState(() => useStore.getState().qualityPreset !== 'verylow')
@@ -697,21 +699,8 @@ export default function PoseLibrary({ onOpenPoseFinder }) {
           ))}
         </div>
         <div className="pl-head-tools">
-          <button
-            className={'pl-layout-btn' + (layout.remembered ? ' active' : '')}
-            title={layout.remembered ? 'Position and size are saved for next time. Click to stop saving them.' : 'Save this position and size for next time'}
-            aria-label="Remember position and size"
-            aria-pressed={layout.remembered}
-            onClick={layout.toggleRemember}
-          >
-            📌
-          </button>
-          {layout.moved && (
-            <button className="pl-layout-btn" title="Put the library back in its usual place and size" aria-label="Reset position and size" onClick={layout.reset}>
-              ⟲
-            </button>
-          )}
-          <button className="icon-btn danger" title="Close (Esc)" aria-label="Close Pose Library" onClick={close}>×</button>
+          <PanelLayoutTools layout={layout} name="library" />
+          <button className="icon-btn danger" title="Close (Esc)" aria-label="Close Pose Library" onClick={close}><CloseIcon /></button>
         </div>
       </div>
 
@@ -881,7 +870,7 @@ export default function PoseLibrary({ onOpenPoseFinder }) {
       {!isPersistent() && <div className="pl-msg">Browser storage isn’t available, so saved poses will be lost when you close the app. Use Export library to keep them.</div>}
       {msg && <div className="pl-msg">{msg}</div>}
       {rowMenu.element}
-      <div className="pl-resize" onPointerDown={layout.onResizeStart} title="Drag to resize" aria-hidden="true" />
+      <ResizeHandles layout={layout} />
     </aside>
   )
 }

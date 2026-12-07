@@ -1,4 +1,3 @@
-import { PRIVACY_POLICY_URL } from './links.js'
 import Viewport from './three/Viewport.jsx'
 import TitleBar from './panels/TitleBar.jsx'
 import MaterialPanel from './panels/MaterialPanel.jsx'
@@ -11,7 +10,6 @@ import CamerasPanel from './panels/CamerasPanel.jsx'
 import LightsPanel from './panels/LightsPanel.jsx'
 import ProjectPanel from './panels/ProjectPanel.jsx'
 import ExportPanel from './panels/ExportPanel.jsx'
-import ViewPanel from './panels/ViewPanel.jsx'
 import HelpOverlay from './panels/HelpOverlay.jsx'
 import AutoRiggerDialog from './panels/AutoRiggerDialog.jsx'
 import PoseFinderPanel from './panels/PoseFinderPanel.jsx'
@@ -20,8 +18,10 @@ import CloseGuard from './panels/CloseGuard.jsx'
 import PoseLibrary from './panels/PoseLibrary.jsx'
 import Accordion from './panels/Accordion.jsx'
 import TabGroup from './panels/TabGroup.jsx'
+import SettingsDialog from './panels/SettingsDialog.jsx'
+import SidebarResizer, { SidebarLayoutButtons } from './panels/SidebarResizer.jsx'
 import { useStore } from './store.js'
-import { useState, useEffect, Component } from 'react'
+import { useState, useCallback, useEffect, Component } from 'react'
 
 // Catches a render crash ANYWHERE in the app (outside the 3D viewport, which
 // has its own narrower ViewportErrorBoundary in Viewport.jsx) and shows an
@@ -79,32 +79,43 @@ function AppInner() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [poseFinderOpen, setPoseFinderOpen] = useState(false)
   const [motionTidyOpen, setMotionTidyOpen] = useState(false)
-  const toggleHelp = useStore((s) => s.toggleHelp)
   const mode = useStore((s) => s.mode)
   const modelInfo = useStore((s) => s.modelInfo)
   const sceneObjects = useStore((s) => s.sceneObjects)
   const sceneCameras = useStore((s) => s.sceneCameras)
   const sceneLights = useStore((s) => s.sceneLights)
 
-  // Esc closes the centred settings popup, same as the Help overlay.
+  const closeSettings = useCallback(() => setSettingsOpen(false), [])
+  const sidebarHidden = useStore((s) => s.sidebarHidden)
+
+  // Ctrl+B (⌘B) shows / hides the side panel, like VS Code. Not while typing in a field.
   useEffect(() => {
-    if (!settingsOpen) return undefined
-    const onKey = (e) => { if (e.key === 'Escape') setSettingsOpen(false) }
+    const onKey = (e) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== 'b') return
+      const t = e.target
+      if (t?.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t?.tagName)) return
+      e.preventDefault()
+      useStore.getState().toggleSidebar()
+    }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [settingsOpen])
+  }, [])
 
   return (
     <div className="app-shell">
+      <a className="skip-link" href="#side-panel" onClick={(e) => { e.preventDefault(); document.getElementById('side-panel')?.focus() }}>
+        Skip to side panel
+      </a>
       <CloseGuard />
       <TitleBar
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenPoseFinder={() => setPoseFinderOpen(true)}
         onOpenMotionTidy={() => setMotionTidyOpen(true)}
       />
-      <div className={'app' + (settingsOpen ? ' settings-is-open' : '')}>
+      <div className={'app' + (settingsOpen ? ' settings-is-open' : '') + (sidebarHidden ? ' sidebar-hidden' : '')}>
         <Viewport />
-      <aside className="sidebar">
+        <SidebarResizer />
+      <aside className="sidebar" id="side-panel" tabIndex={-1} aria-label="Side panel">
         <div className="app-header">
           <div className="brand-lockup">
             <div className="brand-mark">
@@ -115,19 +126,9 @@ function AppInner() {
               <div className="app-tagline">3D Animator</div>
             </div>
           </div>
-          <div className="header-actions">
-            <button
-              className={'icon-btn' + (settingsOpen ? ' active' : '')}
-              title="Open display and performance settings"
-              aria-label="Open display and performance settings"
-              aria-expanded={settingsOpen}
-              onClick={() => setSettingsOpen((open) => !open)}
-            >
-              ⚙
-            </button>
-            <button className="icon-btn" title="Help & shortcuts (?)" aria-label="Help and shortcuts" onClick={toggleHelp}>
-              ?
-            </button>
+          {/* Settings and Help live in the title bar (and Help on the ? key), so this corner holds the panel's width. */}
+          <div className="header-actions" role="group" aria-label="Side panel width">
+            <SidebarLayoutButtons />
           </div>
         </div>
 
@@ -190,32 +191,7 @@ function AppInner() {
       </aside>
       {poseFinderOpen && <PoseFinderPanel onClose={() => setPoseFinderOpen(false)} />}
       {motionTidyOpen && <MotionTidyPanel onClose={() => setMotionTidyOpen(false)} />}
-      {settingsOpen && (
-        <div className="settings-backdrop" onClick={() => setSettingsOpen(false)}>
-          <aside
-            className="settings-drawer"
-            role="dialog"
-            aria-modal="true"
-            aria-label="Display and performance settings"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="drawer-header">
-              <div>
-                <span className="eyebrow">Preferences</span>
-                <h2>Viewport settings</h2>
-              </div>
-              <button className="icon-btn danger" title="Close settings (Esc)" aria-label="Close settings" onClick={() => setSettingsOpen(false)}>
-                ×
-              </button>
-            </div>
-            <p className="drawer-copy">Tune the stage around your scene. These choices affect the viewport and exports.</p>
-            <ViewPanel />
-            <p className="drawer-copy drawer-legal">
-              <a href={PRIVACY_POLICY_URL} target="_blank" rel="noopener noreferrer">Privacy policy</a>
-            </p>
-          </aside>
-        </div>
-      )}
+      {settingsOpen && <SettingsDialog onClose={closeSettings} />}
       <PoseLibrary onOpenPoseFinder={() => setPoseFinderOpen(true)} />
       <HelpOverlay />
       <AutoRiggerDialog />

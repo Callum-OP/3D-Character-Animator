@@ -144,6 +144,20 @@ function registerDialogIpc() {
   ipcMain.on('animare:refocus', (e) => {
     refocusWindow(BrowserWindow.fromWebContents(e.sender) || mainWindow)
   })
+
+  // The app's theme changed: match the native caption buttons to its title bar. Only #rrggbb colours are accepted.
+  ipcMain.on('animare:titlebar-colors', (e, colors) => {
+    const win = BrowserWindow.fromWebContents(e.sender)
+    const hex = (v) => (typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v) ? v : null)
+    const color = hex(colors?.color)
+    const symbolColor = hex(colors?.symbolColor)
+    if (!win || win.isDestroyed() || !color || !symbolColor || typeof win.setTitleBarOverlay !== 'function') return
+    try {
+      win.setTitleBarOverlay({ color, symbolColor, height: 35 })
+    } catch {
+      /* platforms without a title bar overlay (macOS) */
+    }
+  })
 }
 
 // --- Native file dialogs / fs, exposed to the renderer via preload.cjs -----

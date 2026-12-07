@@ -27,10 +27,23 @@ const APP_SETTINGS_FIELDS = [
   'outlineColor', 'outlineOpacity', 'softenEnabled', 'softenAmount',
   'dofEnabled', 'dofFocusDistance', 'dofAperture', 'dofMaxBlur',
   'blurEnabled', 'blurAmount', 'transformOuterRing',
+  // Appearance & accessibility (see src/appearance.js)
+  'uiTheme', 'uiHighContrast', 'uiTextScale', 'uiControlScale', 'uiReduceMotion', 'uiStrongFocus',
+  'uiEasySliders', 'uiReadableFont', 'uiTextSpacing', 'uiUnderlineLinks', 'uiColors',
+  'sidebarHidden',
 ]
 
 function appSettingsOnly(state) {
   return Object.fromEntries(APP_SETTINGS_FIELDS.map((key) => [key, state[key]]))
+}
+
+// Text and control sizes: 80%–150%, in 5% steps. Anything else (a typo in saved settings) comes back in range.
+export const UI_SCALE_MIN = 0.8
+export const UI_SCALE_MAX = 1.5
+export function clampUiScale(v) {
+  const n = Number(v)
+  if (!Number.isFinite(n)) return 1
+  return Math.round(Math.min(UI_SCALE_MAX, Math.max(UI_SCALE_MIN, n)) * 20) / 20
 }
 
 // Linear-interpolate a character root-motion track's position at time `t`,
@@ -921,6 +934,41 @@ export const useStore = create((set) => ({
   setBoneViewMode: (boneViewMode) => set({ boneViewMode }),
   transformOuterRing: 'resize', // what the grey outer ring of the combined Transform widget does: 'resize' | 'rotate'
   setTransformOuterRing: (mode) => set({ transformOuterRing: mode === 'rotate' ? 'rotate' : 'resize' }),
+
+  // ---- Appearance & accessibility (applied to the page by src/appearance.js) ----
+  uiTheme: 'dark', // 'dark' | 'light' | 'system'
+  uiHighContrast: false,
+  uiTextScale: 1, // text size multiplier, UI_SCALE_MIN..UI_SCALE_MAX
+  uiControlScale: 1, // button / field / slider size multiplier
+  uiReduceMotion: 'system', // 'system' (follow the OS) | 'on' | 'off'
+  uiStrongFocus: false, // thick, always-obvious keyboard focus outline
+  uiEasySliders: false, // larger slider hit area, Shift+arrow big steps, mouse wheel on a focused slider
+  uiReadableFont: false, // a wide, clear font with a little extra letter spacing
+  uiTextSpacing: false, // more space between lines
+  uiUnderlineLinks: false,
+  uiColors: {}, // per-colour overrides on top of the theme: { accent: '#...', ... }
+  sidebarHidden: false, // title bar toggle / Ctrl+B: hide the side panel for a full-width 3D view
+  setSidebarHidden: (v) => set({ sidebarHidden: !!v }),
+  toggleSidebar: () => set((s) => ({ sidebarHidden: !s.sidebarHidden })),
+  setUiTheme: (uiTheme) => set({ uiTheme: ['light', 'system'].includes(uiTheme) ? uiTheme : 'dark' }),
+  setUiHighContrast: (v) => set({ uiHighContrast: !!v }),
+  setUiTextScale: (v) => set({ uiTextScale: clampUiScale(v) }),
+  setUiControlScale: (v) => set({ uiControlScale: clampUiScale(v) }),
+  setUiReduceMotion: (v) => set({ uiReduceMotion: ['on', 'off'].includes(v) ? v : 'system' }),
+  setUiStrongFocus: (v) => set({ uiStrongFocus: !!v }),
+  setUiEasySliders: (v) => set({ uiEasySliders: !!v }),
+  setUiReadableFont: (v) => set({ uiReadableFont: !!v }),
+  setUiTextSpacing: (v) => set({ uiTextSpacing: !!v }),
+  setUiUnderlineLinks: (v) => set({ uiUnderlineLinks: !!v }),
+  setUiColor: (key, value) =>
+    set((s) => {
+      const uiColors = { ...s.uiColors }
+      // null, or anything that isn't #rrggbb, means "use the theme's colour".
+      if (typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value)) uiColors[key] = value.toLowerCase()
+      else delete uiColors[key]
+      return { uiColors }
+    }),
+  setUiColors: (uiColors) => set({ uiColors: uiColors && typeof uiColors === 'object' ? { ...uiColors } : {} }),
   showAllPartHighlights: false, // Parts view: tint every region faintly, not just hover/selected
   setShowAllPartHighlights: (showAllPartHighlights) => set({ showAllPartHighlights }),
   ignorePhysicsParts: false, // Parts view: leave dangle/cloth bones out of the regions (off = they act as part of their limb)
@@ -1951,10 +1999,17 @@ export function migrateAppSettings(saved) {
   }
   if (next.materialLook !== undefined) next.materialLook = normalizeMaterialLook(next.materialLook) // older saves lack newer controls
   if (next.transformOuterRing !== undefined) next.transformOuterRing = next.transformOuterRing === 'rotate' ? 'rotate' : 'resize'
+  if (next.uiTextScale !== undefined) next.uiTextScale = clampUiScale(next.uiTextScale)
+  if (next.uiControlScale !== undefined) next.uiControlScale = clampUiScale(next.uiControlScale)
+  if (next.uiColors !== undefined && (typeof next.uiColors !== 'object' || !next.uiColors)) next.uiColors = {}
   for (const k of legacy) delete next[k]
   delete next.settingsVersion // the store's current version is re-saved below
   return next
 }
+// The built-in value of every app setting, taken before saved preferences are loaded: the settings
+// dialog's Reset buttons put a group of settings back to these.
+export const APP_SETTING_DEFAULTS = Object.freeze(appSettingsOnly(useStore.getState()))
+
 if (typeof localStorage !== 'undefined') {
   try {
     const saved = JSON.parse(localStorage.getItem(APP_SETTINGS_STORAGE_KEY) || 'null')

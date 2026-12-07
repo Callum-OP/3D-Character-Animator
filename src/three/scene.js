@@ -562,7 +562,30 @@ export function initScene(container) {
     dollyViewport(-pixelDelta, { smooth: true })  // was: dollyViewport(pixelDelta, { smooth: true })
   }
   renderer.domElement.addEventListener('wheel', onWheel, { passive: false })
-  state.disposeWheel = () => renderer.domElement.removeEventListener('wheel', onWheel)
+
+  // --- Keyboard (accessibility) ---
+  // The view can be focused with Tab. Then the arrow keys pan, Shift / Ctrl + arrows orbit (OrbitControls' own key
+  // handling) and + / − zoom, like the on-screen buttons.
+  const canvasEl = renderer.domElement
+  canvasEl.tabIndex = 0
+  canvasEl.classList.add('viewport-canvas-focus')
+  canvasEl.setAttribute('role', 'application')
+  canvasEl.setAttribute('aria-label', '3D view. Arrow keys pan, Shift plus arrow keys orbit, plus and minus zoom.')
+  controls.keyPanSpeed = 14
+  controls.listenToKeyEvents(canvasEl)
+  const onViewKey = (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return
+    if (e.key === '+' || e.key === '=') dollyViewport(-1)
+    else if (e.key === '-' || e.key === '_') dollyViewport(1)
+    else return
+    e.preventDefault()
+  }
+  canvasEl.addEventListener('keydown', onViewKey)
+  state.disposeWheel = () => {
+    canvasEl.removeEventListener('wheel', onWheel)
+    canvasEl.removeEventListener('keydown', onViewKey)
+    controls.stopListenToKeyEvents?.()
+  }
 
   // --- Bone posing (gizmo + pickable bone dots) ---
   initPosing({

@@ -10,6 +10,9 @@ import { LANDMARKS, guessLandmarks, toPayload, validateLandmarks, moveLandmark, 
 import {
   summariseRigReport, autoRigBridge, estimateRigSeconds, etaSeconds, formatDuration, countVertices, loadSpeedFactor, saveSpeedFactor, collectWorldPositions,
 } from '../three/autoRig.js'
+import { useFloatingPanel } from './useFloatingPanel.js'
+import { FloatingFrame, PanelLayoutTools } from './PanelLayout.jsx'
+import CloseIcon from './CloseIcon.jsx'
 
 // Bones drawn between landmarks so you can see the skeleton you are about to get.
 const LINKS = [
@@ -36,6 +39,7 @@ export default function AutoRiggerDialog() {
 
 function Dialog({ onClose }) {
   const bridge = autoRigBridge()
+  const layout = useFloatingPanel('autoRigger', { minWidth: 480, minHeight: 360 })
   const canvasRef = useRef(null)
   const inputRef = useRef(null)
   const three = useRef(null) // { renderer, scene, camera, markers, lines, axisLine, root, box }
@@ -183,7 +187,13 @@ function Dialog({ onClose }) {
   useEffect(() => {
     const onResize = () => draw()
     window.addEventListener('resize', onResize)
-    return () => window.removeEventListener('resize', onResize)
+    // The window can also be resized by dragging its edges, so redraw when the canvas itself changes size.
+    const ro = typeof ResizeObserver !== 'undefined' && canvasRef.current ? new ResizeObserver(onResize) : null
+    if (ro) ro.observe(canvasRef.current)
+    return () => {
+      window.removeEventListener('resize', onResize)
+      ro?.disconnect()
+    }
   })
 
   // ---- zoom (wheel, to the cursor) ----
@@ -484,8 +494,9 @@ function Dialog({ onClose }) {
 
   return (
     <div className="autorig-backdrop" onClick={() => !busy && onClose()}>
-      <div className="autorig-dialog" role="dialog" aria-label="Auto Rigger" onClick={(e) => e.stopPropagation()}>
-        <div className="autorig-head">
+      <FloatingFrame layout={layout} maxWidth={1180}>
+      <div className="autorig-dialog" role="dialog" aria-modal="true" aria-label="Auto Rigger">
+        <div className="autorig-head drag-handle" onPointerDown={layout.onDragStart}>
           <div>
             <span className="autorig-eyebrow">Rigging</span>
             <h2>Auto Rigger</h2>
@@ -496,7 +507,10 @@ function Dialog({ onClose }) {
               </p>
             )}
           </div>
-          <button className="icon-btn danger" title="Close" aria-label="Close Auto Rigger" onClick={onClose} disabled={busy === 'rigging'}>×</button>
+          <div className="panel-layout-tools">
+            <PanelLayoutTools layout={layout} name="window" />
+            <button className="icon-btn danger" title="Close" aria-label="Close Auto Rigger" onClick={onClose} disabled={busy === 'rigging'}><CloseIcon /></button>
+          </div>
         </div>
         {!bridge ? (
           <div className="autorig-card">
@@ -616,6 +630,7 @@ function Dialog({ onClose }) {
           </>
         )}
       </div>
+      </FloatingFrame>
     </div>
   )
 }

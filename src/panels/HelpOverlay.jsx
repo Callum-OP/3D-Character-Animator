@@ -1,5 +1,6 @@
 import { useStore } from '../store.js'
 import { PRIVACY_POLICY_URL } from '../links.js'
+import CloseIcon from './CloseIcon.jsx'
 
 // Full-screen help & shortcuts overlay. Explains, in plain language, what the app
 // is for and how to drive it — for people who've never touched animation software.
@@ -15,8 +16,8 @@ export default function HelpOverlay() {
   return (
     <div className="help-backdrop" onClick={() => setShow(false)}>
       <div className="help-modal" onClick={(e) => e.stopPropagation()}>
-        <button className="help-close" title="Close (Esc)" onClick={() => setShow(false)}>
-          ×
+        <button className="help-close" title="Close (Esc)" aria-label="Close help" onClick={() => setShow(false)}>
+          <CloseIcon />
         </button>
         <h2>Welcome to Animare</h2>
         <p className="help-intro">

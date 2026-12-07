@@ -36,6 +36,9 @@ contextBridge.exposeInMainWorld('animare', {
   // Hand keyboard focus back to the page contents after a native dialog (never moves the window itself).
   refocusWindow: () => ipcRenderer.send('animare:refocus'),
 
+  // Recolour the native minimise / maximise / close buttons drawn over the title bar (light theme, high contrast…).
+  setTitleBarColors: (colors) => ipcRenderer.send('animare:titlebar-colors', colors),
+
   // Basename of a path, for display (e.g. Recent Projects list).
   baseName: (path) => ipcRenderer.invoke('animare:base-name', path),
 

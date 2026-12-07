@@ -56,10 +56,29 @@ afterEach(() => {
 })
 
 describe('title bar layout', () => {
-  it('shows File, Edit, Animation, Pose Library, Tools, Help in that order', () => {
+  it('shows File, Edit, Animation, Pose Library, Tools in that order (Help and Settings are icons)', () => {
     const { container } = render(<TitleBar />)
     const labels = [...container.querySelectorAll('.titlebar-menu-btn')].map((b) => b.textContent)
-    expect(labels).toEqual(['File', 'Edit', 'Animation', 'Pose Library', 'Tools', 'Help'])
+    expect(labels).toEqual(['File', 'Edit', 'Animation', 'Pose Library', 'Tools'])
+  })
+
+  it('has quick Help, Settings and side panel buttons at the right end', () => {
+    const onOpenSettings = vi.fn()
+    useStore.setState({ sidebarHidden: false, showHelp: false })
+    render(<TitleBar onOpenSettings={onOpenSettings} />)
+    const tools = within(screen.getByRole('toolbar', { name: 'Quick tools' }))
+    fireEvent.click(tools.getByRole('button', { name: 'Open settings' }))
+    expect(onOpenSettings).toHaveBeenCalled()
+    fireEvent.click(tools.getByRole('button', { name: 'Help' }))
+    expect(item('Privacy Policy')).toBeTruthy()
+    fireEvent.click(item('Help & Shortcuts (?)'))
+    expect(useStore.getState().showHelp).toBe(true)
+    const panel = tools.getByRole('button', { name: 'Side panel' })
+    expect(panel.getAttribute('aria-pressed')).toBe('true')
+    fireEvent.click(panel)
+    expect(useStore.getState().sidebarHidden).toBe(true)
+    expect(panel.getAttribute('aria-pressed')).toBe('false')
+    useStore.setState({ sidebarHidden: false, showHelp: false })
   })
 })
 

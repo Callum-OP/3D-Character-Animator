@@ -8,12 +8,16 @@ import { openVideo, openImage, seekTo, makeCropper } from '../three/poseFinder/v
 import { runPoseFinder } from '../three/poseFinder/run.js'
 import { defaultBox } from '../three/poseFinder/cropMath.js'
 import { POSE_PRESETS } from '../three/poseFinder/presets.js'
+import { useFloatingPanel } from './useFloatingPanel.js'
+import { FloatingFrame, PanelLayoutTools } from './PanelLayout.jsx'
+import CloseIcon from './CloseIcon.jsx'
 
 const gb = (b) => (b / 1e9).toFixed(2)
 const fmtEta = (s) => (!Number.isFinite(s) ? '' : s > 90 ? `${Math.round(s / 60)} min left` : `${Math.round(s)} s left`)
 
 // Video -> motion capture. Desktop (Electron) only: the model runs locally through onnxruntime-node.
 export default function PoseFinderPanel({ onClose }) {
+  const layout = useFloatingPanel('poseFinder', { minWidth: 420, minHeight: 300 })
   const pose = typeof window !== 'undefined' ? window.animare?.pose : null
   const hasCharacter = useStore((s) => !!s.modelInfo)
 
@@ -293,13 +297,17 @@ export default function PoseFinderPanel({ onClose }) {
 
   return (
     <div className="pf-backdrop" onClick={() => !running && onClose()}>
-      <div className="pf-dialog" role="dialog" aria-modal="true" aria-label="Pose Finder" onClick={(e) => e.stopPropagation()}>
-        <div className="pf-head">
+      <FloatingFrame layout={layout} maxWidth={920}>
+      <div className="pf-dialog" role="dialog" aria-modal="true" aria-label="Pose Finder">
+        <div className="pf-head drag-handle" onPointerDown={layout.onDragStart}>
           <div>
             <span className="pf-eyebrow">Video/image to mocap</span>
             <h2>Pose Finder</h2>
           </div>
-          <button className="icon-btn danger" title="Close (Esc)" aria-label="Close Pose Finder" disabled={running} onClick={onClose}>×</button>
+          <div className="panel-layout-tools">
+            <PanelLayoutTools layout={layout} name="window" />
+            <button className="icon-btn danger" title="Close (Esc)" aria-label="Close Pose Finder" disabled={running} onClick={onClose}><CloseIcon /></button>
+          </div>
         </div>
 
         {!pose && <div className="pf-card"><p className="pf-dim">Pose Finder runs a large AI model on your own computer, so it is only available in the desktop app.</p></div>}
@@ -511,6 +519,7 @@ export default function PoseFinderPanel({ onClose }) {
           </>
         )}
       </div>
+      </FloatingFrame>
     </div>
   )
 }

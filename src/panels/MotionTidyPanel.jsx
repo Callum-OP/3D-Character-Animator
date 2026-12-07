@@ -9,6 +9,9 @@ import { buildSkeleton } from '../three/motionTidy/skeleton.js'
 import { runPipeline } from '../three/motionTidy/pipeline.js'
 import { MOTION_TIDY_PRESET_LIST, MOTION_TIDY_PRESETS } from '../three/motionTidy/presets.js'
 import EditableValue from './EditableValue.jsx'
+import { useFloatingPanel } from './useFloatingPanel.js'
+import { FloatingFrame, PanelLayoutTools } from './PanelLayout.jsx'
+import CloseIcon from './CloseIcon.jsx'
 
 // Bumped from v1: that version's default for loop.maxLoopSec was a flat 4
 // seconds, which silently capped the loop search on anything longer and cut
@@ -97,6 +100,7 @@ const ORDER_STEPS = [
 ]
 
 export default function MotionTidyPanel({ onClose }) {
+  const layout = useFloatingPanel('motionTidy', { minWidth: 420, minHeight: 300 })
   const modelInfo = useStore((s) => s.modelInfo)
   const importedClipNames = useStore((s) => s.importedClipNames)
   const activeClipName = useStore((s) => s.activeClipName)
@@ -301,13 +305,17 @@ export default function MotionTidyPanel({ onClose }) {
 
   return (
     <div className="mt-backdrop" onClick={() => !running && onClose()}>
-      <div className="mt-dialog" role="dialog" aria-modal="true" aria-label="Tidy Poses" onClick={(e) => e.stopPropagation()}>
-        <div className="mt-head">
+      <FloatingFrame layout={layout} maxWidth={980}>
+      <div className="mt-dialog" role="dialog" aria-modal="true" aria-label="Tidy Poses">
+        <div className="mt-head drag-handle" onPointerDown={layout.onDragStart}>
           <div>
             <span className="mt-eyebrow">Animate</span>
             <h2>Tidy Poses</h2>
           </div>
-          <button className="icon-btn danger" title="Close (Esc)" aria-label="Close Tidy Poses" disabled={running} onClick={onClose}>×</button>
+          <div className="panel-layout-tools">
+            <PanelLayoutTools layout={layout} name="window" />
+            <button className="icon-btn danger" title="Close (Esc)" aria-label="Close Tidy Poses" disabled={running} onClick={onClose}><CloseIcon /></button>
+          </div>
         </div>
 
         {!hasCharacter && <div className="mt-card"><p className="mt-dim">Load a character first — Tidy Poses works on the active character's own clips.</p></div>}
@@ -682,6 +690,7 @@ export default function MotionTidyPanel({ onClose }) {
           </>
         )}
       </div>
+      </FloatingFrame>
     </div>
   )
 }

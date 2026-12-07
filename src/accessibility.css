@@ -1,0 +1,410 @@
+/* ===========================================================================
+   Appearance & accessibility (Settings > Accessibility / Customise; applied by src/appearance.js).
+   Loaded after index.css.
+   =========================================================================== */
+
+:root {
+  /* Theme colours not in index.css's original palette; src/appearance.js rewrites every colour from Settings. */
+  --app-bg: #15161a;
+  --sidebar-bg: #202127;
+  --titlebar-bg: #1e1e1e;
+  --menu-bg: #232323;
+  --control-bg: #30343d;
+  --control-border: #566071;
+  --viewport-bg: #202127;
+  --viewport-check: #24252c;
+  --focus-ring: #ffb35f;
+  --on-accent: #ffffff;
+  --edge-dark: #000000;
+  --tint-rgb: 255, 255, 255;
+  /* Sizes: text, controls, and how much panels widen to fit them. --ui-text-base is the user's text size;
+     --ui-text is what font sizes use (inside a zoomed control it's divided by the zoom, see below). */
+  --ui-text-base: 1;
+  --ui-text: var(--ui-text-base);
+  --ui-ctl: 1;
+  --ui-layout: 1;
+  --ui-font: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+  font-family: var(--ui-font);
+}
+
+body {
+  background: var(--app-bg);
+  color: var(--text);
+}
+
+/* Control size: buttons, fields, checkboxes and sliders are zoomed as a whole, so their padding, borders and
+   labels grow or shrink together and full-width controls stay full width. Nested controls aren't zoomed twice. */
+.btn, .icon-btn, .seg-btn, .preset-btn, .pl-chip, .pl-layout-btn, .acc-head, .select,
+select, textarea,
+input:not([type='hidden']):not([type='file']),
+.settings-nav button, .scale-step, .accent-preset {
+  zoom: var(--ui-ctl);
+  /* The zoom would scale the label too; dividing it back out leaves text to the Text size setting alone. */
+  --ui-text: calc(var(--ui-text-base) / var(--ui-ctl));
+}
+:is(.btn, .icon-btn, .seg-btn, .preset-btn, .acc-head) :is(.btn, .icon-btn, .seg-btn, select, input) {
+  zoom: 1;
+}
+
+/* Panels widen with bigger text / controls, so labels don't wrap into a jumble. A dragged width wins. */
+@media (min-width: 761px) {
+  .sidebar { flex-basis: var(--ui-sidebar-w, clamp(260px, calc(320px * var(--ui-layout)), 48vw)); }
+}
+/* Pose Library: by default as wide as four cards across allows, just short of room for a fifth (5 × 104px cards +
+   4 × 8px gaps = 552px of grid, so 540px leaves margin; the panel's padding, border and (always reserved) scrollbar add 41px). Cards and panel scale together
+   with the text / control size, so it stays four across; drag it wider for more. */
+.pl-panel { width: min(calc(540px * var(--ui-layout) + 41px), 60vw); }
+.pl-grid { scrollbar-gutter: stable; grid-template-columns: repeat(auto-fill, minmax(calc(104px * var(--ui-layout)), 1fr)); gap: calc(8px * var(--ui-layout)); }
+
+/* Readable font and text spacing. */
+:root.ui-readable-font {
+  --ui-font: 'Atkinson Hyperlegible', Verdana, Tahoma, 'Segoe UI', sans-serif;
+  letter-spacing: 0.015em;
+  word-spacing: 0.05em;
+}
+:root.ui-readable-font :is(button, input, select, textarea) { font-family: var(--ui-font); }
+:root.ui-text-spacing body { line-height: 1.6; }
+:root.ui-text-spacing :is(p, li, .radio-hint, .help-intro, small) { line-height: 1.75; }
+:root.ui-underline-links a { text-decoration: underline; text-underline-offset: 2px; }
+
+/* Keyboard focus: always visible when using the keyboard; thicker with "Strong focus outline" / high contrast. */
+:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+:root.ui-strong-focus :focus-visible {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 6px color-mix(in srgb, var(--focus-ring) 30%, transparent);
+}
+:is(.acc-head, .titlebar-menu-btn, .titlebar-dropdown button):focus-visible { outline-offset: -2px; }
+.titlebar-dropdown button:focus-visible { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+.viewport-canvas-focus:focus-visible { outline-offset: -3px; }
+
+/* Reduced motion: no transitions or animations, no smooth scrolling. */
+:root.ui-reduce-motion *,
+:root.ui-reduce-motion *::before,
+:root.ui-reduce-motion *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+  scroll-behavior: auto !important;
+}
+
+/* Easier sliders: a taller hit area and a bigger thumb, still in the theme colour. */
+:root.ui-easy-sliders input[type='range'] {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 26px;
+  background: transparent;
+  cursor: pointer;
+}
+:root.ui-easy-sliders input[type='range']::-webkit-slider-runnable-track {
+  height: 8px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--text-dim) 35%, transparent);
+}
+:root.ui-easy-sliders input[type='range']::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 20px;
+  height: 20px;
+  margin-top: -6px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2px solid var(--panel-bg);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+:root.ui-easy-sliders input[type='range']:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 3px var(--focus-ring); }
+:root.ui-easy-sliders input[type='range']::-moz-range-track { height: 8px; border-radius: 4px; background: color-mix(in srgb, var(--text-dim) 35%, transparent); }
+:root.ui-easy-sliders input[type='range']::-moz-range-progress { height: 8px; border-radius: 4px; background: var(--accent); }
+:root.ui-easy-sliders input[type='range']::-moz-range-thumb { width: 18px; height: 18px; border-radius: 50%; background: var(--accent); border: 2px solid var(--panel-bg); }
+
+/* High contrast: solid borders on every control and no faint text. */
+:root.ui-high-contrast :is(.btn, .icon-btn, .seg-btn, select, textarea, .pl-chip, .acc-head),
+:root.ui-high-contrast input:not([type='range']):not([type='checkbox']):not([type='radio']):not([type='color']) {
+  border: 1px solid var(--control-border) !important;
+}
+/* Solid accent fills with black (dark HC) or white (light HC) text instead of gradients under white text. */
+:root.ui-high-contrast :is(.btn:not(.secondary):not(.danger), .seg-btn.active, .icon-btn.active, .pl-chip.active, .transform-widget-btn.active, .lock-seg .btn.active) {
+  background: var(--accent) !important;
+  color: var(--on-accent) !important;
+}
+:root.ui-high-contrast :is(.btn:not(.secondary):not(.danger), .seg-btn.active, .icon-btn.active, .transform-widget-btn.active) * { color: inherit !important; }
+:root.ui-high-contrast :is(.eyebrow, .ve-kicker, .fx-step, .fx-count, .fx-zone-title, .acc-chevron) { color: var(--text) !important; }
+:root.ui-high-contrast :is(.radio-hint, .acc-subtitle, .pl-sub, small) { opacity: 1 !important; color: var(--text-dim); }
+:root.ui-high-contrast * { text-shadow: none !important; }
+:root.ui-high-contrast .transform-widget-btn { border: 2px solid var(--control-border) !important; }
+
+/* Light theme: colours that were picked for a dark background get a darker version. */
+:root[data-theme='light'] .sidebar { box-shadow: -18px 0 42px rgba(0, 0, 0, 0.08); }
+:root[data-theme='light'] :is(.titlebar-dropdown, .pl-panel) { box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16); }
+:root[data-theme='light'] :is(.fx-step, .fx-count, .fx-zone-title) { color: color-mix(in srgb, var(--accent) 80%, #000); }
+:root[data-theme='light'] .fx-zone-title.is-swing { color: #2a68a8; }
+:root[data-theme='light'] :is(.fx-alert, .pose-msg-warn, .kf-tag.pos) { color: #8a5a00; }
+:root[data-theme='light'] :is(.error, .kf-del:hover, .pl-card-tools button.danger, .icon-btn.danger:hover, .ctx-item.danger:hover:not(:disabled)) { color: var(--danger); }
+:root[data-theme='light'] :is(.save-error-modal h2, .save-error-details, .save-error-details strong) { color: var(--danger); }
+:root[data-theme='light'] .axis-x { color: #c0304b; }
+:root[data-theme='light'] .axis-y { color: #2f8a1f; }
+:root[data-theme='light'] .axis-z { color: #1f63b0; }
+:root[data-theme='light'] :is(.pl-thumb, .pl-preview-status) { color: #4a5160; }
+:root[data-theme='light'] .transform-widget-btn { border-color: var(--control-border); }
+:root[data-theme='light'] .acc-chevron { color: var(--text-dim); }
+
+/* Skip link: the first thing Tab reaches; jumps past the viewport to the side panel. */
+.skip-link {
+  position: fixed;
+  left: 8px;
+  top: 8px;
+  z-index: 1000;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+  text-decoration: none;
+  transform: translateY(-200%);
+}
+.skip-link:focus { transform: none; }
+
+/* Title bar: the Settings menu button, and the quick tools at the right end (Help, Settings, side panel). In the
+   desktop app the window's own minimise / maximise / close buttons cover the far right, so TitleBar.jsx gives the
+   tools a right margin of their width. */
+.titlebar-settings-btn { -webkit-app-region: no-drag; }
+.titlebar-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 6px;
+  -webkit-app-region: no-drag;
+}
+.titlebar-icon-btn {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+.titlebar-icon-btn:hover { background: rgba(var(--tint-rgb), 0.08); color: var(--text); }
+.titlebar-icon-btn.on { color: var(--text); }
+.titlebar-icon-btn.active { background: rgba(var(--tint-rgb), 0.1); color: var(--text); }
+.titlebar-actions .titlebar-menu-item { position: relative; display: flex; align-items: center; }
+.titlebar-dropdown.titlebar-dropdown-right { left: auto; right: 0; top: calc(100% + 4px); border-radius: 6px; }
+.titlebar-icon-btn:focus-visible { outline-offset: -2px; }
+
+/* Side panel hidden (title bar toggle / Ctrl+B): the 3D view takes the full width. Kept mounted, so open
+   sections and scroll position come back as they were. */
+.app.sidebar-hidden > .sidebar,
+.app.sidebar-hidden > .sidebar-edge { display: none; }
+
+/* Resizable panels: an invisible strip on each side and corner (see useFloatingPanel.js / ResizeHandles.jsx). */
+.rz { position: absolute; z-index: 5; touch-action: none; }
+.rz-n, .rz-s { left: 12px; right: 12px; height: 8px; cursor: ns-resize; }
+.rz-e, .rz-w { top: 12px; bottom: 12px; width: 8px; cursor: ew-resize; }
+.rz-n { top: -4px; }
+.rz-s { bottom: -4px; }
+.rz-e { right: -4px; }
+.rz-w { left: -4px; }
+.rz-ne, .rz-nw, .rz-se, .rz-sw { width: 16px; height: 16px; }
+.rz-ne { top: -4px; right: -4px; cursor: nesw-resize; }
+.rz-sw { bottom: -4px; left: -4px; cursor: nesw-resize; }
+.rz-nw { top: -4px; left: -4px; cursor: nwse-resize; }
+.rz-se { bottom: -4px; right: -4px; cursor: nwse-resize; }
+.rz-se::after {
+  content: '';
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  width: 9px;
+  height: 9px;
+  opacity: 0.45;
+  background: linear-gradient(135deg, transparent 0 45%, var(--text-dim) 45% 55%, transparent 55% 70%, var(--text-dim) 70% 80%, transparent 80%);
+}
+.rz-se:hover::after { opacity: 1; }
+/* Tool popups: a frame that holds the resize handles around the scrolling dialog. */
+.popup-frame { position: relative; width: 100%; display: flex; flex-direction: column; min-height: 0; max-height: 96vh; }
+.popup-frame > :not(.rz) { width: 100%; max-width: none; flex: 0 1 auto; min-height: 0; }
+.popup-frame.floating-moved > :not(.rz) { height: 100%; max-height: none; flex: 1 1 auto; }
+/* A popup that has been moved or resized sits where it was put rather than centred. */
+.floating-moved { position: fixed !important; margin: 0 !important; max-width: none !important; max-height: none !important; }
+.panel-layout-tools { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; }
+.pl-layout-btn {
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: calc(14px * var(--ui-text, 1));
+  opacity: 0.6;
+  cursor: pointer;
+}
+.pl-layout-btn:hover { opacity: 1; border-color: var(--panel-border); }
+.pl-layout-btn.active { opacity: 1; border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.drag-handle { cursor: move; user-select: none; touch-action: none; }
+.drag-handle :is(button, select, a) { cursor: pointer; }
+.drag-handle :is(input, textarea) { cursor: auto; }
+body.floating-panel-dragging, body.floating-panel-dragging * { user-select: none !important; }
+
+/* Side panel width: drag its left edge (or Tab to it and use the arrow keys). The handle lives in a zero-width strip
+   between the viewport and the panel, so it doesn't scroll away with the panel's contents. */
+.sidebar-edge { position: relative; flex: 0 0 0; width: 0; z-index: 25; }
+.sidebar-resizer { position: absolute; left: -4px; top: 0; bottom: 0; width: 8px; cursor: ew-resize; touch-action: none; }
+.sidebar-resizer::after {
+  content: '';
+  position: absolute;
+  left: 2px;
+  top: 50%;
+  width: 4px;
+  height: 46px;
+  margin-top: -23px;
+  border-radius: 2px;
+  background: var(--accent);
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.sidebar-resizer:hover::after,
+.sidebar-resizer:focus-visible::after,
+body.floating-panel-dragging .sidebar-resizer::after { opacity: 0.85; }
+
+@media (max-width: 760px) {
+  .sidebar-edge { display: none; }
+  .header-actions[aria-label='Side panel width'] { display: none; }
+}
+
+/* ---- Settings dialog: tabs down the side on wide windows, along the top on narrow ones ---- */
+.settings-drawer.settings-tabs-drawer {
+  width: 100%;
+  max-width: min(calc(800px * var(--ui-layout)), 96vw);
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+  padding: 20px 22px 16px;
+  overflow: hidden;
+}
+.settings-body { display: grid; grid-template-columns: minmax(150px, calc(190px * var(--ui-layout))) minmax(0, 1fr); gap: 18px; min-height: 0; flex: 1 1 auto; margin-top: 12px; }
+.settings-nav { display: flex; flex-direction: column; gap: 4px; }
+.settings-nav button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: calc(13px * var(--ui-text, 1));
+  cursor: pointer;
+}
+.settings-nav button:hover { color: var(--text); background: rgba(var(--tint-rgb), 0.05); }
+.settings-nav button[aria-selected='true'] {
+  color: var(--text);
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.settings-pane { min-width: 0; overflow-y: auto; padding: 2px 6px 4px 2px; }
+.settings-pane-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.settings-pane-head h3 { margin: 0; font-size: calc(16px * var(--ui-text, 1)); }
+.settings-pane-head p { margin: 4px 0 0; color: var(--text-dim); font-size: calc(12.5px * var(--ui-text, 1)); line-height: 1.5; }
+.settings-reset { flex: 0 0 auto; width: auto !important; white-space: nowrap; }
+.settings-group { margin-top: 14px; padding: 12px 14px; border: 1px solid var(--panel-border); border-radius: 10px; background: var(--panel-bg-2); }
+.settings-group h4 { margin: 0 0 6px; font-size: calc(13px * var(--ui-text, 1)); }
+.settings-group-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 6px; }
+.settings-group-head h4 { margin: 0; }
+.settings-row { display: grid; grid-template-columns: minmax(120px, 36%) minmax(0, 1fr); align-items: center; gap: 10px; padding: 7px 0; font-size: calc(12.5px * var(--ui-text, 1)); }
+.settings-row + .settings-row, .settings-row + .settings-check, .settings-check + .settings-row { border-top: 1px solid color-mix(in srgb, var(--panel-border) 60%, transparent); }
+.settings-row small { display: block; color: var(--text-dim); font-size: calc(11.5px * var(--ui-text, 1)); line-height: 1.4; margin-top: 2px; }
+.settings-check { display: flex; align-items: flex-start; gap: 10px; padding: 8px 0; font-size: calc(12.5px * var(--ui-text, 1)); cursor: pointer; }
+.settings-check + .settings-check { border-top: 1px solid color-mix(in srgb, var(--panel-border) 60%, transparent); }
+.settings-check input { margin-top: 2px; flex: 0 0 auto; }
+.settings-check span { display: grid; gap: 2px; }
+.settings-check small { color: var(--text-dim); font-size: calc(11.5px * var(--ui-text, 1)); line-height: 1.4; }
+.scale-control { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.scale-control input[type='range'] { flex: 1 1 auto; min-width: 60px; }
+.scale-step {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  border-radius: 7px;
+  border: 1px solid var(--panel-border);
+  background: var(--control-bg);
+  color: var(--text);
+  font-size: calc(15px * var(--ui-text, 1));
+  cursor: pointer;
+}
+.scale-step:disabled { opacity: 0.4; cursor: default; }
+.scale-control output { min-width: 44px; text-align: right; font-variant-numeric: tabular-nums; font-size: calc(12px * var(--ui-text, 1)); }
+.settings-seg { display: flex; flex-wrap: wrap; gap: 4px; }
+.settings-seg .seg-btn { flex: 1 1 auto; }
+.color-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr)); gap: 2px 16px; }
+.color-row { display: grid; grid-template-columns: 38px minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 5px 0; font-size: calc(12.5px * var(--ui-text, 1)); }
+.color-row input[type='color'] { width: 38px; height: 28px; padding: 0; border: 1px solid var(--panel-border); border-radius: 6px; background: none; cursor: pointer; }
+.color-row small { display: block; color: var(--text-dim); font-size: calc(11px * var(--ui-text, 1)); }
+.color-reset { width: 26px; height: 26px; padding: 0; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--text-dim); cursor: pointer; }
+.color-reset:hover:not(:disabled) { border-color: var(--panel-border); color: var(--text); }
+.color-reset:disabled { visibility: hidden; }
+.color-row.custom b::after { content: ' •'; color: var(--accent); }
+.accent-presets { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.accent-preset {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px 4px 5px;
+  border-radius: 99px;
+  border: 1px solid var(--panel-border);
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  font-size: calc(12px * var(--ui-text, 1));
+}
+.accent-preset i { width: 16px; height: 16px; border-radius: 50%; }
+.accent-preset[aria-pressed='true'] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.settings-warn {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, #e0a030 60%, transparent);
+  background: color-mix(in srgb, #e0a030 12%, transparent);
+  font-size: calc(12px * var(--ui-text, 1));
+}
+.settings-preview { margin-top: 10px; padding: 10px 12px; border-radius: 8px; border: 1px dashed var(--panel-border); font-size: calc(12.5px * var(--ui-text, 1)); color: var(--text-dim); display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.settings-preview .btn { width: auto; }
+.settings-note { margin: 8px 0 0; color: var(--text-dim); font-size: calc(12px * var(--ui-text, 1)); line-height: 1.5; }
+.kbd {
+  display: inline-block;
+  min-width: 1.6em;
+  padding: 0 5px;
+  border: 1px solid var(--panel-border);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  background: var(--panel-bg);
+  font-size: 0.92em;
+  text-align: center;
+  white-space: nowrap;
+}
+.kbd-list { display: grid; grid-template-columns: max-content 1fr; gap: 6px 12px; font-size: calc(12.5px * var(--ui-text, 1)); align-items: baseline; margin: 6px 0 0; }
+.kbd-list dt { margin: 0; }
+.kbd-list dd { margin: 0; color: var(--text-dim); }
+@media (max-width: 680px) {
+  .settings-body { grid-template-columns: 1fr; }
+  .settings-nav { flex-direction: row; flex-wrap: wrap; }
+  .settings-row { grid-template-columns: 1fr; }
+}
+
+/* Side panel header: the width buttons, a little quieter than the old Settings / Help buttons. */
+.header-actions[aria-label='Side panel width'] { gap: 6px; }
+.header-actions[aria-label='Side panel width'] .icon-btn { width: 34px; height: 34px; font-size: calc(15px * var(--ui-text, 1)); }
+.header-actions[aria-label='Side panel width'] .icon-btn:disabled { opacity: 0.35; cursor: default; }
+
+/* Drawn × in close buttons (CloseIcon.jsx): centred in its box, sized with the text. */
+.close-icon { display: block; width: calc(14px * var(--ui-text, 1)); height: calc(14px * var(--ui-text, 1)); flex: 0 0 auto; }
+.help-close, .ve-notice-close { display: grid; place-items: center; }
+.ve-notice-close .close-icon { width: calc(12px * var(--ui-text, 1)); height: calc(12px * var(--ui-text, 1)); }

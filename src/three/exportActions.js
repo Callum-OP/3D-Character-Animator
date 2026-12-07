@@ -73,7 +73,16 @@ export async function saveFramesZip(name = 'render', onProgress) {
   }
 }
 
-// The current animation as a .bvh file.
+// A clip name as a file name: drops a leading armature prefix ("Armature|Walk" → "Walk") and any characters
+// Windows / macOS won't allow in a file name. Empty if nothing usable is left.
+export function clipFileName(clipName) {
+  const base = String(clipName || '').split('|').pop()
+  // eslint-disable-next-line no-control-regex
+  return base.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').replace(/[. ]+$/, '').trim()
+}
+
+// The current animation as a .bvh file. It is named after the clip being exported; a keyframed (edit) animation has no clip name, so it
+// falls back to `name` (the character's name).
 // `applySpeed`: bake the Animate panel's playback speed into the file. Left out, the Export panel's
 // "Apply playback speed" setting decides; off, the file keeps the original timing.
 export function saveBVH(name = 'render', { applySpeed } = {}) {
@@ -85,10 +94,11 @@ export function saveBVH(name = 'render', { applySpeed } = {}) {
     speed,
   })
   if (!text) return { ok: false, message: 'Nothing to export — make an in-app animation first.' }
-  download(new Blob([text], { type: 'text/plain' }), `${name}.bvh`)
+  const fileName = `${(s.playbackSource === 'clip' && clipFileName(s.activeClipName)) || name}.bvh`
+  download(new Blob([text], { type: 'text/plain' }), fileName)
   return {
     ok: true,
-    message: speed !== 1 ? `Animation exported as .bvh at ${speed}× speed.` : 'Animation exported as .bvh.',
+    message: speed !== 1 ? `Animation exported as ${fileName} at ${speed}× speed.` : `Animation exported as ${fileName}.`,
   }
 }
 

@@ -103,6 +103,7 @@ import StatsOverlay from '../panels/StatsOverlay.jsx'
 import TimelineBar from '../panels/TimelineBar.jsx'
 import ViewportContextMenu from '../panels/ViewportContextMenu.jsx'
 import { createRightClickGesture, resolveContextTarget, selectContextTarget, getContextMenuItems, runContextMenuAction } from './contextMenu.js'
+import CloseIcon from '../panels/CloseIcon.jsx'
 
 // The viewport's mode switcher. 'view' is look-only (no picking at all);
 // 'object' does prop/camera/light picking. Number keys jump straight to a
@@ -964,7 +965,7 @@ function Viewport() {
         <div className="ve-notice" role="status">
           <span>{loadNotice}</span>
           <button className="ve-notice-close" aria-label="Dismiss" onClick={() => setLoadNotice(null)}>
-            ×
+            <CloseIcon />
           </button>
         </div>
       )}

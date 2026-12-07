@@ -55,6 +55,67 @@ import {
 const SPEEDS = [0.25, 0.5, 1, 1.5, 2]
 
 // A dropdown row with a title and a one-line description under it, so a menu explains itself.
+// Desktop app: the window's own minimise / maximise / close buttons are drawn over the right end of the title bar.
+// How wide they are comes from the Window Controls Overlay API where available; otherwise a typical Windows width.
+// (macOS puts its buttons on the left, and a browser has none.)
+function useCaptionButtonsGap() {
+  const [gap, setGap] = useState(0)
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.animare) return undefined
+    const wco = navigator.windowControlsOverlay
+    const mac = /Mac/i.test(navigator.platform || navigator.userAgent || '')
+    const measure = () => {
+      if (wco?.visible && typeof wco.getTitlebarAreaRect === 'function') {
+        const r = wco.getTitlebarAreaRect()
+        setGap(Math.max(0, Math.round(window.innerWidth - (r.x + r.width))))
+      } else setGap(mac ? 0 : 140)
+    }
+    measure()
+    wco?.addEventListener?.('geometrychange', measure)
+    window.addEventListener('resize', measure)
+    return () => {
+      wco?.removeEventListener?.('geometrychange', measure)
+      window.removeEventListener('resize', measure)
+    }
+  }, [])
+  return gap
+}
+
+// Title bar icons: simple line drawings in the current text colour, so they follow every theme.
+const TitleIcon = ({ children }) => (
+  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    {children}
+  </svg>
+)
+const HelpIcon = () => (
+  <TitleIcon>
+    <circle cx="12" cy="12" r="9" />
+    <path d="M9.4 9.3a2.7 2.7 0 0 1 5.2.9c0 1.8-2.6 2.3-2.6 3.9" />
+    <circle cx="12" cy="17.2" r="0.4" fill="currentColor" />
+  </TitleIcon>
+)
+const GEAR_TEETH = Array.from({ length: 8 }, (_, i) => {
+  const a = (i * Math.PI) / 4
+  return [12 + Math.cos(a) * 7.4, 12 + Math.sin(a) * 7.4, 12 + Math.cos(a) * 9.8, 12 + Math.sin(a) * 9.8]
+})
+const GearIcon = () => (
+  <TitleIcon>
+    <circle cx="12" cy="12" r="6.2" />
+    <circle cx="12" cy="12" r="2.4" />
+    {GEAR_TEETH.map(([x1, y1, x2, y2], i) => (
+      <line key={i} x1={x1} y1={y1} x2={x2} y2={y2} strokeWidth="2.8" strokeLinecap="butt" />
+    ))}
+  </TitleIcon>
+)
+// A window with its right-hand panel filled in while the side panel is showing (like VS Code's layout toggle).
+const PanelIcon = ({ shown }) => (
+  <TitleIcon>
+    <rect x="3" y="4.5" width="18" height="15" rx="2" />
+    <line x1="15" y1="4.5" x2="15" y2="19.5" />
+    {shown && <rect x="15" y="4.5" width="6" height="15" rx="1" fill="currentColor" stroke="none" opacity="0.55" />}
+  </TitleIcon>
+)
+
 function RichItem({ title, desc, onClick, disabled, tip }) {
   return (
     <button role="menuitem" className="titlebar-rich" onClick={onClick} disabled={disabled} title={tip}>
@@ -76,6 +137,8 @@ function RichItem({ title, desc, onClick, disabled, tip }) {
 // opening from here and saving from the sidebar (or vice versa) stay in
 // sync — there's only one place that actually owns the file I/O. Likewise
 // video export shares exportShot.js with the Export panel.
+const MENU_ORDER = ['file', 'edit', 'animation', 'tools', 'help']
+
 export default function TitleBar({ onOpenSettings, onOpenPoseFinder, onOpenMotionTidy }) {
   const [openMenu, setOpenMenu] = useState(null) // 'file' | 'edit' | 'animation' | 'tools' | 'help' | null
   const [fileView, setFileView] = useState('root') // 'root' | 'import' | 'export'
@@ -98,6 +161,9 @@ export default function TitleBar({ onOpenSettings, onOpenPoseFinder, onOpenMotio
   const canQuit = typeof window !== 'undefined' && !!window.animare?.quit
   const poseFinderAvailable = typeof window !== 'undefined' && !!window.animare?.pose
   const toggleHelp = useStore((s) => s.toggleHelp)
+  const sidebarHidden = useStore((s) => s.sidebarHidden)
+  const captionGap = useCaptionButtonsGap()
+  const toggleSidebar = useStore((s) => s.toggleSidebar)
   const setAutoRiggerOpen = useStore((s) => s.setAutoRiggerOpen)
   const openPoseLibrary = useStore((s) => s.openPoseLibrary)
   const closePoseLibrary = useStore((s) => s.closePoseLibrary)
@@ -181,7 +247,35 @@ export default function TitleBar({ onOpenSettings, onOpenPoseFinder, onOpenMotio
       if (rootRef.current && !rootRef.current.contains(e.target)) setOpenMenu(null)
     }
     function onKey(e) {
-      if (e.key === 'Escape') setOpenMenu(null)
+      const root = rootRef.current
+      if (e.key === 'Escape') {
+        // Back to the menu's own button, so keyboard users don't lose their place.
+        root?.querySelector('.titlebar-menu-btn.active')?.focus()
+        setOpenMenu(null)
+        return
+      }
+      if (!root) return
+      // Keyboard: ↑ / ↓ / Home / End move through the open menu, ← / → go to the next menu.
+      const items = [...root.querySelectorAll('.titlebar-dropdown [role="menuitem"]')].filter((el) => !el.disabled)
+      const at = items.indexOf(document.activeElement)
+      let next = null
+      if (e.key === 'ArrowDown') next = items[at < 0 ? 0 : (at + 1) % items.length]
+      else if (e.key === 'ArrowUp') next = items[at < 0 ? items.length - 1 : (at - 1 + items.length) % items.length]
+      else if (e.key === 'Home' && at >= 0) next = items[0]
+      else if (e.key === 'End' && at >= 0) next = items[items.length - 1]
+      else if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && (at >= 0 || document.activeElement?.classList.contains('titlebar-menu-btn'))) {
+        const order = MENU_ORDER
+        const i = order.indexOf(openMenu)
+        const target = order[(i + (e.key === 'ArrowRight' ? 1 : -1) + order.length) % order.length]
+        e.preventDefault()
+        setOpenMenu(target)
+        root.querySelector(`[data-menu="${target}"]`)?.focus()
+        return
+      }
+      if (next) {
+        e.preventDefault()
+        next.focus()
+      }
     }
     window.addEventListener('mousedown', onDown)
     window.addEventListener('keydown', onKey)
@@ -574,6 +668,9 @@ export default function TitleBar({ onOpenSettings, onOpenPoseFinder, onOpenMotio
           <button
             className={'titlebar-menu-btn' + (openMenu === 'file' ? ' active' : '')}
             onClick={() => toggleMenu('file')}
+            data-menu="file"
+            aria-haspopup="menu"
+            aria-expanded={openMenu === 'file'}
             disabled={busy}
           >
             File
@@ -661,6 +758,9 @@ export default function TitleBar({ onOpenSettings, onOpenPoseFinder, onOpenMotio
           <button
             className={'titlebar-menu-btn' + (openMenu === 'edit' ? ' active' : '')}
             onClick={() => toggleMenu('edit')}
+            data-menu="edit"
+            aria-haspopup="menu"
+            aria-expanded={openMenu === 'edit'}
           >
             Edit
           </button>
@@ -718,6 +818,9 @@ export default function TitleBar({ onOpenSettings, onOpenPoseFinder, onOpenMotio
           <button
             className={'titlebar-menu-btn' + (openMenu === 'animation' ? ' active' : '')}
             onClick={() => toggleMenu('animation')}
+            data-menu="animation"
+            aria-haspopup="menu"
+            aria-expanded={openMenu === 'animation'}
           >
             Animation
           </button>
@@ -781,6 +884,9 @@ export default function TitleBar({ onOpenSettings, onOpenPoseFinder, onOpenMotio
           <button
             className={'titlebar-menu-btn' + (openMenu === 'tools' ? ' active' : '')}
             onClick={() => toggleMenu('tools')}
+            data-menu="tools"
+            aria-haspopup="menu"
+            aria-expanded={openMenu === 'tools'}
           >
             Tools
           </button>
@@ -808,15 +914,26 @@ export default function TitleBar({ onOpenSettings, onOpenPoseFinder, onOpenMotio
           )}
         </div>
 
+      </div>
+
+      <div className="titlebar-drag-fill" />
+
+      {/* Quick tools at the right end, just left of the window's minimise / maximise / close buttons. */}
+      <div className="titlebar-actions" role="toolbar" aria-label="Quick tools" style={captionGap ? { marginRight: captionGap } : undefined}>
         <div className="titlebar-menu-item">
           <button
-            className={'titlebar-menu-btn' + (openMenu === 'help' ? ' active' : '')}
+            className={'titlebar-icon-btn' + (openMenu === 'help' ? ' active' : '')}
+            title="Help"
+            aria-label="Help"
+            data-menu="help"
+            aria-haspopup="menu"
+            aria-expanded={openMenu === 'help'}
             onClick={() => toggleMenu('help')}
           >
-            Help
+            <HelpIcon />
           </button>
           {openMenu === 'help' && (
-            <div className="titlebar-dropdown" role="menu">
+            <div className="titlebar-dropdown titlebar-dropdown-right" role="menu">
               <button role="menuitem" onClick={() => { setOpenMenu(null); toggleHelp() }}>Help &amp; Shortcuts (?)</button>
               <button
                 role="menuitem"
@@ -829,12 +946,19 @@ export default function TitleBar({ onOpenSettings, onOpenPoseFinder, onOpenMotio
             </div>
           )}
         </div>
+        <button className="titlebar-icon-btn" title="Settings" aria-label="Open settings" onClick={() => { setOpenMenu(null); onOpenSettings?.() }}>
+          <GearIcon />
+        </button>
+        <button
+          className={'titlebar-icon-btn' + (sidebarHidden ? '' : ' on')}
+          title={sidebarHidden ? 'Show the side panel (Ctrl+B)' : 'Hide the side panel for a full-width 3D view (Ctrl+B)'}
+          aria-label="Side panel"
+          aria-pressed={!sidebarHidden}
+          onClick={toggleSidebar}
+        >
+          <PanelIcon shown={!sidebarHidden} />
+        </button>
       </div>
-
-      {/* Empty drag strip: lets the window be dragged from anywhere along the
-          bar that isn't a menu button, and leaves clear space under the
-          native minimize/maximize/close overlay on the right. */}
-      <div className="titlebar-drag-fill" />
 
       {msg && <div className="titlebar-msg">{msg}</div>}
       <SaveErrorDialog error={saveError} onClose={() => setSaveError(null)} />

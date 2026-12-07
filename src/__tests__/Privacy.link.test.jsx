@@ -16,7 +16,7 @@ describe('Privacy policy', () => {
   it('is reachable from the Help menu and opens in the browser, not in-app', () => {
     const open = vi.spyOn(window, 'open').mockImplementation(() => null)
     render(<TitleBar />)
-    fireEvent.click(screen.getByText('Help'))
+    fireEvent.click(screen.getByRole('button', { name: 'Help' }))
     fireEvent.click(screen.getByRole('menuitem', { name: 'Privacy Policy' }))
     expect(open).toHaveBeenCalledWith(PRIVACY_POLICY_URL, '_blank', 'noopener,noreferrer')
     open.mockRestore()
