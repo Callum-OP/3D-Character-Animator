@@ -40,6 +40,8 @@ function nearest(points, p) {
   return best
 }
 const at = (d, i) => [d[i * 3], d[i * 3 + 1], d[i * 3 + 2]]
+const noEyeTurn = (n) => !/^eyeLook(In|Out)/.test(n)
+const ESSENTIAL_NO_EYES = ESSENTIAL_SHAPE_NAMES.filter(noEyeTurn)
 
 describe('Face Rigger markers', () => {
   it('the example markers are valid, and mirroring keeps them valid', () => {
@@ -67,7 +69,9 @@ describe('Face Rigger shapes', () => {
   const shapes = computeFaceShapes(pts, MARKERS)
 
   it('makes every shape, and the essential set is a subset', () => {
-    for (const name of FACE_SHAPE_NAMES) expect(shapes[name], name).toBeTruthy()
+    // a sheet has no eyeballs to turn, so looking left / right has nothing to move (up / down still moves the lids)
+    for (const name of FACE_SHAPE_NAMES.filter(noEyeTurn)) expect(shapes[name], name).toBeTruthy()
+    expect(shapes.eyeLookInLeft).toBeUndefined()
     expect(ESSENTIAL_SHAPE_NAMES.every((n) => FACE_SHAPE_NAMES.includes(n))).toBe(true)
     const few = computeFaceShapes(pts, MARKERS, { shapes: ['jawOpen'] })
     expect(Object.keys(few)).toEqual(['jawOpen'])
@@ -254,9 +258,9 @@ describe('Face Rigger on meshes', () => {
       const mesh = model.meshes[0]
       const spec = { facing: '+z', markers: MARKERS, meshIndices: [0], shapeSet: 'essential', strength: 1, expressions: false }
       const res = buildFaceRig(model, spec)
-      expect(res.added).toBe(ESSENTIAL_SHAPE_NAMES.length)
+      expect(res.added).toBe(ESSENTIAL_NO_EYES.length)
       expect(mesh.morphTargetDictionary.jawOpen).toBe(0)
-      expect(mesh.morphTargetInfluences).toHaveLength(ESSENTIAL_SHAPE_NAMES.length)
+      expect(mesh.morphTargetInfluences).toHaveLength(ESSENTIAL_NO_EYES.length)
 
       const { points } = withRestPose(model, () => sampleMesh(model, mesh, '+z'))
       const planned = computeFaceShapes(points, MARKERS, { shapes: ['jawOpen'] }).jawOpen
@@ -277,7 +281,7 @@ describe('Face Rigger on meshes', () => {
       expect(mesh.geometry.morphAttributes.position).toBeUndefined()
       expect(mesh.morphTargetInfluences).toHaveLength(0)
       expect(restoreFaceRig(model, data)).toBeNull()
-      expect(Object.keys(mesh.morphTargetDictionary)).toHaveLength(ESSENTIAL_SHAPE_NAMES.length)
+      expect(Object.keys(mesh.morphTargetDictionary)).toHaveLength(ESSENTIAL_NO_EYES.length)
     })
   }
 

@@ -3,11 +3,19 @@ import { collectShapeKeys, readShapeKey, writeShapeKey } from '../panels/ShapeKe
 import { resolveExpression, indexShapeKeys, isFaceShapeName, captureCanonical, canonicalShapeName } from './faceExpressions.js'
 import { pushSceneHistory } from './sceneHistory.js'
 import { cleanTypeName, putEntry } from './poseLibraryStore.js'
+import { faceRigMode, faceRigBoneQuats, faceRigBoneNames, readFaceRigBoneValues } from './faceRig.js'
+import { FACE_SHAPE_NAMES } from './faceRigMath.js'
+import { setBonesLive, beginBonesAdjust, endBonesAdjust } from './posing.js'
 
 // ---------------------------------------------------------------------------
 // Face expressions on the active character: apply a preset / saved expression, and save what the face shows now.
 // Values are set by shape-key NAME on every mesh that has it (a face split into head / teeth / brows shares names),
 // the same way the shape-key picker does. One apply = one undo step. "Key position" in Animate then keys the face.
+//
+// A character rigged with the Face Rigger's BONES has no face shape keys: there the same expressions turn its face
+// bones instead (see faceRig.js faceRigBoneQuats). `target` picks which, when a character has both:
+//   'auto'    shape keys when it has face shape keys (the usual, ARKit way), otherwise face bones
+//   'shapes' / 'bones'
 // ---------------------------------------------------------------------------
 
 function keysOf(model = getCurrentModel()) {
@@ -15,10 +23,41 @@ function keysOf(model = getCurrentModel()) {
 }
 
 // What the active character's face can do: { total, face: number of recognised face keys, canonical: Set }.
+// bones: the Face Rigger's face bones are there; hasFace: anything at all can make an expression.
 export function describeFaceKeys(model = getCurrentModel()) {
   const keys = keysOf(model)
   const index = indexShapeKeys(keys.map((k) => k.name))
-  return { total: keys.length, face: keys.filter((k) => isFaceShapeName(k.name)).length, canonical: new Set(index.keys()) }
+  const face = keys.filter((k) => isFaceShapeName(k.name)).length
+  const bones = faceRigMode(model) === 'bones'
+  return { total: keys.length, face, canonical: new Set(index.keys()), bones, hasFace: face > 0 || bones }
+}
+
+// Which the expressions will drive for `target` (see above): 'shapes', 'bones' or null (nothing to drive).
+export function faceTargetFor(target = 'auto', model = getCurrentModel()) {
+  const info = describeFaceKeys(model)
+  if (target === 'bones') return info.bones ? 'bones' : null
+  if (target === 'shapes') return info.total ? 'shapes' : null
+  return info.face ? 'shapes' : info.bones ? 'bones' : info.total ? 'shapes' : null
+}
+
+// ---- Bone faces ----
+function applyFaceBones(model, entry, { strength, mode, onChange }) {
+  const data = entry?.data || {}
+  const { values, matched, missing } = resolveExpression(data.values || {}, FACE_SHAPE_NAMES)
+  const isNeutral = !Object.keys(data.values || {}).length
+  if (!values.size && !isNeutral) {
+    throw new Error(`“${entry?.name || 'This expression'}” has nothing the face bones can do (it was saved from other shape keys).`)
+  }
+  const s = Math.max(0, Math.min(1.5, Number(strength)))
+  const mix = mode === 'add' ? { ...(readFaceRigBoneValues(model) || {}) } : {}
+  for (const [name, v] of values) mix[name] = (mix[name] || 0) + v * s
+  const quats = faceRigBoneQuats(model, mix)
+  beginBonesAdjust(faceRigBoneNames(model))
+  setBonesLive(quats)
+  endBonesAdjust() // one undo step, in the pose's own undo
+  requestRender()
+  onChange?.()
+  return { matched, applied: values.size, missing }
 }
 
 function snapshot(keys) {
@@ -33,11 +72,13 @@ function restore(snap) {
 //   strength  0..1.5   how strongly
 //   mode      'replace' resets the other face shape keys to 0; 'add' layers it on top of the current face
 // Resolves { matched, applied, missing }.
-export function applyFaceEntry(entry, { strength = 1, mode = 'replace', onChange } = {}) {
+export function applyFaceEntry(entry, { strength = 1, mode = 'replace', target = 'auto', onChange } = {}) {
   const model = getCurrentModel()
   if (!model) throw new Error('Load a character first.')
+  const drive = faceTargetFor(target, model)
+  if (!drive) throw new Error(NO_FACE_MESSAGE)
+  if (drive === 'bones') return applyFaceBones(model, entry, { strength, mode, onChange })
   const keys = keysOf(model)
-  if (!keys.length) throw new Error('This character has no shape keys. Use Tools → Face Rigger to give it a face rig.')
   const byName = new Map(keys.map((k) => [k.name, k]))
   const data = entry?.data || {}
   const { values, matched, missing } = resolveExpression(data.values || {}, keys.map((k) => k.name), { whole: data.whole })
@@ -66,13 +107,16 @@ export function applyFaceEntry(entry, { strength = 1, mode = 'replace', onChange
   return { matched, applied, missing }
 }
 
-// Set every recognised face shape key back to 0 (one undo step).
-export function resetFace(onChange) {
-  return applyFaceEntry({ name: 'Neutral', data: { values: {} } }, { mode: 'replace', onChange })
+export const NO_FACE_MESSAGE = 'This character has no face rig: no face shape keys and no face bones. Use Tools → Face Rigger to give it one.'
+
+// Set every recognised face shape key (or face bone) back to neutral (one undo step).
+export function resetFace(onChange, target = 'auto') {
+  return applyFaceEntry({ name: 'Neutral', data: { values: {} } }, { mode: 'replace', onChange, target })
 }
 
 // The character's face values right now, canonical where the name is known: { values, raw }.
-export function captureFace(model = getCurrentModel()) {
+export function captureFace(model = getCurrentModel(), target = 'auto') {
+  if (faceTargetFor(target, model) === 'bones') return { values: readFaceRigBoneValues(model) || {}, raw: {} }
   const current = new Map()
   for (const k of keysOf(model)) {
     const c = canonicalShapeName(k.name)
@@ -81,11 +125,12 @@ export function captureFace(model = getCurrentModel()) {
   return captureCanonical(current)
 }
 
-export async function saveCurrentFace(name, category) {
+export async function saveCurrentFace(name, category, target = 'auto') {
   if (!getCurrentModel()) throw new Error('Load a character first.')
-  const { values, raw } = captureFace()
+  if (!faceTargetFor(target)) throw new Error(NO_FACE_MESSAGE)
+  const { values, raw } = captureFace(getCurrentModel(), target)
   if (!Object.keys(values).length && !Object.keys(raw).length) {
-    throw new Error('The face is neutral: set some shape keys (or apply an expression and adjust it) before saving.')
+    throw new Error('The face is neutral: set some shape keys or face bones (or apply an expression and adjust it) before saving.')
   }
   const type = cleanTypeName(category)
   return putEntry({

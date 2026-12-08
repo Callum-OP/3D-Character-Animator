@@ -23,7 +23,8 @@ import { animationClipFromJSON, retargetLibraryPreview, retargetPreviewBVH } fro
 import HandPoseSection from './HandPoseSection.jsx'
 import FaceThumb from './FaceThumb.jsx'
 import { facePresetEntries } from '../three/faceExpressions.js'
-import { applyFaceEntry, saveCurrentFace } from '../three/faceActions.js'
+import { applyFaceEntry, saveCurrentFace, describeFaceKeys } from '../three/faceActions.js'
+import { FaceTargetPicker } from './FaceExpressionSection.jsx'
 import RetargetEditor from './RetargetEditor.jsx'
 import { useRowMenu } from './rowMenu.jsx'
 import { useFloatingPanel } from './useFloatingPanel.js'
@@ -555,6 +556,9 @@ export default function PoseLibrary({ onOpenPoseFinder }) {
   const [side, setSide] = useState('both')
   const [strength, setStrength] = useState(100)
   const [faceAdd, setFaceAdd] = useState(false)
+  const faceTarget = useStore((s) => s.faceTarget || 'auto')
+  useStore((s) => s.meshVersion) // the Face Rigger bumps this when it adds / removes a face rig
+  useStore((s) => s.activeCharacterId)
   const [msg, setMsg] = useState(null)
   const [saveName, setSaveName] = useState('')
   const [manage, setManage] = useState(false)
@@ -636,7 +640,7 @@ export default function PoseLibrary({ onOpenPoseFinder }) {
       return `Applied “${r.label}” (${r.applied} bones${missing}).`
     }
     if (tab === 'face') {
-      const r = applyFaceEntry(entry, { strength: strength / 100, mode: faceAdd ? 'add' : 'replace' })
+      const r = applyFaceEntry(entry, { strength: strength / 100, mode: faceAdd ? 'add' : 'replace', target: faceTarget })
       const missing = r.missing.length ? ` ${r.missing.length} of its shape${r.missing.length === 1 ? ' is' : 's are'} not on this character (Tools → Face Rigger can add them).` : ''
       return `Applied “${entry.name}”.${missing} Key position in Animate keys it.`
     }
@@ -824,6 +828,21 @@ export default function PoseLibrary({ onOpenPoseFinder }) {
             </label>
           </div>
         )}
+        {tab === 'face' && hasCharacter && (() => {
+          const face = describeFaceKeys()
+          if (face.bones && face.face) return <div className="pl-hand-apply"><FaceTargetPicker /></div>
+          if (face.hasFace) return null
+          return (
+            <div className="pl-face-warning" role="status">
+              <span>
+                {face.total
+                  ? 'None of this character’s shape keys are face shapes, so these expressions will do little or nothing.'
+                  : 'This character has no face rig (no face shape keys or face bones), so these expressions cannot do anything yet.'}
+              </span>
+              <button className="btn secondary" onClick={() => useStore.getState().setFaceRiggerOpen(true)}>Face Rigger…</button>
+            </div>
+          )
+        })()}
         {tab === 'hand' && (
           <div className="pl-hand-apply">
             <div className="seg">
@@ -914,7 +933,7 @@ export default function PoseLibrary({ onOpenPoseFinder }) {
             <button className="btn" disabled={!hasCharacter} onClick={() => onSave(() => saveCurrentHandPose('R', nameOrUndefined(), saveType))}>Save right hand</button>
           </>
         )}
-        {tab === 'face' && <button className="btn" disabled={!hasCharacter} onClick={() => onSave(() => saveCurrentFace(nameOrUndefined(), saveType))}>Save current face</button>}
+        {tab === 'face' && <button className="btn" disabled={!hasCharacter} onClick={() => onSave(() => saveCurrentFace(nameOrUndefined(), saveType, faceTarget))}>Save current face</button>}
         {tab === 'face' && <button className="btn secondary" onClick={() => useStore.getState().setFaceRiggerOpen(true)} title="Give a character's face shape keys for these expressions">Face Rigger…</button>}
         {tab === 'animation' && <button className="btn" disabled={!activeClipName} title={activeClipName ? '' : 'Pick a clip in Animate first'} onClick={() => onSave(() => saveClipToLibrary(activeClipName, nameOrUndefined(), saveType))}>Save current clip</button>}
         {(tab === 'animation' || tab === 'body') && onOpenPoseFinder && (

@@ -4095,3 +4095,18 @@ img.pl-thumb-model { object-fit: contain; }
 .lock-keys { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .lock-chips { display: flex; flex-wrap: wrap; gap: 4px; }
 .lock-chips .btn { width: auto; padding: 2px 6px; font-size: calc(11px * var(--ui-text, 1)); }
+.face-mesh-material { opacity: 0.6; }
+.face-status-warn { color: var(--warn, #e0a640); }
+.face-target { margin: 4px 0; }
+.pl-face-warning {
+  margin: 6px 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--warn, #e0a640);
+  border-radius: 6px;
+  color: var(--warn, #e0a640);
+  font-size: 12px;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+}

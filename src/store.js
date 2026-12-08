@@ -455,6 +455,7 @@ export const useStore = create((set) => ({
   showHelp: false, // help & shortcuts overlay
   autoRiggerOpen: false, // Auto Rigger dialog (desktop only)
   faceRiggerOpen: false, // Face Rigger dialog (works in the browser too)
+  faceTarget: 'auto', // what face expressions drive on a character with both: 'auto' (shape keys) | 'bones'
   poseLibraryTab: null, // 'body' | 'hand' | 'animation' | 'face' while the Pose Library panel is open, else null
   lastPoseLibraryTab: 'body', // the tab the Pose Library opens on next time
   adoptClipRequest: null, // clip name the Animate panel should load the remembered keyframes of (set by the Pose Library)
@@ -498,6 +499,7 @@ export const useStore = create((set) => ({
   setShowHelp: (showHelp) => set({ showHelp }),
   setAutoRiggerOpen: (autoRiggerOpen) => set({ autoRiggerOpen }),
   setFaceRiggerOpen: (faceRiggerOpen) => set({ faceRiggerOpen: !!faceRiggerOpen }),
+  setFaceTarget: (faceTarget) => set({ faceTarget: faceTarget === 'bones' ? 'bones' : 'auto' }),
   toggleHelp: () => set((s) => ({ showHelp: !s.showHelp })),
   openPoseLibrary: (poseLibraryTab = 'body') => set({ poseLibraryTab, lastPoseLibraryTab: poseLibraryTab }),
   closePoseLibrary: () => set({ poseLibraryTab: null }),

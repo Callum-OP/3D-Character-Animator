@@ -2091,6 +2091,25 @@ function cloneCharacterModel(source) {
     __poseRestPositions: source.__poseRestPositions ? remapBoneMap(source.__poseRestPositions) : undefined,
     __animRest: animRest,
     __rigAdds: (source.__rigAdds || []).map(cloneRigEntry),
+    __faceRig: cloneFaceRig(source.__faceRig),
+  }
+
+  // The Face Rigger's record. Shape keys are found by mesh index (the same in the copy); face bones point at real
+  // bones, skeletons and meshes, so those are swapped for the copy's own. Unmappable: kept as a recipe only.
+  function cloneFaceRig(rig) {
+    if (!rig) return undefined
+    const out = { ...rig, spec: JSON.parse(JSON.stringify(rig.spec)), added: (rig.added || []).map((a) => ({ ...a, names: [...a.names] })) }
+    if (!rig.bones) return out
+    const r = rig.bones
+    const created = r.created.map((bone) => nodeMap.get(bone))
+    const skeletons = r.skeletons.map(({ skeleton, start }) => ({ skeleton: skeletonMap.get(skeleton), start }))
+    const skin = r.skin.map((item) => ({ ...item, mesh: nodeMap.get(item.mesh), verts: item.verts.slice(), oldIdx: item.oldIdx.slice(), oldW: item.oldW.slice() }))
+    if (created.some((b) => !b) || skeletons.some((s) => !s.skeleton) || skin.some((s) => !s.mesh)) {
+      delete out.bones
+      return out
+    }
+    out.bones = { ...r, names: [...r.names], created, skeletons, skin }
+    return out
   }
 }
 

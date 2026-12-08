@@ -954,3 +954,19 @@ export function clearPartRigFeedback() {
   setPartRigHighlight(null, null)
   setPartRigPreview(null, null)
 }
+
+// ---- Shared with the Face Rigger's bones (faceBones.js) --------------------------------------------------------------
+export { ensureSkinAttributes, refreshSkeleton }
+
+// Bones [start, start + count) are about to leave `skeleton`: shift every later skin index (and the added-bone rigs'
+// records) down to match. Call BEFORE taking the bones out of skeleton.bones.
+export function reindexForRemovedBones(model, skeleton, start, count) {
+  reindexRigBones(model, [skeleton], start, count, true, null)
+}
+
+// After bones were added or removed elsewhere: the added-bone rigs re-apply their weights, the app refreshes its bone lists.
+export function notifyBonesChanged(model) {
+  if (activeEntries(model).length) applyActiveRigWeights(model)
+  if (hooks.onBonesChanged) hooks.onBonesChanged(model)
+  render()
+}

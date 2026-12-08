@@ -3,11 +3,11 @@ import * as THREE from 'three'
 import { useStore } from '../store.js'
 import { getCurrentModel, requestRender } from '../three/scene.js'
 import {
-  FACE_MARKERS, FACE_SHAPES, validateFaceMarkers, moveFaceMarker, enforceFaceMirror, computeFaceShapes, faceMeasures, shapeNamesForSet,
-  completeFaceMarkers,
+  FACE_MARKERS, FACE_SHAPES, validateFaceMarkers, moveFaceMarker, enforceFaceMirror, computeFaceShapes, faceMeasures, shapeNamesForSet, faceEyePivots, resolvePartRole,
+  completeFaceMarkers, FACE_BONE_NAMES,
 } from '../three/faceRigMath.js'
 import {
-  FACINGS, DEFAULT_FACE_STRENGTH, faceMeshCandidates, autoFindFace, samplePreview, getFaceRigSpec, buildFaceRigUndoable, removeFaceRigUndoable, faceRigShapeNames,
+  FACINGS, FACE_RIG_MODES, faceRigMode, DEFAULT_FACE_STRENGTH, faceMeshCandidates, autoFindFace, samplePreview, getFaceRigSpec, buildFaceRigUndoable, removeFaceRigUndoable, faceRigShapeNames,
 } from '../three/faceRig.js'
 import { FACE_PRESETS, resolveExpression } from '../three/faceExpressions.js'
 import { createHistory } from '../three/autoRigMath.js'
@@ -58,6 +58,8 @@ function Dialog({ onClose }) {
   const [selected, setSelected] = useState('eye_l')
   const [view, setView] = useState('front')
   const [shapeSet, setShapeSet] = useState(existing?.shapeSet || 'full')
+  const [mode, setMode] = useState(existing?.mode || 'shapes') // shape keys are the standard, so the default
+  const [rigMode, setRigMode] = useState(() => (model ? faceRigMode(model) : null))
   const [expressions, setExpressions] = useState(existing ? existing.expressions !== false : true)
   const [strength, setStrength] = useState(existing?.strength || DEFAULT_FACE_STRENGTH)
   const [test, setTest] = useState('')
@@ -170,7 +172,7 @@ function Dialog({ onClose }) {
         g.computeVertexNormals()
         const mesh = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: 0xc9c4c0, roughness: 0.8, side: THREE.DoubleSide }))
         t.group.add(mesh)
-        t.previews.push({ index: s.index, base: s.points, mesh })
+        t.previews.push({ index: s.index, base: s.points, mesh, role: s.role, kind: s.kind })
       }
     } catch (err) {
       setError(err?.message || String(err))
@@ -193,6 +195,14 @@ function Dialog({ onClose }) {
     const t = three.current
     if (!t || !markers) return
     const markerKey = JSON.stringify(markers) + '|' + strength
+    const roleOf = (p) => resolvePartRole(p.role, p.kind, p.base, markers)
+    // every eye part turns about the same point (see faceEyePivots); worked out once per marker layout
+    const pivotKey = `pivots|${JSON.stringify(markers)}|${t.previews.map((p) => p.index).join(',')}`
+    let eyePivots = shapeCache.current.get(pivotKey)
+    if (testNames && !dragging && !problems.length && !eyePivots) {
+      eyePivots = faceEyePivots(t.previews.map((p) => ({ points: p.base, index: p.mesh.geometry.index?.array || null, role: roleOf(p) })), markers)
+      shapeCache.current.set(pivotKey, eyePivots)
+    }
     for (const p of t.previews) {
       const pos = p.mesh.geometry.attributes.position
       const arr = pos.array
@@ -203,7 +213,7 @@ function Dialog({ onClose }) {
           let d = shapeCache.current.get(ck)
           if (!d) {
             if (shapeCache.current.size > 80) shapeCache.current.clear()
-            d = computeFaceShapes(p.base, markers, { shapes: [name], strength, index: p.mesh.geometry.index?.array || null })[name] || new Float32Array(0)
+            d = computeFaceShapes(p.base, markers, { shapes: [name], strength, index: p.mesh.geometry.index?.array || null, role: roleOf(p), eyePivots })[name] || new Float32Array(0)
             shapeCache.current.set(ck, d)
           }
           const w = weight * testValue
@@ -512,6 +522,7 @@ function Dialog({ onClose }) {
   // ---- build / remove ----
   const afterChange = () => {
     setRigged(!!getFaceRigSpec(model))
+    setRigMode(faceRigMode(model))
     useStore.getState().bumpMeshVersion?.()
     requestRender()
   }
@@ -523,13 +534,22 @@ function Dialog({ onClose }) {
       return
     }
     try {
-      const res = buildFaceRigUndoable(model, { facing, markers, meshIndices, shapeSet, strength, expressions }, afterChange)
+      const res = buildFaceRigUndoable(model, { facing, markers, meshIndices, shapeSet, strength, expressions, mode }, afterChange)
+      const eyes = res.eyeParts ? '\nEyes were found: they turn to look (eyeLook… shapes).' : ''
+      if (res.mode === 'bones') {
+        const notSkinned = res.skippedMeshes?.length ? `\n${res.skippedMeshes.join(', ')} ${res.skippedMeshes.length === 1 ? 'is' : 'are'} not skinned, so face bones cannot move ${res.skippedMeshes.length === 1 ? 'it' : 'them'}.` : ''
+        setDone(
+          `Added ${res.bones} face bones (Face_Jaw, Face_Eye_L, Face_LidUpper_L …) under the head, skinned to ${res.meshes.join(', ')}.${eyes}${notSkinned}\n` +
+            'Pose them like any bone, or use Pose Library → Face: the expressions turn these bones. Key position keys them, and they export with the skeleton (BVH too). Ctrl+Z (in the app) undoes this.',
+        )
+        return
+      }
       const skipped = res.skipped.length ? `\nAlready on the model, so left as they were: ${res.skipped.join(', ')}.` : ''
       const sealed = res.sealedMouth?.length
         ? `\nThe lips of ${res.sealedMouth.join(', ')} are one joined surface (the mouth has no cut), so the jaw can only stretch them, not open a gap. A model with a mouth opening will open properly.`
         : ''
       const exprs = res.expressions ? ` ${res.expressions} of them are whole expressions (“Expr Smile”, “Expr Sad” …).` : ''
-      const inner = res.innerParts ? '\nTeeth / tongue pieces inside the mouth were found: the lower ones follow the jaw as one piece.' : ''
+      const inner = (res.innerParts ? '\nTeeth / tongue pieces inside the mouth were found: the lower ones follow the jaw as one piece.' : '') + eyes
       const teethUnticked = rows.filter((r) => /teeth|tooth|tongue/i.test(r.name) && !meshIndices.includes(r.index))
       const untickedNote = teethUnticked.length
         ? `\n${teethUnticked.map((r) => r.name).join(', ')} ${teethUnticked.length === 1 ? 'is' : 'are'} not ticked, so ${teethUnticked.length === 1 ? 'it stays' : 'they stay'} still when the jaw opens.`
@@ -545,7 +565,10 @@ function Dialog({ onClose }) {
   function onRemove() {
     setError(null)
     const names = faceRigShapeNames(model)
-    if (removeFaceRigUndoable(model, afterChange)) setDone(`Removed ${names.length} face shape keys. Ctrl+Z (in the app) brings them back.`)
+    const was = faceRigMode(model)
+    if (removeFaceRigUndoable(model, afterChange)) {
+      setDone(was === 'bones' ? 'Removed the face bones. Ctrl+Z (in the app) brings them back.' : `Removed ${names.length} face shape keys. Ctrl+Z (in the app) brings them back.`)
+    }
   }
 
   const groups = useMemo(() => {
@@ -564,8 +587,9 @@ function Dialog({ onClose }) {
               <span className="autorig-eyebrow">Rigging</span>
               <h2>Face Rigger</h2>
               <p className="autorig-intro">
-                Gives the character’s face shape keys for expressions: jaw, smile, frown, brows, blinks, squints and more (named like Apple ARKit’s, so
-                face presets and other tools understand them). Check the markers in the front and side views, then build. Runs in the app: nothing is uploaded.
+                Gives the character’s face expressions: jaw, smile, frown, brows, blinks, squints, eyes looking and more, as shape keys (named like Apple
+                ARKit’s, so face presets and other tools understand them) or as face bones. Check the markers in the front and side views, then build.
+                Runs in the app: nothing is uploaded.
               </p>
             </div>
             <div className="panel-layout-tools">
@@ -584,7 +608,7 @@ function Dialog({ onClose }) {
                   {rows.map((r) => (
                     <label key={r.index} className="autorig-check" title={`${r.verts.toLocaleString()} vertices${r.headVerts ? ` · ${r.headVerts.toLocaleString()} on the head` : ''}`}>
                       <input type="checkbox" checked={meshIndices.includes(r.index)} onChange={(e) => toggleMesh(r.index, e.target.checked)} />
-                      {r.name}{r.likely ? ' ★' : ''}
+                      {r.name}{r.material && r.material !== r.name ? <span className="face-mesh-material"> · {r.material}</span> : null}{r.likely ? ' ★' : ''}
                     </label>
                   ))}
                 </div>
@@ -598,7 +622,7 @@ function Dialog({ onClose }) {
                     </select>
                   </label>
                 </div>
-                <p className="autorig-note">★ = found automatically. Tick the face, and any separate eyebrows, eyelashes or teeth. Leave eyeballs and hair unticked.</p>
+                <p className="autorig-note">★ = found automatically. Tick the face, and any separate eyebrows, eyelashes, teeth and eyes (eyes turn to look; a flat eye’s white stays put). Leave hair unticked.</p>
               </section>
 
               <section className="autorig-card">
@@ -706,6 +730,12 @@ function Dialog({ onClose }) {
               <section className="autorig-card">
                 <h3><span className="autorig-step">3</span>Try it and build</h3>
                 <div className="face-test">
+                  <label className="autorig-check" title="Shape keys are the usual way (ARKit blendshapes). Face bones pose, key and export like body bones, BVH included.">
+                    Make{' '}
+                    <select value={mode} onChange={(e) => setMode(e.target.value)} aria-label="Rig type">
+                      {FACE_RIG_MODES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+                    </select>
+                  </label>
                   <label className="autorig-check">
                     Preview{' '}
                     <select value={test} onChange={(e) => setTest(e.target.value)} aria-label="Preview a shape or expression">
@@ -728,27 +758,37 @@ function Dialog({ onClose }) {
                     <input type="range" min="0.2" max="1.5" step="0.05" value={strength} onChange={(e) => setStrength(Number(e.target.value))} />
                     <b>{Math.round(strength * 100)}%</b>
                   </label>
-                  <label className="autorig-check" title="The essential set skips jaw sideways, lip raises, stretch, cheek puff and nose sneer, and uses less memory.">
-                    Shapes{' '}
-                    <select value={shapeSet} onChange={(e) => setShapeSet(e.target.value)}>
-                      <option value="full">All {FACE_SHAPES.length}</option>
-                      <option value="essential">Essential {shapeNamesForSet('essential').length}</option>
-                    </select>
-                  </label>
-                  <label className="autorig-check" title="Adds each preset (Smile, Sad, Angry, Wink …) as one shape key too, so they are in the shape-key sliders. Uses more memory.">
-                    <input type="checkbox" checked={expressions} onChange={(e) => setExpressions(e.target.checked)} /> Also add the expressions as shape keys
-                  </label>
+                  {mode === 'shapes' && (
+                    <>
+                      <label className="autorig-check" title="The essential set skips jaw sideways, lip raises, stretch, cheek puff and nose sneer, and uses less memory.">
+                        Shapes{' '}
+                        <select value={shapeSet} onChange={(e) => setShapeSet(e.target.value)}>
+                          <option value="full">All {FACE_SHAPES.length}</option>
+                          <option value="essential">Essential {shapeNamesForSet('essential').length}</option>
+                        </select>
+                      </label>
+                      <label className="autorig-check" title="Adds each preset (Smile, Sad, Angry, Wink …) as one shape key too, so they are in the shape-key sliders. Uses more memory.">
+                        <input type="checkbox" checked={expressions} onChange={(e) => setExpressions(e.target.checked)} /> Also add the expressions as shape keys
+                      </label>
+                    </>
+                  )}
                 </div>
                 {problems.length > 0 && <pre className="autorig-problems">{problems.join('\n')}</pre>}
                 {error && <pre className="autorig-error">{error}</pre>}
                 {done && <pre className="autorig-done">{done}</pre>}
                 <div className="autorig-actions">
                   <span className="autorig-estimate">
-                    {totalVerts.toLocaleString()} vertices × {shapeCount} shapes ≈ {memoryMB < 1 ? '<1' : Math.round(memoryMB)} MB
+                    {mode === 'bones'
+                      ? `${FACE_BONE_NAMES.length} face bones under the head`
+                      : `${totalVerts.toLocaleString()} vertices × ${shapeCount} shapes ≈ ${memoryMB < 1 ? '<1' : Math.round(memoryMB)} MB`}
                   </span>
-                  {rigged && <button className="btn secondary danger" onClick={onRemove}>Remove face shape keys</button>}
+                  {rigged && <button className="btn secondary danger" onClick={onRemove}>{rigMode === 'bones' ? 'Remove face bones' : 'Remove face shape keys'}</button>}
                   <button className="btn" onClick={onBuild} disabled={!markers || !meshIndices.length || problems.length > 0}>
-                    {rigged ? 'Rebuild face shape keys' : 'Build face shape keys'}
+                    {!rigged
+                      ? (mode === 'bones' ? 'Build face bones' : 'Build face shape keys')
+                      : rigMode === mode
+                        ? (mode === 'bones' ? 'Rebuild face bones' : 'Rebuild face shape keys')
+                        : (mode === 'bones' ? 'Switch to face bones' : 'Switch to shape keys')}
                   </button>
                 </div>
               </section>

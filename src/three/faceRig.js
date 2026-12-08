@@ -1,10 +1,15 @@
 import * as THREE from 'three'
-import { computeFaceShapes, detectFaceMarkers, boxOfPoints, weldGroups, vertexNormals, shapeNamesForSet } from './faceRigMath.js'
+import {
+  computeFaceShapes, detectFaceMarkers, boxOfPoints, weldGroups, vertexNormals, shapeNamesForSet, faceEyePivots, refineMarkersFromParts,
+  resolvePartRole,
+} from './faceRigMath.js'
 import { pushSceneHistory } from './sceneHistory.js'
 import { FACE_PRESETS, resolveExpression, expressionKeyName } from './faceExpressions.js'
+import { addFaceBones, removeFaceBones, faceBoneQuats, readFaceBoneValues } from './faceBones.js'
 
 // ---------------------------------------------------------------------------
-// Face Rigger: turns face markers into ARKit-named shape keys on the character's own face mesh(es).
+// Face Rigger: turns face markers into ARKit-named shape keys on the character's own face mesh(es), or (the bone
+// version, faceBones.js) into face bones under the head bone that make the same ARKit shapes when posed.
 //
 // The markers and the shapes live in FACE SPACE (see faceRigMath.js): the character's root-local space turned so the
 // face looks down +Z. The face is read at the character's REST pose, so the result does not depend on how it was
@@ -12,7 +17,7 @@ import { FACE_PRESETS, resolveExpression, expressionKeyName } from './faceExpres
 // skinning, so each face-space offset is taken back through that vertex's own skinning transform.
 //
 // What is saved (model.__faceRig.spec, and in projects / scene layouts):
-//   { version, facing, markers, meshIndices, shapeSet, strength, expressions }
+//   { version, facing, markers, meshIndices, shapeSet, strength, expressions, mode: 'shapes' | 'bones' }
 // ---------------------------------------------------------------------------
 
 export const FACE_RIG_VERSION = 1
@@ -32,8 +37,49 @@ export function facingMatrix(facing = '+z') {
 
 // ---- Which meshes / bones make the face ------------------------------------------------------------------
 const bare = (name) => String(name || '').replace(/^.*[:|]/, '').replace(/^mixamorig\d*_?/i, '')
-const NOT_FACE = /hair|hat|helmet|cap\b|hood|eyeball|eye_?ball|cornea|iris|pupil|glass|spectacle|earring|mask|bang|fringe|ponytail/i
-const FACE_EXTRAS = /brow|lash|teeth|tooth|tongue|beard|mustache|moustache|lip|mouth|eyelid/i
+const NOT_FACE = /hair|hat|helmet|cap\b|hood|glass|spectacle|earring|mask|bang|fringe|ponytail/i
+const FACE_EXTRAS = /brow|lash|teeth|tooth|tongue|beard|mustache|moustache|lip|mouth|eyelid|gum/i
+const NOT_EYE = /lash|lid|brow(?!n)|shadow|liner|socket|patch|occlusion|moisture|tear|wet/i
+// Eyeball meshes (they turn to look, nothing else moves them). Not lashes, lids, brows or make-up.
+export function isEyeMeshName(name) {
+  const n = bare(name)
+  return /eye|cornea|iris|pupil/i.test(n) && !NOT_EYE.test(n)
+}
+const materialNames = (mesh) => (Array.isArray(mesh?.material) ? mesh.material : [mesh?.material]).map((m) => m?.name || '').filter(Boolean)
+
+// What a mesh is to the face (see FACE_ROLES in faceRigMath.js), from its own name and, for a face split into one part
+// per material ("Face_3" with the material "Eye Whites"), its material's name.
+//   a mesh called eye / eyeball …                   → 'eye' (the whole thing turns: a real eyeball)
+//   a part whose material is an iris, pupil, cornea, highlight → 'eye'
+//   a part whose material is the white of an eye    → 'fixed' (a flat eye painted on the face: it stays, the lids cover it)
+//   lashes                                          → 'lash'
+// What a separate part tells the marker finder: 'eye' (iris, pupil, eyeball), 'eyewhite' (an eyeball's white),
+// 'opening' (the painted white of a flat eye), 'brow', 'mouth', 'teeth'
+// (teeth, tongue, gums), 'brow?' (a small part with a hair material: maybe brows) or null.
+export function partKind(mesh) {
+  const text = `${bare(mesh?.name)} ${materialNames(mesh).join(' ')}`
+  const role = meshRole(mesh)
+  if (role === 'fixed') return 'opening'
+  if (role === 'eye') return /white|sclera/i.test(text) ? 'eyewhite' : 'eye'
+  if (role === 'lash') return null
+  if (/brow/i.test(text.replace(/brown/gi, ''))) return 'brow'
+  if (/mouth/i.test(text)) return 'mouth'
+  if (/teeth|tooth|tongue|gum/i.test(text)) return 'teeth'
+  if (/hair|fur/i.test(text) && (mesh?.geometry?.attributes?.position?.count || 0) < 4000) return 'brow?' // brows often share the hair material
+  return null
+}
+
+export function meshRole(mesh) {
+  const name = bare(mesh?.name)
+  if (/lash/i.test(name)) return 'lash'
+  if (isEyeMeshName(name)) return 'eye'
+  const mats = materialNames(mesh).join(' ')
+  if (/lash/i.test(mats)) return 'lash'
+  if (/iris|pupil|cornea|highlight|catch_?light/i.test(mats) && !NOT_EYE.test(mats)) return 'eye'
+  if (/(eye|sclera).*white|white.*eye|sclera/i.test(mats)) return 'fixed'
+  if (/eye/i.test(mats) && !NOT_EYE.test(mats) && !/skin|face|head/i.test(mats)) return 'eye'
+  return 'face'
+}
 
 export function findHeadBone(model) {
   const bones = model?.bones || []
@@ -89,17 +135,25 @@ export function faceMeshCandidates(model) {
       }
     }
     const name = mesh.name || `Part ${index + 1}`
-    return { index, name, verts, headVerts, excluded: NOT_FACE.test(name), extra: FACE_EXTRAS.test(name) }
+    const role = meshRole(mesh)
+    const material = materialNames(mesh).join(', ')
+    const extra = FACE_EXTRAS.test(name) || FACE_EXTRAS.test(material) || role !== 'face'
+    return { index, name, material, verts, headVerts, excluded: NOT_FACE.test(name), extra, eye: role === 'eye' || role === 'fixed', role }
   })
-  const main = rows.filter((r) => !r.excluded && r.headVerts > 0).sort((a, b) => b.headVerts - a.headVerts)[0]
-  for (const r of rows) r.likely = !!main && (r === main || (r.extra && !r.excluded && r.headVerts > 0))
+  const main = rows.filter((r) => !r.excluded && !r.eye && r.role !== 'lash' && r.headVerts > 0).sort((a, b) => b.headVerts - a.headVerts)[0]
+  // A face split into one mesh per material: the other parts hang off the same node as the main one.
+  const mainParent = main ? meshes[main.index].parent : null
+  for (const r of rows) {
+    const sibling = !!mainParent && meshes[r.index].parent === mainParent && r.headVerts > 0
+    r.likely = !!main && (r === main || ((r.extra || sibling) && !r.excluded && r.headVerts > 0))
+  }
   return rows
 }
 
 // ---- Reading the face at rest -----------------------------------------------------------------------------------
 // Run `fn` with the character's bones at their rest pose, then put them back.
 export function withRestPose(model, fn) {
-  const bones = model?.bones || []
+  const bones = [...(model?.bones || [])] // a copy: bones may be added while fn runs
   const saved = bones.map((b) => [b.quaternion.clone(), b.position.clone(), b.scale.clone()])
   const rq = model?.__poseRestQuats
   const rp = model?.__poseRestPositions
@@ -200,7 +254,8 @@ export function autoFindFace(model, facing = '+z', meshIndices = null) {
   const rows = faceMeshCandidates(model)
   const chosen = meshIndices?.length ? meshIndices : rows.filter((r) => r.likely).map((r) => r.index)
   if (!chosen.length) throw new Error('No face mesh found. Tick the mesh that has the face.')
-  const main = chosen.map((i) => rows[i]).sort((x, y) => y.headVerts - x.headVerts || y.verts - x.verts)[0]
+  const main = chosen.map((i) => rows[i]).filter(Boolean)
+    .sort((x, y) => (x.eye ? 1 : 0) - (y.eye ? 1 : 0) || y.headVerts - x.headVerts || y.verts - x.verts)[0]
   const mesh = model.meshes[main.index]
   const head = findHeadBone(model)
   const headSet = headBoneSet(head)
@@ -226,7 +281,11 @@ export function autoFindFace(model, facing = '+z', meshIndices = null) {
       }
     }
     const det = detectFaceMarkers(points, { headBox })
-    return { meshIndices: chosen, markers: det.markers, axisX: det.axisX, notes: [...notes, ...det.notes] }
+    // Separate eye, brow and mouth parts say exactly where those are (a flat anime face has no shape to find them by).
+    const parts = chosen.filter((i) => i !== main.index).map((i) => model.meshes[i]).filter((m) => m?.geometry?.attributes?.position)
+      .map((m) => ({ points: sampleMesh(model, m, facing).points, kind: partKind(m) })).filter((p) => p.kind)
+    const refined = refineMarkersFromParts(det.markers, parts, det.axisX)
+    return { meshIndices: chosen, markers: refined.markers, axisX: det.axisX, notes: [...notes, ...det.notes, ...refined.notes] }
   })
 }
 
@@ -253,7 +312,7 @@ export function samplePreview(model, meshIndices, facing) {
       .filter(Boolean)
       .map((mesh) => {
         const { points } = sampleMesh(model, mesh, facing)
-        return { index: model.meshes.indexOf(mesh), name: mesh.name, points, geometryIndex: triangleIndex(mesh.geometry) }
+        return { index: model.meshes.indexOf(mesh), name: mesh.name, points, geometryIndex: triangleIndex(mesh.geometry), role: meshRole(mesh), kind: partKind(mesh) }
       }),
   )
 }
@@ -340,14 +399,21 @@ export function normalizeFaceRigSpec(spec) {
     shapeSet: spec?.shapeSet === 'essential' ? 'essential' : 'full',
     strength: Math.min(2, Math.max(0.2, Number(spec?.strength) || DEFAULT_FACE_STRENGTH)),
     expressions: spec?.expressions !== false, // also add the presets as shape keys
+    mode: spec?.mode === 'bones' ? 'bones' : 'shapes',
   }
 }
+
+export const FACE_RIG_MODES = [
+  ['shapes', 'Shape keys (ARKit, the standard)'],
+  ['bones', 'Face bones (key / export like body bones, BVH)'],
+]
 
 // Build the face shape keys from `spec` (replacing any this character already has from the Face Rigger).
 // Returns { added: number, meshes: [names], skipped: [shape names the mesh already had] }.
 export function buildFaceRig(model, rawSpec) {
   const spec = normalizeFaceRigSpec(rawSpec)
   if (!spec.meshIndices.length) throw new Error('Choose at least one face mesh.')
+  if (spec.mode === 'bones') return buildFaceBoneRig(model, spec)
   const keptValues = captureRigValues(model)
   removeFaceRig(model)
   const names = shapeNamesForSet(spec.shapeSet)
@@ -356,8 +422,17 @@ export function buildFaceRig(model, rawSpec) {
   const meshNames = []
   const sealed = []
   let innerParts = 0
+  let eyeParts = 0
   let expressionCount = 0
   withRestPose(model, () => {
+    const sampled = new Map()
+    const sample = (mesh) => {
+      if (!sampled.has(mesh)) sampled.set(mesh, sampleMesh(model, mesh, spec.facing))
+      return sampled.get(mesh)
+    }
+    const roleOf = (mesh) => resolvePartRole(meshRole(mesh), partKind(mesh), sample(mesh).points, spec.markers)
+    const eyePivots = faceEyePivots(spec.meshIndices.map((i) => model.meshes?.[i]).filter((m) => m?.geometry?.attributes?.position)
+      .map((mesh) => ({ points: sample(mesh).points, index: triangleIndex(mesh.geometry), role: roleOf(mesh) })), spec.markers)
     for (const meshIndex of spec.meshIndices) {
       const mesh = model.meshes?.[meshIndex]
       if (!mesh?.geometry?.attributes?.position) continue
@@ -367,12 +442,14 @@ export function buildFaceRig(model, rawSpec) {
         return !(n in own)
       })
       if (!todo.length) continue
-      const { points, lin } = sampleMesh(model, mesh, spec.facing)
+      const { points, lin } = sample(mesh)
       const geo = mesh.geometry
       const info = {}
-      const shapes = computeFaceShapes(points, spec.markers, { shapes: todo, strength: spec.strength, index: triangleIndex(geo), info })
+      const role = roleOf(mesh)
+      const shapes = computeFaceShapes(points, spec.markers, { shapes: todo, strength: spec.strength, index: triangleIndex(geo), role, eyePivots, info })
       if (info.sealedMouth) sealed.push(mesh.name || `Part ${meshIndex + 1}`)
       innerParts += info.innerParts || 0
+      eyeParts += info.eyeParts || 0
       const n = points.length / 3
       const wantNormals = !!geo.morphAttributes.normal
       const basePos = geo.attributes.position.array
@@ -441,7 +518,58 @@ export function buildFaceRig(model, rawSpec) {
   })
   model.__faceRig = { spec, added }
   restoreRigValues(model, keptValues)
-  return { added: added.reduce((s, a) => s + a.names.length, 0), meshes: meshNames, skipped: [...skipped], sealedMouth: sealed, innerParts, expressions: expressionCount }
+  return {
+    mode: 'shapes', added: added.reduce((s, a) => s + a.names.length, 0), meshes: meshNames, skipped: [...skipped],
+    sealedMouth: sealed, innerParts, eyeParts, expressions: expressionCount,
+  }
+}
+
+// The bone version: face bones under the head bone, skinned to the chosen meshes (which must be skinned to it).
+function buildFaceBoneRig(model, spec) {
+  const head = findHeadBone(model)
+  if (!head) throw new Error('Face bones need a head bone, and this character has none. Use shape keys instead.')
+  const keptPose = captureBonePose(model)
+  removeFaceRig(model)
+  const skippedMeshes = []
+  let result = null
+  withRestPose(model, () => {
+    const rows = []
+    for (const meshIndex of spec.meshIndices) {
+      const mesh = model.meshes?.[meshIndex]
+      if (!mesh?.geometry?.attributes?.position) continue
+      const geo = mesh.geometry
+      if (!mesh.isSkinnedMesh || !mesh.skeleton || !geo.attributes.skinIndex || !geo.attributes.skinWeight) {
+        skippedMeshes.push(mesh.name || `Part ${meshIndex + 1}`)
+        continue
+      }
+      const { points } = sampleMesh(model, mesh, spec.facing)
+      rows.push({ mesh, meshIndex, points, index: triangleIndex(geo), role: resolvePartRole(meshRole(mesh), partKind(mesh), points, spec.markers) })
+    }
+    if (!rows.length) throw new Error('Face bones need the face mesh to be skinned to the skeleton. Use shape keys for this character.')
+    const toFace = facingMatrix(spec.facing).multiply(new THREE.Matrix4().copy(model.root.matrixWorld).invert())
+    const eyePivots = faceEyePivots(rows, spec.markers)
+    result = addFaceBones(model, head, rows, { markers: spec.markers, toFace, strength: spec.strength, eyePivots })
+    result.meshNames = rows.map((r) => r.mesh.name || `Part ${r.meshIndex + 1}`)
+  })
+  model.__faceRig = { spec, added: [], bones: result.record }
+  restoreBonePose(model, keptPose)
+  return {
+    mode: 'bones', added: result.record.created.length, bones: result.record.created.length, meshes: result.meshNames,
+    skipped: [], skippedMeshes, sealedMouth: result.info.sealedMouth, innerParts: result.info.innerParts,
+    eyeParts: result.info.eyeParts, expressions: 0,
+  }
+}
+
+// Face bone turns kept across a rebuild (by name; the rebuilt bones are new objects).
+function captureBonePose(model) {
+  const rec = model?.__faceRig?.bones
+  if (!rec) return null
+  return rec.created.map((b) => [b.name, b.quaternion.clone()])
+}
+function restoreBonePose(model, kept) {
+  if (!kept) return
+  const byName = new Map(model.bones.map((b) => [b.name, b]))
+  for (const [name, q] of kept) byName.get(name)?.quaternion.copy(q)
 }
 
 // Remove the shape keys the Face Rigger added (the model's own shape keys stay).
@@ -449,6 +577,7 @@ export function removeFaceRig(model) {
   const rig = model?.__faceRig
   if (!rig) return false
   for (const { meshIndex, names } of rig.added || []) removeMorphs(model.meshes?.[meshIndex], names)
+  if (rig.bones) removeFaceBones(model, rig.bones)
   delete model.__faceRig
   return true
 }
@@ -481,6 +610,24 @@ export function hasFaceRig(model) {
 }
 export function faceRigShapeNames(model) {
   return [...new Set((model?.__faceRig?.added || []).flatMap((a) => a.names))]
+}
+// 'shapes', 'bones', or null when there is no face rig.
+export function faceRigMode(model) {
+  return model?.__faceRig ? (model.__faceRig.bones ? 'bones' : 'shapes') : null
+}
+// The bone names the Face Rigger made (empty for a shape-key rig).
+export function faceRigBoneNames(model) {
+  return model?.__faceRig?.bones ? [...model.__faceRig.bones.names] : []
+}
+// Bone turns for ARKit values (canonical name → 0…1) on a bone face rig: { boneName: [x, y, z, w] }, or null.
+export function faceRigBoneQuats(model, values) {
+  const rec = model?.__faceRig?.bones
+  return rec ? faceBoneQuats(rec, values) : null
+}
+// The current bone face read back as ARKit values (canonical name → 0…1), or null.
+export function readFaceRigBoneValues(model) {
+  const rec = model?.__faceRig?.bones
+  return rec ? readFaceBoneValues(model, rec) : null
 }
 
 // ---- Undoable versions (what the dialog uses) ----------------------------------------------------------------------
@@ -531,7 +678,7 @@ export function restoreFaceRig(model, data) {
   if (!data) return null
   try {
     const res = buildFaceRig(model, data)
-    return res.added ? null : 'no face shape keys could be made'
+    return res.added ? null : res.mode === 'bones' ? 'no face bones could be made' : 'no face shape keys could be made'
   } catch (err) {
     return err?.message || String(err)
   }
