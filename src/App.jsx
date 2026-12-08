@@ -15,6 +15,7 @@ import AutoRiggerDialog from './panels/AutoRiggerDialog.jsx'
 import PoseFinderPanel from './panels/PoseFinderPanel.jsx'
 import MotionTidyPanel from './panels/MotionTidyPanel.jsx'
 import CloseGuard from './panels/CloseGuard.jsx'
+import RecoveryPrompt from './panels/RecoveryPrompt.jsx'
 import PoseLibrary from './panels/PoseLibrary.jsx'
 import Accordion from './panels/Accordion.jsx'
 import TabGroup from './panels/TabGroup.jsx'
@@ -107,6 +108,7 @@ function AppInner() {
         Skip to side panel
       </a>
       <CloseGuard />
+      <RecoveryPrompt />
       <TitleBar
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenPoseFinder={() => setPoseFinderOpen(true)}

@@ -63,6 +63,33 @@ export function markProjectCleanAfterLoad(settleMs = 600) {
   settleTimer = setTimeout(markProjectClean, settleMs)
 }
 
+// Changes whenever anything that counts as an edit changes (not the camera view). Used by crash recovery to
+// tell whether there is something new to snapshot.
+export function projectChangeStamp() {
+  return `${revision}:${getHistorySequence()}:${getHistoryEpoch()}`
+}
+
+// A recovered session is unsaved work: keep it marked as such, even past the settle that follows a load.
+export function markProjectRecovered() {
+  clearTimeout(settleTimer)
+  dirty = true
+  revision++
+}
+
+// A project is being rebuilt (open / recover): its half-built state must not be snapshotted.
+let loading = 0
+export function beginProjectLoad() {
+  loading++
+  let ended = false
+  return () => {
+    if (!ended) loading--
+    ended = true
+  }
+}
+export function isProjectLoading() {
+  return loading > 0
+}
+
 export function isProjectDirty() {
   return dirty || getHistorySequence() !== savedSequence || getHistoryEpoch() !== savedEpoch
 }

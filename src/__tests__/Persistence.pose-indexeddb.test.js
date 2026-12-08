@@ -8,7 +8,7 @@ import {
   removeRecentClip,
   saveClipAs,
 } from '../three/clipLibrary.js'
-import { openDB, DB_NAME, PROJECTS_STORE, CLIPS_STORE } from '../three/localdb.js'
+import { openDB, DB_NAME, PROJECTS_STORE, CLIPS_STORE, RECOVERY_STORE } from '../three/localdb.js'
 import { POSE_FORMAT, poseToJSON, readPoseFile, validatePose } from '../three/poses.js'
 
 function deleteDatabase(name) {
@@ -64,11 +64,12 @@ describe('pose files', () => {
 })
 
 describe('shared IndexedDB setup', () => {
-  it('creates the projects and clips stores together at the shared database version', async () => {
+  it('creates the projects, clips and recovery stores together at the shared database version', async () => {
     const db = await openDB()
-    expect(db.version).toBe(3)
+    expect(db.version).toBe(4)
     expect(db.objectStoreNames.contains(PROJECTS_STORE)).toBe(true)
     expect(db.objectStoreNames.contains(CLIPS_STORE)).toBe(true)
+    expect(db.objectStoreNames.contains(RECOVERY_STORE)).toBe(true)
     db.close()
   })
 

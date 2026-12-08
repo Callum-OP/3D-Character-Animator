@@ -8,10 +8,12 @@
 // ---------------------------------------------------------------------------
 
 export const DB_NAME = 'pose-studio'
-export const VERSION = 3
+export const VERSION = 4
 
 export const PROJECTS_STORE = 'recentProjects'
 export const CLIPS_STORE = 'recentClips'
+// Crash recovery: the last unsaved snapshot plus the model/image files it uses (see crashRecovery.js).
+export const RECOVERY_STORE = 'recovery'
 
 export function openDB() {
   return new Promise((resolve, reject) => {
@@ -28,6 +30,9 @@ export function openDB() {
       }
       if (!db.objectStoreNames.contains(CLIPS_STORE)) {
         db.createObjectStore(CLIPS_STORE, { keyPath: 'id' })
+      }
+      if (!db.objectStoreNames.contains(RECOVERY_STORE)) {
+        db.createObjectStore(RECOVERY_STORE) // out-of-line keys: 'snapshot' and 'blob:<id>'
       }
     }
     req.onsuccess = () => resolve(req.result)

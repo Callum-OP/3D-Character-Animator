@@ -282,7 +282,7 @@ import { useStore, captureCharacterRecord } from '../store.js'
 import { releaseFollowersOf, getContentBounds } from './attach.js'
 import { describeMissingFiles, describeBlendConversion } from './modelBundle.js'
 import { clearUndoHistory, pushUndoBatch, runWithoutHistoryCapture } from './undoHistory.js'
-import { markProjectClean, markProjectCleanAfterLoad } from './projectDirty.js'
+import { beginProjectLoad, markProjectClean, markProjectCleanAfterLoad } from './projectDirty.js'
 import { resolveTextureLook, normalizeMaterialLook, TEXTURE_LOOK_DEFAULT } from './textureLookOptions.js'
 import { withExportSafeMaterials } from './materialUserData.js'
 import { bakeRigSource } from './rigSource.js'
@@ -4253,6 +4253,15 @@ async function restoreCharacterRecord(c, { addNew, legacyAnimData = null, skippe
 // character, props/images, style settings and pose sequence from the saved
 // blobs. Async — models are re-parsed from their blobs.
 export async function applyProjectData(record) {
+  const endLoad = beginProjectLoad()
+  try {
+    return await applyProjectDataNow(record)
+  } finally {
+    endLoad()
+  }
+}
+
+async function applyProjectDataNow(record) {
   if (!record || (record.format !== 'project-v1' && record.format !== 'project-v2')) {
     throw new Error('Not a valid saved project.')
   }
