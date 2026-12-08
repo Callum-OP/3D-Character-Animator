@@ -42,6 +42,6 @@ export function animationClipFromJSON(json) {
 }
 
 export function retargetLibraryPreview(entry, root) {
-  const json = entry.kind === 'body' ? libraryPoseClip(entry.data.bones) : entry.data.clip
+  const json = entry.kind === 'body' ? libraryPoseClip(entry.data.bones, entry.data.positionOffsets, entry.data.rig) : entry.data.clip
   return stripHorizontalRootMotion(retargetLibraryClip(json, entry.data.rig, previewModelFromRoot(root)), root)
 }

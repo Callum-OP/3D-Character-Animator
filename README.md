@@ -22,8 +22,8 @@ mocap retargeting, allows mesh-level edits for accessories and clothing, and add
   hands and feet near their starting positions where possible. **Limit hip movement**
   stops the hips at the limbs' reach; **Let limbs follow** allows further movement,
   bringing hands and feet along when needed. Tick **Lock hip movement** to
-  restore the previous hip Move behaviour. Library poses with
-  hip movement can be reapplied to the same rig, but not retargeted to a different rig.
+  restore the previous hip Move behaviour. Library poses keep their hip movement
+  when applied to a different rig, scaled to that character's hip height.
 - **Mesh editing** — work in Mesh mode to move, rotate, and scale individual
   parts such as eyes, hair, clothing, accessories, and facial features. Each mesh
   part has its own transform controls, reset tools, pivot behaviour, and trackable

@@ -27,7 +27,7 @@ vi.mock('../three/posing.js', () => ({
 vi.mock('../three/scene.js', () => ({ importBVHAuto: vi.fn() }))
 vi.mock('../three/animation.js', () => ({
   poseFromBVHText: vi.fn(), stop: vi.fn(), pause: vi.fn(), exportClipJSON: vi.fn(), addGeneratedClip: vi.fn(), selectClip: vi.fn(),
-  getLibraryRig: vi.fn(() => ({ nodes: [] })), prepareLibraryClip: vi.fn(), retargetLibraryPose: vi.fn(),
+  getLibraryRig: vi.fn(() => ({ nodes: [] })), prepareLibraryClip: vi.fn(), retargetLibraryBodyPose: vi.fn(),
   beginLibraryMapping: vi.fn(), beginBVHTextMapping: vi.fn(),
 }))
 
@@ -109,10 +109,10 @@ describe('body poses', () => {
   it('retargets saved poses before applying the keep-hands filter', async () => {
     const anim = await import('../three/animation.js')
     const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(0.5, 0, 0)).toArray()
-    anim.retargetLibraryPose.mockReturnValue({ 'mixamorig:Spine': q, 'mixamorig:RightHandIndex1': q })
+    anim.retargetLibraryBodyPose.mockReturnValue({ bones: { 'mixamorig:Spine': q, 'mixamorig:RightHandIndex1': q }, positionOffsets: null })
     const rig = { nodes: [] }
     await actions.applyBodyEntry({ source: 'mine', name: 'Lean', data: { bones: { Spine: q }, rig } })
-    expect(anim.retargetLibraryPose).toHaveBeenCalledWith({ Spine: q }, rig)
+    expect(anim.retargetLibraryBodyPose).toHaveBeenCalledWith({ Spine: q }, null, rig, {})
     expect(angle('mixamorig:Spine')).toBeGreaterThan(0.4)
     expect(angle('mixamorig:RightHandIndex1')).toBe(0)
   })
@@ -218,10 +218,10 @@ describe('retargeting by hand', () => {
   it('a saved pose is applied through the edited mapping', async () => {
     const anim = await import('../three/animation.js')
     const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(0.5, 0, 0)).toArray()
-    anim.retargetLibraryPose.mockReturnValue({ 'mixamorig:Spine': q })
+    anim.retargetLibraryBodyPose.mockReturnValue({ bones: { 'mixamorig:Spine': q }, positionOffsets: null })
     const rig = { nodes: [] }
     await actions.applyBodyEntry({ source: 'mine', name: 'Lean', data: { bones: { Spine: q }, rig } }, { slots })
-    expect(anim.retargetLibraryPose).toHaveBeenLastCalledWith({ Spine: q }, rig, { slots })
+    expect(anim.retargetLibraryBodyPose).toHaveBeenLastCalledWith({ Spine: q }, null, rig, { slots })
     expect(angle('mixamorig:Spine')).toBeGreaterThan(0.4)
   })
 

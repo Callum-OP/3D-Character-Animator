@@ -711,17 +711,33 @@ export function prepareLibraryClip(json, rig, options = {}) {
 }
 
 export function retargetLibraryPose(bones, rig, options = {}) {
+  return retargetLibraryBodyPose(bones, null, rig, options).bones
+}
+
+// A saved body pose and its hip move (`positionOffsets`, by bone name, relative to rest) on this character. The hip move
+// is scaled to this character's hip height and turned to the way it faces, like a retargeted clip's hip travel.
+// Resolves with { bones, positionOffsets }; positionOffsets is null when none were given, and holds only the mapped hip.
+export function retargetLibraryBodyPose(bones, positionOffsets, rig, options = {}) {
   return withLibraryRest((model) => {
-    if (!options.slots && libraryRigsMatch(rig, captureLibraryRig(model))) return { ...bones }
-    const clip = retargetLibraryClip(libraryPoseClip(bones), rig, model, options.slots || null)
+    if (!options.slots && libraryRigsMatch(rig, captureLibraryRig(model))) {
+      return { bones: { ...bones }, positionOffsets: positionOffsets ? { ...positionOffsets } : null }
+    }
+    const clip = retargetLibraryClip(libraryPoseClip(bones, positionOffsets, rig), rig, model, options.slots || null)
     const result = {}
+    const offsets = positionOffsets ? {} : null
     for (const track of clip.tracks) {
-      const match = /^(.+)\.quaternion$/.exec(track.name)
+      const match = /^(.+)\.(quaternion|position)$/.exec(track.name)
       if (!match) continue
       const bone = model.bones.find((item) => item.name === match[1] || item.uuid === match[1])
-      if (bone) result[bone.name] = Array.from(track.values.slice(0, 4))
+      if (!bone) continue
+      if (match[2] === 'quaternion') result[bone.name] = Array.from(track.values.slice(0, 4))
+      else if (offsets) {
+        // withLibraryRest has the character at rest, so the bone's own position is its rest position
+        const offset = new THREE.Vector3().fromArray(track.values, 0).sub(bone.position).toArray()
+        if (offset.some((value) => Math.abs(value) > 1e-6)) offsets[bone.name] = offset
+      }
     }
-    return result
+    return { bones: result, positionOffsets: offsets }
   })
 }
 

@@ -12,7 +12,7 @@ import {
 import { POSE_FORMAT } from './poses.js'
 import {
   poseFromBVHText, pause as pauseAnimation, exportClipJSON, addGeneratedClip, selectClip,
-  getLibraryRig, prepareLibraryClip, retargetLibraryPose, beginLibraryMapping, beginBVHTextMapping,
+  getLibraryRig, prepareLibraryClip, retargetLibraryBodyPose, beginLibraryMapping, beginBVHTextMapping,
 } from './animation.js'
 import { importBVHAuto } from './scene.js'
 import {
@@ -32,7 +32,6 @@ import { animationThumbFromClipJSON, bodyThumb, handThumbFromBones } from './pos
 import { entryBVHText, entryPoseText, isBVHEntry } from './poseLibraryFiles.js'
 import { bvhInfo } from './bvhText.js'
 import { cleanTypeName, putEntry } from './poseLibraryStore.js'
-import { libraryRigsMatch } from './libraryRetarget.js'
 
 // ---------------------------------------------------------------------------
 // What the Pose Library does to the character: apply a saved or preset pose / hand pose / clip, and save what is on
@@ -113,23 +112,20 @@ export async function applyBodyEntry(entry, { keepHands = true, slots = null } =
   let bones
   let positionOffsets
   const fromBVH = isBVHEntry(entry)
-  if (!fromBVH && entry.data.positionOffsets) {
-    const sameRig = !slots && libraryRigsMatch(entry.data.rig, getLibraryRig())
-    if (!sameRig && Object.keys(entry.data.positionOffsets).length) {
-      throw new Error('This pose contains hip movement and can only be applied to its original rig.')
-    }
-    if (sameRig) positionOffsets = entry.data.positionOffsets
-  }
   if (fromBVH) {
     const text = await entryPoseText(entry)
     bones = await poseFromBVHText(text, entry.name, { slots })
     if (!Object.keys(bones).length) throw new Error(`"${entry.name}" didn't match any of this character's bones.`)
-  } else if (slots) {
-    bones = retargetLibraryPose(entry.data.bones, entry.data.rig, { slots })
+  } else if (slots && !entry.data.rig) {
+    throw new Error('This older library pose has no source rig, so there is nothing to map. Save it again from its original character.')
+  } else if (entry.data.rig) {
+    // The hip move travels with the pose: kept as saved on its own rig, scaled to this character's hips on another.
+    const result = retargetLibraryBodyPose(entry.data.bones, entry.data.positionOffsets || null, entry.data.rig, slots ? { slots } : {})
+    bones = result.bones
+    positionOffsets = result.positionOffsets || undefined
   } else {
-    bones = entry.data.rig
-      ? retargetLibraryPose(entry.data.bones, entry.data.rig)
-      : { ...entry.data.bones }
+    bones = { ...entry.data.bones }
+    positionOffsets = entry.data.positionOffsets
   }
   if (keepHands) {
     for (const name of fingerBoneNames()) delete bones[name]

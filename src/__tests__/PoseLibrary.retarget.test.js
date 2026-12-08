@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import * as THREE from 'three'
+import { libraryPoseClip } from '../three/libraryRetarget.js'
 import {
   beginLibraryMapping, clearAnimationModel, getLibraryRig, initAnimation, prepareLibraryClip,
-  retargetLibraryPose, setAnimationModel,
+  retargetLibraryBodyPose, retargetLibraryPose, setAnimationModel,
 } from '../three/animation.js'
 
 function model(names, twist = 0) {
@@ -77,6 +78,41 @@ describe('saved library retargeting', () => {
     const result = retargetLibraryPose(bones, rig)
     expect(new THREE.Quaternion().fromArray(result[targetNames[1]]).angleTo(new THREE.Quaternion())).toBeCloseTo(0.7, 4)
     expect(target.bones[1].quaternion.angleTo(new THREE.Quaternion())).toBeCloseTo(0)
+  })
+
+  it('retargets a pose hip move onto a different rig, scaled to its hip height', () => {
+    const source = model(sourceNames)
+    setAnimationModel(source, 'source')
+    const rig = getLibraryRig()
+    const target = model(targetNames)
+    target.bones[0].position.y = 2 // twice as tall at the hips
+    target.root.updateMatrixWorld(true)
+    setAnimationModel(target, 'target')
+    const bones = Object.fromEntries(source.bones.map((bone) => [bone.name, values(bone.quaternion)]))
+    const result = retargetLibraryBodyPose(bones, { Hips: [0.1, -0.3, 0.05] }, rig)
+    expect(Object.keys(result.positionOffsets)).toEqual([targetNames[0]])
+    const [x, y, z] = result.positionOffsets[targetNames[0]]
+    expect(x).toBeCloseTo(0.2, 4)
+    expect(y).toBeCloseTo(-0.6, 4)
+    expect(z).toBeCloseTo(0.1, 4)
+    expect(target.bones[0].position.y).toBeCloseTo(2) // the character is left at rest
+    expect(retargetLibraryBodyPose(bones, null, rig).positionOffsets).toBeNull()
+  })
+
+  it('keeps a pose hip move unchanged on its own rig', () => {
+    const source = model(sourceNames)
+    setAnimationModel(source, 'source')
+    const rig = getLibraryRig()
+    const bones = Object.fromEntries(source.bones.map((bone) => [bone.name, values(bone.quaternion)]))
+    expect(retargetLibraryBodyPose(bones, { Hips: [0.1, 0, 0] }, rig).positionOffsets).toEqual({ Hips: [0.1, 0, 0] })
+  })
+
+  it('writes a pose hip move as a position track at rest plus the offset', () => {
+    const { rig } = fixture()
+    const clip = THREE.AnimationClip.parse(libraryPoseClip({ Hips: [0, 0, 0, 1] }, { Hips: [0.5, 0, 0], Missing: [1, 1, 1] }, rig))
+    const hip = clip.tracks.find((track) => track.name === 'Hips.position')
+    expect(Array.from(hip.values)).toEqual([0.5, 1, 0])
+    expect(clip.tracks.some((track) => track.name === 'Missing.position')).toBe(false)
   })
 
   it('retargets hip translation even when the clip has no rotation tracks', () => {

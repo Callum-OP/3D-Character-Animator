@@ -140,7 +140,17 @@ export function retargetLibraryClip(json, rig, model, slotsOverride = null) {
   return retargetParsed(parsed, model, names, hip, clip.name, { preserveFootRest: true }).clip
 }
 
-export function libraryPoseClip(bones) {
+// A saved body pose as a one-frame clip. `positionOffsets` (a pose's moves away from rest, by bone name, normally just
+// the hip) become position tracks at the source rig's rest position plus the offset, so the hip move is retargeted and
+// exported along with the rotations. Offsets need `rig` for those rest positions; bones it doesn't have are skipped.
+export function libraryPoseClip(bones, positionOffsets = null, rig = null) {
   const tracks = Object.entries(bones).map(([name, value]) => new THREE.QuaternionKeyframeTrack(`${name}.quaternion`, [0], value))
+  if (positionOffsets && Array.isArray(rig?.nodes)) {
+    for (const [name, offset] of Object.entries(positionOffsets)) {
+      const node = rig.nodes.find((item) => item.bone && item.name === name)
+      if (!node || !Array.isArray(offset) || offset.length !== 3) continue
+      tracks.push(new THREE.VectorKeyframeTrack(`${name}.position`, [0], node.position.map((value, i) => value + offset[i])))
+    }
+  }
   return new THREE.AnimationClip('Pose', 0, tracks).toJSON()
 }

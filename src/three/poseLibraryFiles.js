@@ -383,7 +383,7 @@ export async function entryToBVH(entry, { fps = 30 } = {}) {
   const skeleton = restoreSource(entry.data.rig)
   const ids = new Map()
   for (const node of entry.data.rig.nodes) ids.set(node.uuid, node.name)
-  const json = entry.kind === 'animation' ? entry.data.clip : libraryPoseClip(entry.data.bones)
+  const json = entry.kind === 'animation' ? entry.data.clip : libraryPoseClip(entry.data.bones, entry.data.positionOffsets, entry.data.rig)
   const clip = THREE.AnimationClip.parse(json?.clip || json)
   const text = skeletonClipToBVH(skeleton, clip, { fps, ids })
   if (!text) throw new Error('This entry has no skeleton to export.')
