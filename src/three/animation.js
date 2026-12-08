@@ -230,6 +230,11 @@ export function isAnyPlaying() {
 // camera), so only one character's clip can drive them at a time.
 export function updateAnimation(delta) {
   const uiActiveId = activeId
+  // The shared scene cameras / lights can only follow one character's keys at a time. That is the active
+  // character's when it has any; otherwise it falls to the first playing character that does, so keys saved on a
+  // character that isn't selected (e.g. a project reopened with another character active) still play.
+  const cameraDriverId = overlayDriver(uiActiveId, (entry) => entry.editCameras || entry.editCuts)
+  const lightDriverId = overlayDriver(uiActiveId, (entry) => entry.editLights)
   for (const [id, entry] of perChar) {
     if (!entry.mixer) continue
     activeId = id // let the helpers below (which read through the `a` proxy) see this entry
@@ -239,11 +244,13 @@ export function updateAnimation(delta) {
       const t = entry.action.time
       sampleRoot(t) // per-model root motion — safe for every character
       if (entry.editMorphs) sampleMorphTracks(entry.editMorphs, t) // per-model morphs — safe for every character
+      if (id === cameraDriverId) {
+        if (entry.editCameras) sampleCameraTracks(entry.editCameras, t)
+        sampleCuts(t)
+      }
+      if (id === lightDriverId && entry.editLights) sampleLightTracks(entry.editLights, t)
       if (id === uiActiveId) {
         if (entry.editMeshes) sampleMeshTracks(entry.editMeshes, t)
-        if (entry.editCameras) sampleCameraTracks(entry.editCameras, t)
-        if (entry.editLights) sampleLightTracks(entry.editLights, t)
-        sampleCuts(t)
         globalRefs.onTime(t)
       }
     }
@@ -253,6 +260,15 @@ export function updateAnimation(delta) {
     }
   }
   activeId = uiActiveId
+}
+
+function overlayDriver(uiActiveId, hasTracks) {
+  const active = perChar.get(uiActiveId)
+  if (active?.action && hasTracks(active)) return uiActiveId
+  for (const [id, entry] of perChar) {
+    if (entry.action && !entry.action.paused && hasTracks(entry)) return id
+  }
+  return uiActiveId
 }
 
 // Run after IK and simulated mesh updates, immediately before rendering.
