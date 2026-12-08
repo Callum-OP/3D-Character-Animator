@@ -41,7 +41,10 @@ mocap retargeting, allows mesh-level edits for accessories and clothing, and add
   baked into editable keyframes.
 - **Tidy Poses** (Tools menu) — clean up a clip's foot sliding, shaky jitter,
   floor clipping and over-rotated joints, and optionally turn it into a
-  seamless loop. Works on any of the active character's clips (baked,
+  seamless loop. It can also add travel from the footsteps (easing to a stop
+  after the last stride), keep every pose on the ground by its lowest body
+  part with adjustable smoothness, and make the upper or lower body move more
+  subtly or more exaggerated. Works on any of the active character's clips (baked,
   imported, or mocap-retargeted); the source clip is only changed if you
   explicitly choose to replace it. Saving selects the result as the active
   clip so you can play/scrub it immediately from the Animate panel.

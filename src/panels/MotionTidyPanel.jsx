@@ -36,11 +36,18 @@ function defaultSettings() {
     posture: { enabled: false, uprightPct: 0 },
     footPlant: { enabled: false, strength: 1 },
     footLevel: { enabled: false, strength: 1 },
-    grounding: { enabled: false, mode: 'off' },
+    // parts: 'feet' grounds by the feet/toes; 'body' by whichever part is
+    // lowest on each frame (knee, hips, back...). smoothness (strict only)
+    // blurs the per-frame correction so the body glides instead of hopping.
+    grounding: { enabled: false, mode: 'off', parts: 'feet', smoothness: 0 },
     avoidClipping: { enabled: false, strength: 1, radiusFactor: 0.4 },
-    rootMotion: { enabled: false, mode: 'keep', speedMultiplier: 1 },
+    // slowDown: with 'addFromFeet', ease the travel to a stop after the last
+    // stride (and soften sudden drops between strides) instead of gliding
+    // on at full speed. On by default.
+    rootMotion: { enabled: false, mode: 'keep', speedMultiplier: 1, slowDown: true, slowDownSec: 0.35 },
     straightenPath: { enabled: false, strength: 1 },
     subtleMovement: { enabled: false, upperPct: 0, lowerPct: 0 },
+    exaggerateMovement: { enabled: false, upperPct: 0, lowerPct: 0, snap: true },
     // findBest: false means "use the whole clip" (pipeline.js) — the safe
     // default for "make my already-complete clip loop". Turning it on
     // searches for the best internal loop point instead, for turning a
@@ -90,11 +97,13 @@ const ORDER_STEPS = [
   'Smoothing + pop removal',
   'Joint limits (elbows, knees, fingers — natural ranges, no hyperextension)',
   'Posture: optional upright correction on the spine',
+  'Exaggerate movement: wider, snappier upper and/or lower body (before foot contacts are read)',
   'Foot contact detection (used by the two passes below)',
   'Foot planting: anti-slide while a foot is down',
   'Foot levelling: keep the sole flat while planted',
   'Floor and grounding',
-  'Root motion: keep, in place, or add travel from the feet',
+  'Root motion: keep, in place, or add travel from the feet (easing to a stop after the last stride)',
+  'Subtle movement: slower upper and/or lower body',
   '— then, if enabled — Loop construction (find/close the seam, make the root periodic, repeat)',
   '— then, if enabled — Adjustments: mirror, speed, torso/head calming',
 ]
@@ -175,6 +184,16 @@ export default function MotionTidyPanel({ onClose }) {
       patch('footLevel', { enabled: false })
       patch('rootMotion', { enabled: false, mode: 'keep' })
     }
+  }
+  // "Keep every pose on the ground" is sugar over Advanced grounding: strict
+  // mode (every frame), grounded by whichever body part is lowest, with a
+  // smoothness amount so it doesn't hop. Read back from the settings like
+  // Add movement is.
+  const groundPosesOn = settings.grounding.enabled && settings.grounding.mode === 'strict' && settings.grounding.parts === 'body'
+  function toggleGroundPoses(on) {
+    patch('grounding', on
+      ? { enabled: true, mode: 'strict', parts: 'body', smoothness: settings.grounding.smoothness || 0.5 }
+      : { enabled: false, mode: 'off', parts: 'feet' })
   }
   function toggleRemoveMovement(on) {
     patch('rootMotion', on ? { enabled: true, mode: 'inPlace' } : { enabled: false, mode: 'keep' })
@@ -291,10 +310,17 @@ export default function MotionTidyPanel({ onClose }) {
     posture: (p) => p.changed ? 'Posture straightened.' : null,
     footPlant: (p) => p.changed ? 'Foot planting applied (anti-slide).' : null,
     footLevel: (p) => p.changed ? 'Foot levelling applied.' : null,
-    grounding: (p) => p.changed ? (p.framesLifted != null ? `Grounding: lifted ${p.framesLifted} frame${p.framesLifted === 1 ? '' : 's'} that dipped below the floor.` : 'Grounding offset applied.') : null,
-    rootMotion: (p) => p.changed ? `Root motion: ${p.mode === 'inPlace' ? 'moved in place' : 'travel added from the feet'}.` : null,
+    grounding: (p) => {
+      if (!p.changed) return null
+      if (p.framesLifted == null) return 'Grounding offset applied.'
+      const frames = `${p.framesLifted} frame${p.framesLifted === 1 ? '' : 's'}`
+      if (p.mode === 'strict') return `Grounding: put ${frames} on the floor by their lowest ${p.parts === 'body' ? 'body part' : 'foot'}${p.smoothness ? `, smoothed ${Math.round(p.smoothness * 100)}%` : ''}.`
+      return `Grounding: lifted ${frames} that dipped below the floor.`
+    },
+    rootMotion: (p) => p.changed ? `Root motion: ${p.mode === 'inPlace' ? 'moved in place' : `travel added from the feet${p.slowDown ? ', easing to a stop after the last stride' : ''}`}.` : null,
     straightenPath: (p) => p.changed ? 'Path straightened to the character\'s own facing direction.' : null,
     subtleMovement: (p) => p.changed ? 'Upper and/or lower body movement slowed down.' : null,
+    exaggerateMovement: (p) => p.changed ? `Exaggerated ${[p.upperPct && 'upper', p.lowerPct && 'lower'].filter(Boolean).join(' and ')} body movement.` : null,
     avoidClipping: (p) => p.changed ? `Avoided clipping: nudged ${p.sides?.join(' and ')} hand${p.sides?.length === 1 ? '' : 's'} clear of the body on ${p.framesChanged} frame${p.framesChanged === 1 ? '' : 's'}.` : null,
     loopRoot: (p) => p.changed ? 'Loop seam closed and the root made periodic.' : null,
     mirror: () => 'Mirrored left/right.',
@@ -356,6 +382,26 @@ export default function MotionTidyPanel({ onClose }) {
                   <input type="checkbox" checked={addMovementOn} disabled={running} onChange={(e) => toggleAddMovement(e.target.checked)} />
                   <span><strong>Add movement</strong><small>Off by default. Turn this on for a clip that walks (or moves its feet) on the spot with little or no travel — it works out realistic forward movement from the footsteps themselves. Combined with the loop above, the travel carries over each time it repeats instead of being flattened out.</small></span>
                 </label>
+                {addMovementOn && (
+                  <div className="mt-sub-options">
+                    <label className="mt-check" title="When the footsteps stop, the body eases to a halt instead of gliding on at walking speed until the clip ends. Also softens any sudden drop in speed between strides. Speeding up is never delayed.">
+                      <input type="checkbox" checked={settings.rootMotion.slowDown !== false} disabled={running}
+                        onChange={(e) => patch('rootMotion', { slowDown: e.target.checked })} />
+                      <span>Slow down after a stride ends</span>
+                    </label>
+                    {settings.rootMotion.slowDown !== false && (
+                      <label className="slider-row" title="How long the body takes to come to a stop once the stepping ends — shorter is a sharp stop, longer carries more momentum.">
+                        <span className="slider-label">Slow-down time</span>
+                        <input type="range" min="0.1" max="1.5" step="0.05" value={settings.rootMotion.slowDownSec ?? 0.35} disabled={running}
+                          onChange={(e) => patch('rootMotion', { slowDownSec: +e.target.value })} />
+                        <EditableValue value={settings.rootMotion.slowDownSec ?? 0.35} min={0.1} max={1.5} disabled={running}
+                          onChange={(v) => patch('rootMotion', { slowDownSec: v })}
+                          format={(v) => v.toFixed(2) + 's'} toInput={(v) => +v.toFixed(2)} fromInput={(v) => v}
+                          label="Slow-down time" />
+                      </label>
+                    )}
+                  </div>
+                )}
                 <label className="mt-toggle-row" title="The opposite of Add movement: drops any existing forward/sideways travel so the clip plays on the spot, keeping only the up-and-down bob.">
                   <input type="checkbox" checked={removeMovementOn} disabled={running} onChange={(e) => toggleRemoveMovement(e.target.checked)} />
                   <span><strong>Remove movement</strong><small>Off by default. Turn this on if the clip already travels and you want it to stay in one spot instead — the character's own footwork is untouched.</small></span>
@@ -397,6 +443,61 @@ export default function MotionTidyPanel({ onClose }) {
               )}
             </div>
 
+            <div className="mt-card">
+              <label className="mt-toggle" title="Moves the character up or down on every frame so its lowest body part — a foot when standing, a knee when kneeling, the hips or back when sitting or lying — always touches the floor. Same idea as grounding a clip in the Animate panel, but with a smoothness control so it doesn't hop whenever a different part becomes the lowest.">
+                <input type="checkbox" checked={groundPosesOn} disabled={running} onChange={(e) => toggleGroundPoses(e.target.checked)} />
+                <span><strong>Keep every pose on the ground</strong><small>Off by default. Turn this on so the character is always touching the floor by whichever part is lowest — useful for floor work, crawls, sits and get-ups, not just standing clips. Turn it off for jumps.</small></span>
+              </label>
+              {groundPosesOn && (
+                <div style={{ marginTop: 10 }}>
+                  <label className="slider-row" title="0 snaps every frame exactly onto the floor (can hop when the lowest part changes). Higher values glide between those corrections — smoother, but a contact may hover or dip very slightly while it catches up.">
+                    <span className="slider-label">Smoothness</span>
+                    <input type="range" min="0" max="1" step="0.05" value={settings.grounding.smoothness ?? 0} disabled={running}
+                      onChange={(e) => patch('grounding', { smoothness: +e.target.value })} />
+                    <EditableValue value={settings.grounding.smoothness ?? 0} min={0} max={1} disabled={running}
+                      onChange={(v) => patch('grounding', { smoothness: v })}
+                      format={(v) => Math.round(v * 100) + '%'} toInput={(v) => Math.round(v * 100)} fromInput={(v) => v / 100}
+                      label="Grounding smoothness" />
+                  </label>
+                </div>
+              )}
+            </div>
+
+            <div className="mt-card">
+              <label className="mt-toggle" title="The opposite of Subtle movement: makes the upper body and/or lower body move further and faster, independently — a bigger stride, a broader arm swing, punchier gestures. Each joint swings further either side of where it usually sits, and quick moves get quicker. Joints are still kept inside their natural range.">
+                <input type="checkbox" checked={settings.exaggerateMovement.enabled} disabled={running}
+                  onChange={(e) => patch('exaggerateMovement', { enabled: e.target.checked, upperPct: e.target.checked ? (settings.exaggerateMovement.upperPct || settings.exaggerateMovement.lowerPct || 0.3) : 0, lowerPct: e.target.checked ? settings.exaggerateMovement.lowerPct : 0 })} />
+                <span><strong>Exaggerate movement</strong><small>Off by default. Turn this on to make the arms and/or legs move further and faster — e.g. a bigger, bouncier stride, or broader arm swings — independently of each other.</small></span>
+              </label>
+              {settings.exaggerateMovement.enabled && (
+                <div style={{ marginTop: 10 }}>
+                  <label className="slider-row" title="How much further and faster the torso, head and arms move — 0 leaves them alone, 100% roughly doubles how far they swing.">
+                    <span className="slider-label">Upper body</span>
+                    <input type="range" min="0" max="1" step="0.05" value={settings.exaggerateMovement.upperPct} disabled={running}
+                      onChange={(e) => patch('exaggerateMovement', { upperPct: +e.target.value })} />
+                    <EditableValue value={settings.exaggerateMovement.upperPct} min={0} max={1} disabled={running}
+                      onChange={(v) => patch('exaggerateMovement', { upperPct: v })}
+                      format={(v) => Math.round(v * 100) + '%'} toInput={(v) => Math.round(v * 100)} fromInput={(v) => v / 100}
+                      label="Upper body exaggeration" />
+                  </label>
+                  <label className="slider-row" title="How much further and faster the hips and legs move — 0 leaves them alone, 100% roughly doubles the stride's swing. Pair with Add movement or foot planting so the feet still grip the floor.">
+                    <span className="slider-label">Lower body</span>
+                    <input type="range" min="0" max="1" step="0.05" value={settings.exaggerateMovement.lowerPct} disabled={running}
+                      onChange={(e) => patch('exaggerateMovement', { lowerPct: +e.target.value })} />
+                    <EditableValue value={settings.exaggerateMovement.lowerPct} min={0} max={1} disabled={running}
+                      onChange={(v) => patch('exaggerateMovement', { lowerPct: v })}
+                      format={(v) => Math.round(v * 100) + '%'} toInput={(v) => Math.round(v * 100)} fromInput={(v) => v / 100}
+                      label="Lower body exaggeration" />
+                  </label>
+                  <label className="mt-check" title="Also sharpens quick moves so they land harder, not just wider. Turn off to only widen the range and keep the original timing feel.">
+                    <input type="checkbox" checked={settings.exaggerateMovement.snap !== false} disabled={running}
+                      onChange={(e) => patch('exaggerateMovement', { snap: e.target.checked })} />
+                    <span>Snappier (speed up quick moves too)</span>
+                  </label>
+                </div>
+              )}
+            </div>
+
             <details className="mt-details">
               <summary>Advanced settings</summary>
               <p className="mt-dim">The preset above already sets these sensibly — only change them if you know what you're after. Defaults are safe: an already-clean clip should come out almost unchanged.</p>
@@ -427,6 +528,19 @@ export default function MotionTidyPanel({ onClose }) {
                     <option value="natural">Natural (one offset, keeps its own bob)</option>
                     <option value="strict">Strict (every frame exactly on the floor)</option>
                   </select>
+                </label>
+                <label className="mt-field">Ground by
+                  <select value={settings.grounding.parts || 'feet'} disabled={running || !settings.grounding.enabled || settings.grounding.mode === 'natural'}
+                    onChange={(e) => patch('grounding', { parts: e.target.value })}
+                    title="What counts as touching the floor. 'Feet' is right for standing clips; 'Lowest body part' also grounds knees, hips or the back for kneeling, sitting or lying poses.">
+                    <option value="feet">Feet</option>
+                    <option value="body">Lowest body part</option>
+                  </select>
+                </label>
+                <label className="mt-field">Grounding smoothness
+                  <input type="range" min="0" max="1" step="0.05" value={settings.grounding.smoothness ?? 0} disabled={running || settings.grounding.mode !== 'strict'}
+                    title="Strict mode only: 0 snaps every frame exactly onto the floor; higher values glide between corrections so the body doesn't hop"
+                    onChange={(e) => patch('grounding', { smoothness: +e.target.value })} />
                 </label>
                 <label className="mt-field">Root motion
                   <select value={settings.rootMotion.mode} disabled={running} onChange={(e) => patch('rootMotion', { enabled: e.target.value !== 'keep', mode: e.target.value })}
@@ -522,7 +636,7 @@ export default function MotionTidyPanel({ onClose }) {
               </div>
               <button className="btn secondary" disabled={running} onClick={() => {
                 resetSection('facing'); resetSection('smoothing'); resetSection('jointLimits'); resetSection('naturalHands'); resetSection('posture')
-                resetSection('footPlant'); resetSection('footLevel'); resetSection('grounding'); resetSection('rootMotion'); resetSection('straightenPath'); resetSection('subtleMovement'); resetSection('avoidClipping')
+                resetSection('footPlant'); resetSection('footLevel'); resetSection('grounding'); resetSection('rootMotion'); resetSection('straightenPath'); resetSection('subtleMovement'); resetSection('exaggerateMovement'); resetSection('avoidClipping')
               }}>Reset clean-up settings</button>
 
               <p className="mt-subhead">Loop (only used when "Make this a seamless loop" above is on)</p>
@@ -633,7 +747,7 @@ export default function MotionTidyPanel({ onClose }) {
                   </label>
                 </div>
               )}
-              <p className="mt-dim">Symmetrise, limb exaggeration, trim/reverse/hold and ease-in/out aren't wired up yet — see README.</p>
+              <p className="mt-dim">Symmetrise, trim/reverse/hold and ease-in/out aren't wired up yet — see README.</p>
 
               <p className="mt-subhead">Other</p>
               <div className="mt-grid">

@@ -3,7 +3,7 @@ import * as THREE from 'three'
 import { buildSkeleton } from '../three/motionTidy/skeleton.js'
 import { facingYawSeries, detectFloorY, detectFootContacts } from '../three/motionTidy/analysis.js'
 import { worldAtFrame } from '../three/motionTidy/clipData.js'
-import { passCleanup, passFacing, passSmoothing, passPosture, passGrounding, passRootMotion, passStraightenPath, passSubtleMovement } from '../three/motionTidy/tidy.js'
+import { passCleanup, passFacing, passSmoothing, passPosture, passGrounding, passRootMotion, passStraightenPath, passSubtleMovement, passExaggerateMovement } from '../three/motionTidy/tidy.js'
 
 function bone(name, parent, position = { x: 0, y: 0, z: 0 }) {
   const b = { name, parent: parent || null, children: [], quaternion: { x: 0, y: 0, z: 0, w: 1 }, position, isBone: true }
@@ -454,5 +454,151 @@ describe('motionTidy/tidy passSubtleMovement', () => {
     const report = passSubtleMovement(dense, sk, { upperPct: 0, lowerPct: 0 })
     expect(report.changed).toBe(false)
     expect(angleOf(quatAt(dense, 'Spine', 5))).toBeCloseTo(before, 5)
+  })
+})
+
+describe('motionTidy/tidy passRootMotion slow-down after the last stride', () => {
+  // Foot planted (sliding back steadily) for frames 1-5, then lifted for
+  // the rest of the clip — the stepping has stopped.
+  function stopAfterStride(opts) {
+    const sk = buildRig()
+    const count = 20
+    const fps = 10
+    const dense = makeStaticDense(sk, count, fps, { withRoot: true })
+    const footPos = new Float32Array(count * 3)
+    const planted = new Uint8Array(count)
+    let z = 0
+    for (let i = 0; i < count; i++) {
+      planted[i] = i >= 1 && i <= 5 ? 1 : 0
+      if (planted[i]) z -= 0.1
+      footPos[i * 3 + 1] = -0.45; footPos[i * 3 + 2] = z
+    }
+    dense.pos.set('LeftFoot', footPos)
+    passRootMotion(dense, sk, { L: { boneName: 'LeftFoot', planted }, R: null }, { mode: 'addFromFeet', ...opts })
+    return (i) => dense.root.pos[i * 3 + 2]
+  }
+
+  it('eases the body to a stop instead of gliding at full speed to the end', () => {
+    const z = stopAfterStride({ slowDownSec: 0.5 })
+    const strideStep = z(4) - z(3)
+    expect(strideStep).toBeGreaterThan(0)
+    // Decelerating right after the stride ends, never reversing...
+    for (let i = 7; i < 20; i++) {
+      expect(z(i) - z(i - 1)).toBeGreaterThanOrEqual(-1e-6)
+      expect(z(i) - z(i - 1)).toBeLessThanOrEqual(z(i - 1) - z(i - 2) + 1e-6)
+    }
+    // ...and effectively stopped by the end.
+    expect(z(19) - z(18)).toBeLessThan(strideStep * 0.05)
+  })
+
+  it('keeps the old full-speed hold when turned off', () => {
+    const z = stopAfterStride({ slowDown: false })
+    expect(z(19) - z(18)).toBeCloseTo(z(4) - z(3), 5)
+  })
+})
+
+describe('motionTidy/tidy passGrounding by lowest body part, smoothed', () => {
+  it('"body" grounds by whichever bone is lowest, not just the feet', () => {
+    const sk = buildRig()
+    const dense = makeStaticDense(sk, 3, 30, { withRoot: true })
+    // Lying down: rotate the hips 90deg so the body is horizontal; the feet
+    // are no longer the lowest point on their own.
+    const lie = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI / 2)
+    setQuatAllFrames(dense, 'Hips', lie)
+    for (let i = 0; i < 3; i++) dense.root.pos[i * 3 + 1] = 1
+    passGrounding(dense, sk, { mode: 'strict', parts: 'body', groundY: 0 })
+    for (let i = 0; i < 3; i++) {
+      let lowest = Infinity
+      for (const [, w] of worldAtFrame(sk, dense, i)) lowest = Math.min(lowest, w.pos.y)
+      expect(lowest).toBeCloseTo(0, 4)
+    }
+  })
+
+  it('smoothness spreads out the hop when the lowest point suddenly changes', () => {
+    const sk = buildRig()
+    const count = 31
+    const run = (smoothness) => {
+      const dense = makeStaticDense(sk, count, 30, { withRoot: true })
+      // From frame 15 both legs swing up level (a sit/drop), so the lowest
+      // point jumps from the feet to the hips in one frame.
+      const up = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2)
+      for (const leg of ['LeftUpLeg', 'RightUpLeg']) {
+        const arr = dense.quat.get(leg)
+        for (let i = 15; i < count; i++) arr.set([up.x, up.y, up.z, up.w], i * 4)
+      }
+      passGrounding(dense, sk, { mode: 'strict', parts: 'body', groundY: 0, smoothness })
+      let maxJump = 0
+      for (let i = 1; i < count; i++) maxJump = Math.max(maxJump, Math.abs(dense.root.pos[i * 3 + 1] - dense.root.pos[(i - 1) * 3 + 1]))
+      return maxJump
+    }
+    const snapped = run(0), smooth = run(1)
+    expect(snapped).toBeGreaterThan(0.5) // exact grounding drops the body in one frame
+    expect(smooth).toBeLessThan(snapped * 0.3) // smoothed: spread over several frames
+  })
+})
+
+describe('motionTidy/tidy passExaggerateMovement', () => {
+  function angleBetween(a, b) { return 2 * Math.acos(THREE.MathUtils.clamp(Math.abs(a.dot(b)), -1, 1)) }
+  function quatAt(dense, name, i) {
+    const arr = dense.quat.get(name)
+    return new THREE.Quaternion(arr[i * 4], arr[i * 4 + 1], arr[i * 4 + 2], arr[i * 4 + 3])
+  }
+  function setSwing(dense, name, amp) {
+    const arr = dense.quat.get(name)
+    for (let i = 0; i < dense.count; i++) {
+      const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), amp * Math.sin((i / dense.count) * Math.PI * 2))
+      arr.set([q.x, q.y, q.z, q.w], i * 4)
+    }
+  }
+  function range(dense, name) {
+    let max = 0
+    for (let i = 0; i < dense.count; i++) for (let j = i + 1; j < dense.count; j++) max = Math.max(max, angleBetween(quatAt(dense, name, i), quatAt(dense, name, j)))
+    return max
+  }
+
+  it('widens the lower body\'s swing and leaves the upper body alone', () => {
+    const sk = buildRig()
+    const dense = makeStaticDense(sk, 30, 30)
+    setSwing(dense, 'LeftUpLeg', 0.3)
+    setSwing(dense, 'LeftArm', 0.3)
+    const legBefore = range(dense, 'LeftUpLeg'), armBefore = range(dense, 'LeftArm')
+    const report = passExaggerateMovement(dense, sk, { lowerPct: 1, snap: false })
+    expect(report.changed).toBe(true)
+    expect(range(dense, 'LeftUpLeg')).toBeCloseTo(legBefore * 2, 2)
+    expect(range(dense, 'LeftArm')).toBeCloseTo(armBefore, 5)
+  })
+
+  it('exaggerates around the clip\'s average pose, not the rest pose', () => {
+    const sk = buildRig()
+    const dense = makeStaticDense(sk, 30, 30)
+    // Arm held well away from rest the whole time, with a small swing.
+    const arr = dense.quat.get('LeftArm')
+    for (let i = 0; i < dense.count; i++) {
+      const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), 1.0 + 0.1 * Math.sin((i / dense.count) * Math.PI * 2))
+      arr.set([q.x, q.y, q.z, q.w], i * 4)
+    }
+    passExaggerateMovement(dense, sk, { upperPct: 1, snap: false })
+    // The held angle (~1.0) stays put; only the swing around it grows.
+    let sum = 0
+    for (let i = 0; i < dense.count; i++) { const q = quatAt(dense, 'LeftArm', i); sum += 2 * Math.acos(Math.min(1, Math.abs(q.w))) }
+    expect(sum / dense.count).toBeCloseTo(1.0, 1)
+  })
+
+  it('snap makes quick moves faster', () => {
+    const sk = buildRig()
+    const make = () => { const d = makeStaticDense(sk, 30, 30); setSwing(d, 'LeftArm', 0.3); return d }
+    const peakStep = (d) => { let m = 0; for (let i = 1; i < d.count; i++) m = Math.max(m, angleBetween(quatAt(d, 'LeftArm', i), quatAt(d, 'LeftArm', i - 1))); return m }
+    const plain = make(); passExaggerateMovement(plain, sk, { upperPct: 0.5, snap: false })
+    const snappy = make(); passExaggerateMovement(snappy, sk, { upperPct: 0.5, snap: true })
+    expect(peakStep(snappy)).toBeGreaterThan(peakStep(plain))
+  })
+
+  it('is a no-op at 0%', () => {
+    const sk = buildRig()
+    const dense = makeStaticDense(sk, 10, 30)
+    setSwing(dense, 'LeftArm', 0.3)
+    const before = Float32Array.from(dense.quat.get('LeftArm'))
+    expect(passExaggerateMovement(dense, sk, { upperPct: 0, lowerPct: 0 }).changed).toBe(false)
+    expect(dense.quat.get('LeftArm')).toEqual(before)
   })
 })

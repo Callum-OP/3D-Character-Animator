@@ -6,9 +6,9 @@
 // AnimationClip directly, so this stays usable off the main thread later.
 //
 // Order (matches the brief's own section order, with one deliberate swap):
-// cleanup, facing, smoothing, joint limits, natural hands, posture, foot
-// contact detection, root motion, straighten path, subtle movement, foot
-// plant, foot level, grounding, avoid clipping -> protected-frame restore ->
+// cleanup, facing, smoothing, joint limits, natural hands, posture,
+// exaggerate movement, foot contact detection, root motion, straighten path,
+// subtle movement, foot plant, foot level, grounding, avoid clipping -> protected-frame restore ->
 // loop construction -> adjustments (mirror, speed, torso/head calm). Root
 // motion, straighten path and subtle movement all run before foot
 // plant/level/grounding — see the comments at those call sites for why.
@@ -16,7 +16,7 @@
 // clamp already can't overstretch a limb.
 // ---------------------------------------------------------------------------
 import { readClipDense, writeClipTracks } from './clipData.js'
-import { passCleanup, passFacing, passSmoothing, passJointLimits, passNaturalHands, passPosture, passFootPlant, passFootLevel, passGrounding, passRootMotion, passStraightenPath, passSubtleMovement, passAvoidClipping } from './tidy.js'
+import { passCleanup, passFacing, passSmoothing, passJointLimits, passNaturalHands, passPosture, passFootPlant, passFootLevel, passGrounding, passRootMotion, passStraightenPath, passSubtleMovement, passExaggerateMovement, passAvoidClipping } from './tidy.js'
 import { detectFloorY, detectFootContacts } from './analysis.js'
 import { findLoopPoints, closeSeamCrossfade, closeSeamPingPong, normalizeLoopRoot, repeatLoop, removeLoopTravelForBlending, reapplyLoopTravel, detectNaturalPeriodFrames, phaseAverageCycle } from './loop.js'
 import { applySpeed, mirrorDense, passTorsoCalm } from './adjust.js'
@@ -61,6 +61,12 @@ export function runPipeline(clip, skeleton, settings = {}) {
   if (settings.jointLimits?.enabled) push(passJointLimits(dense, skeleton))
   if (settings.naturalHands?.enabled) push(passNaturalHands(dense, skeleton))
   if (settings.posture?.enabled) push(passPosture(dense, skeleton, settings.posture))
+  // Exaggeration runs BEFORE foot-contact detection (unlike subtle
+  // movement): a bigger stride changes where and when each foot lands, so
+  // contacts, "add travel from the feet" and foot planting should all read
+  // the exaggerated legs, not the originals — otherwise the derived travel
+  // would match the old, shorter stride and the feet would slide.
+  if (settings.exaggerateMovement?.enabled) push(passExaggerateMovement(dense, skeleton, settings.exaggerateMovement))
 
   let contacts = null
   const needsContacts = settings.footPlant?.enabled || settings.footLevel?.enabled || settings.rootMotion?.mode === 'addFromFeet'

@@ -35,6 +35,8 @@
 .mt-toggle-row input { margin-top: 3px; }
 .mt-toggle-row span { display: grid; gap: 3px; }
 .mt-toggle-row small { color: var(--text-dim); line-height: 1.4; }
+.mt-sub-options { display: grid; gap: 8px; padding: 0 12px 12px 36px; }
+.mt-sub-options + .mt-toggle-row { border-top: 1px solid var(--panel-border); }
 .mt-subhead { margin: 14px 0 0; font-size: calc(12.5px * var(--ui-text, 1)); font-weight: 600; }
 .mt-subhead:first-of-type { margin-top: 10px; }
 @media (max-width: 600px) {

@@ -250,9 +250,42 @@ export function passPosture(dense, skeleton, opts = {}) {
 
 // ---- 9. Floor and grounding -------------------------------------------------
 
+// Zero-phase Gaussian blur of a scalar series (edges renormalised, so the
+// first/last frames aren't pulled toward zero). sigma is in frames; <= 0
+// returns a plain copy.
+function gaussianSmooth(values, sigma) {
+  const n = values.length
+  const out = new Float64Array(n)
+  if (!(sigma > 0)) { out.set(values); return out }
+  const radius = Math.ceil(sigma * 3)
+  const kernel = new Float64Array(radius * 2 + 1)
+  for (let k = -radius; k <= radius; k++) kernel[k + radius] = Math.exp(-(k * k) / (2 * sigma * sigma))
+  for (let i = 0; i < n; i++) {
+    let sum = 0, wsum = 0
+    for (let k = -radius; k <= radius; k++) {
+      const j = i + k
+      if (j < 0 || j >= n || !Number.isFinite(values[j])) continue
+      const w = kernel[k + radius]
+      sum += values[j] * w; wsum += w
+    }
+    out[i] = wsum > 0 ? sum / wsum : values[i]
+  }
+  return out
+}
+
 // opts.mode: 'off' | 'natural' (one global offset so the lowest point of the
 // whole clip touches the floor) | 'strict' (every frame's lowest point sits
 // exactly on the floor) | 'liftOnly' (only raise frames that dip below it).
+// opts.parts: 'feet' (default — feet/toes decide where the floor is) |
+// 'body' (whichever bone is lowest on that frame: a foot when standing, a
+// knee when kneeling, the hips/spine when sitting or lying down — "ground
+// every pose by whatever part is actually touching the floor").
+// opts.smoothness (0..1, strict only): 0 snaps every frame exactly onto the
+// floor, which can make the body hop up and down whenever the lowest part
+// changes (heel to toe, foot to knee, a stride's foot swap). Higher values
+// blur the per-frame correction over up to ~0.3s so it glides instead —
+// the trade-off being a contact can hover or dip very slightly while the
+// correction catches up.
 export function passGrounding(dense, skeleton, opts = {}) {
   const mode = opts.mode || 'off'
   if (mode === 'off') return { pass: 'grounding', mode, changed: false }
@@ -271,23 +304,34 @@ export function passGrounding(dense, skeleton, opts = {}) {
   // strict / liftOnly need the per-frame lowest point, which depends on the
   // WHOLE pose (not just the root), so walk every frame's FK once.
   const footNames = []
-  for (const side of ['L', 'R']) for (const n of skeleton.chains.legs?.[side] || []) {
-    const slot = skeleton.byName.get(n)?.slot
-    if (slot && (slot.startsWith('foot') || slot.startsWith('toe'))) footNames.push(n)
+  if (opts.parts !== 'body') {
+    for (const side of ['L', 'R']) for (const n of skeleton.chains.legs?.[side] || []) {
+      const slot = skeleton.byName.get(n)?.slot
+      if (slot && (slot.startsWith('foot') || slot.startsWith('toe'))) footNames.push(n)
+    }
   }
   const scanNames = footNames.length ? footNames : skeleton.order
-  let framesLifted = 0
+  const need = new Float64Array(dense.count).fill(NaN)
   for (let i = 0; i < dense.count; i++) {
     const world = worldAtFrame(skeleton, dense, i)
     let lowest = Infinity
     for (const n of scanNames) { const w = world.get(n); if (w && w.pos.y < lowest) lowest = w.pos.y }
-    if (!Number.isFinite(lowest)) continue
-    const need = targetY - lowest
-    if (mode === 'strict' || (mode === 'liftOnly' && need > 0)) {
-      if (Math.abs(need) > 1e-6) { posArr[i * 3 + 1] += need; framesLifted++ }
+    if (Number.isFinite(lowest)) need[i] = targetY - lowest
+  }
+
+  let offsets = need
+  const smoothness = THREE.MathUtils.clamp(opts.smoothness ?? 0, 0, 1)
+  if (mode === 'strict' && smoothness > 0) offsets = gaussianSmooth(need, smoothness * 0.3 * dense.fps / 2)
+
+  let framesLifted = 0
+  for (let i = 0; i < dense.count; i++) {
+    const d = offsets[i]
+    if (!Number.isFinite(d)) continue
+    if (mode === 'strict' || (mode === 'liftOnly' && d > 0)) {
+      if (Math.abs(d) > 1e-6) { posArr[i * 3 + 1] += d; framesLifted++ }
     }
   }
-  return { pass: 'grounding', mode, changed: framesLifted > 0, framesLifted }
+  return { pass: 'grounding', mode, parts: opts.parts === 'body' ? 'body' : 'feet', smoothness: mode === 'strict' ? smoothness : 0, changed: framesLifted > 0, framesLifted }
 }
 
 // ---- 10. Root motion handling ----------------------------------------------
@@ -400,8 +444,24 @@ export function passRootMotion(dense, skeleton, contacts, opts = {}) {
     // going into the gap and the next known speed coming out of it carries
     // the motion through smoothly instead; a gap with no speed on either
     // side (leading/trailing the whole clip) just holds the nearest one.
+    // Slow down after a stride ends (on unless opts.slowDown === false).
+    // Without it, the frames after the LAST planted step have no contact to
+    // read a speed from, so fillGaps holds that step's full speed all the
+    // way to the end of the clip — the body keeps gliding forward at walking
+    // pace after the feet have stopped. Treating that trailing stretch as
+    // "speed 0" and letting a release envelope bring the speed down over
+    // `slowDownSec` instead gives a natural deceleration. The same envelope
+    // also softens any sudden drop in speed between strides (e.g. the last
+    // short braking step), while leaving speed-ups untouched.
+    const slowDown = opts.slowDown !== false
+    let lastPlanted = -1
+    if (slowDown) {
+      for (let i = dense.count - 1; i >= 0; i--) if (hasVelocity[i]) { lastPlanted = i; break }
+      if (lastPlanted >= 0) for (let i = lastPlanted + 1; i < dense.count; i++) { vx[i] = 0; vz[i] = 0; hasVelocity[i] = 1 }
+    }
     fillGaps(vx, hasVelocity)
     fillGaps(vz, hasVelocity)
+    if (slowDown) easeSpeedDrops(vx, vz, dt, Math.max(0.01, opts.slowDownSec ?? 0.35))
     let x = posArr[0], z = posArr[2]
     for (let i = 1; i < dense.count; i++) {
       x += vx[i] * dt * speedMul
@@ -409,9 +469,33 @@ export function passRootMotion(dense, skeleton, contacts, opts = {}) {
       posArr[i * 3] = x
       posArr[i * 3 + 2] = z
     }
-    return { pass: 'rootMotion', mode, changed: true, speedMultiplier: speedMul }
+    return { pass: 'rootMotion', mode, changed: true, speedMultiplier: speedMul, slowDown }
   }
   return { pass: 'rootMotion', mode, changed: false }
+}
+
+// Release-only envelope on a 2D velocity series, in place: the speed may
+// rise instantly (a stride starting keeps its punch) but can only fall at a
+// smooth, momentum-like rate — it covers ~95% of any drop in `timeSec`.
+// While it's coasting down, the direction is held from the last frame that
+// was still moving, so a stop doesn't swing the body sideways.
+function easeSpeedDrops(vx, vz, dt, timeSec) {
+  const alpha = 1 - Math.exp(-dt / (timeSec / 3))
+  let speed = Math.hypot(vx[0], vz[0])
+  let dirX = 0, dirZ = 0
+  if (speed > 1e-9) { dirX = vx[0] / speed; dirZ = vz[0] / speed }
+  for (let i = 1; i < vx.length; i++) {
+    const raw = Math.hypot(vx[i], vz[i])
+    if (raw >= speed) {
+      speed = raw
+      if (raw > 1e-9) { dirX = vx[i] / raw; dirZ = vz[i] / raw }
+      continue
+    }
+    speed += (raw - speed) * alpha
+    // Still moving meaningfully in its own right: follow its heading.
+    if (raw > speed * 0.25 && raw > 1e-9) { dirX = vx[i] / raw; dirZ = vz[i] / raw }
+    vx[i] = dirX * speed; vz[i] = dirZ * speed
+  }
 }
 
 // Torso-only yaw per frame — same convention as analysis.js's
@@ -559,6 +643,111 @@ export function passSubtleMovement(dense, skeleton, opts = {}) {
   for (const name of upperNames) dampBoneSpeed(dense, skeleton, name, upperPct)
   for (const name of lowerNames) dampBoneSpeed(dense, skeleton, name, lowerPct)
   return { pass: 'subtleMovement', changed: true, upperPct, lowerPct }
+}
+
+function upperBodyNames(skeleton) {
+  const out = [...skeleton.spineChain]
+  if (skeleton.neck) out.push(skeleton.neck)
+  if (skeleton.head) out.push(skeleton.head)
+  for (const s of ['L', 'R']) out.push(...(skeleton.chains.arms?.[s] || []))
+  return out
+}
+function lowerBodyNames(skeleton) {
+  const out = []
+  if (skeleton.hips) out.push(skeleton.hips)
+  for (const s of ['L', 'R']) out.push(...(skeleton.chains.legs?.[s] || []))
+  return out
+}
+
+// q raised to the power k (k may be > 1): same axis, k times the angle.
+// The angle is capped just short of a half turn so a big boost can't wrap
+// around and flip to the other side.
+function powQuat(q, k, out = new THREE.Quaternion()) {
+  let { x, y, z, w } = q
+  if (w < 0) { x = -x; y = -y; z = -z; w = -w }
+  const s = Math.hypot(x, y, z)
+  if (s < 1e-9) return out.set(0, 0, 0, 1)
+  const angle = Math.min(2 * Math.atan2(s, w) * k, Math.PI * 0.98)
+  const h = Math.sin(angle / 2) / s
+  return out.set(x * h, y * h, z * h, Math.cos(angle / 2))
+}
+
+// The opposite of dampBoneSpeed: makes one bone move further and faster.
+// Two parts, both scaled by `pct` (0..1):
+//  - Range: every frame's rotation is pushed further away from the bone's
+//    own AVERAGE rotation across the clip (not its rest pose — a rig whose
+//    rest is a T-pose would otherwise fling arms that hang at the sides even
+//    further up). Up to 2x the swing at pct 1, so a leg's stride or an arm's
+//    swing reaches further either side of where it normally sits.
+//  - Snap (opts.snap, default on): the fast detail (what a low-pass filter
+//    would remove) is boosted on top, so quick moves get quicker and land
+//    harder — the speed-up half of "exaggerate". Zero-phase, so nothing
+//    lands on a different frame.
+function exaggerateBone(dense, skeleton, name, pct, snap) {
+  const arr = dense.quat.get(name)
+  if (!arr) return
+  const n = arr.length / 4
+  if (n < 2) return
+  const samples = []
+  for (let i = 0; i < n; i++) samples.push(new THREE.Quaternion(arr[i * 4], arr[i * 4 + 1], arr[i * 4 + 2], arr[i * 4 + 3]))
+  const mean = averageQuats(samples)
+  const meanInv = mean.clone().invert()
+  const gain = 1 + pct
+
+  const q = new THREE.Quaternion(), delta = new THREE.Quaternion()
+  for (let i = 0; i < n; i++) {
+    q.copy(samples[i])
+    delta.copy(meanInv).multiply(q)
+    powQuat(delta, gain, delta)
+    q.copy(mean).multiply(delta)
+    arr[i * 4] = q.x; arr[i * 4 + 1] = q.y; arr[i * 4 + 2] = q.z; arr[i * 4 + 3] = q.w
+  }
+
+  if (snap) {
+    const smoothed = zeroPhaseQuat(arr, n, 1 / dense.fps, { minCutoff: 2.5, beta: 0 })
+    const base = new THREE.Quaternion()
+    const boost = 1 + pct * 0.6
+    for (let i = 0; i < n; i++) {
+      base.set(smoothed[i * 4], smoothed[i * 4 + 1], smoothed[i * 4 + 2], smoothed[i * 4 + 3])
+      q.set(arr[i * 4], arr[i * 4 + 1], arr[i * 4 + 2], arr[i * 4 + 3])
+      delta.copy(base).invert().multiply(q)
+      powQuat(delta, boost, delta)
+      q.copy(base).multiply(delta)
+      arr[i * 4] = q.x; arr[i * 4 + 1] = q.y; arr[i * 4 + 2] = q.z; arr[i * 4 + 3] = q.w
+    }
+  }
+
+  // Keep the result inside the joint's natural range when the rig has
+  // limits registered (a boosted elbow or knee must never bend backwards).
+  const bone = skeleton.byName.get(name)?.bone
+  if (bone) {
+    for (let i = 0; i < n; i++) {
+      q.set(arr[i * 4], arr[i * 4 + 1], arr[i * 4 + 2], arr[i * 4 + 3])
+      if (clampQuaternionForBone(bone, q)) { arr[i * 4] = q.x; arr[i * 4 + 1] = q.y; arr[i * 4 + 2] = q.z; arr[i * 4 + 3] = q.w }
+    }
+  }
+}
+
+// opts.upperPct / opts.lowerPct (0..1 each): the opposite of
+// passSubtleMovement — makes the upper body (spine, neck, head, arms) and/or
+// lower body (hips, legs) move further and faster, independently. E.g. give
+// a walk a bigger, bouncier stride without touching the arms, or make arm
+// gestures broader and punchier while the legs stay as they are.
+// opts.snap (default true): also sharpen quick moves, not just widen them.
+// Runs before foot-contact detection in the pipeline (see pipeline.js), so
+// contacts, travel-from-feet and foot planting all see the bigger stride.
+export function passExaggerateMovement(dense, skeleton, opts = {}) {
+  const upperPct = THREE.MathUtils.clamp(opts.upperPct ?? 0, 0, 1)
+  const lowerPct = THREE.MathUtils.clamp(opts.lowerPct ?? 0, 0, 1)
+  const report = { pass: 'exaggerateMovement', changed: false }
+  if (!upperPct && !lowerPct) return report
+  const upper = upperPct ? upperBodyNames(skeleton) : []
+  const lower = lowerPct ? lowerBodyNames(skeleton) : []
+  if (!upper.length && !lower.length) return { ...report, warning: 'No matching bones found for the selected body half(s).' }
+  const snap = opts.snap !== false
+  for (const name of upper) exaggerateBone(dense, skeleton, name, upperPct, snap)
+  for (const name of lower) exaggerateBone(dense, skeleton, name, lowerPct, snap)
+  return { pass: 'exaggerateMovement', changed: true, upperPct, lowerPct }
 }
 
 // ---- 4. Joint limits --------------------------------------------------------
