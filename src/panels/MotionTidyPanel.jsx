@@ -45,7 +45,9 @@ function defaultSettings() {
     // stride (and soften sudden drops between strides) instead of gliding
     // on at full speed. On by default.
     rootMotion: { enabled: false, mode: 'keep', speedMultiplier: 1, slowDown: true, slowDownSec: 0.35 },
-    straightenPath: { enabled: false, strength: 1 },
+    // direction: 'rest' faces/travels along the rig's own rest-pose (T-pose) forward; 'start' keeps the way the clip starts out.
+    straightenPath: { enabled: false, strength: 1, direction: 'rest' },
+    steadyHead: { enabled: false, strength: 0.6 },
     subtleMovement: { enabled: false, upperPct: 0, lowerPct: 0 },
     exaggerateMovement: { enabled: false, upperPct: 0, lowerPct: 0, snap: true },
     // findBest: false means "use the whole clip" (pipeline.js) — the safe
@@ -224,7 +226,7 @@ export default function MotionTidyPanel({ onClose }) {
       if (!model || !model.bones?.length) throw new Error('Load a character first.')
       const clip = findClip(sourceName)
       if (!clip) throw new Error(`Could not find the clip "${sourceName}".`)
-      const skeleton = buildSkeleton(model.bones)
+      const skeleton = buildSkeleton(model.bones, { loadRest: model.__animRest })
       // No dedicated worker yet (see README) — this at least yields once so
       // the Run click itself paints before the pipeline runs synchronously.
       await new Promise((resolve) => setTimeout(resolve, 0))
@@ -318,7 +320,8 @@ export default function MotionTidyPanel({ onClose }) {
       return `Grounding: lifted ${frames} that dipped below the floor.`
     },
     rootMotion: (p) => p.changed ? `Root motion: ${p.mode === 'inPlace' ? 'moved in place' : `travel added from the feet${p.slowDown ? ', easing to a stop after the last stride' : ''}`}.` : null,
-    straightenPath: (p) => p.changed ? 'Path straightened to the character\'s own facing direction.' : null,
+    straightenPath: (p) => p.changed ? `Movement straightened: turns taken out, facing ${p.direction === 'start' ? 'the way the clip starts' : 'the rig’s rest-pose forward'}, travelling in a straight line${p.axis === 'sideways' ? ' (sideways)' : ''}.` : null,
+    steadyHead: (p) => p.changed ? 'Head steadied to look straight ahead.' : null,
     subtleMovement: (p) => p.changed ? 'Upper and/or lower body movement slowed down.' : null,
     exaggerateMovement: (p) => p.changed ? `Exaggerated ${[p.upperPct && 'upper', p.lowerPct && 'lower'].filter(Boolean).join(' and ')} body movement.` : null,
     avoidClipping: (p) => p.changed ? `Avoided clipping: nudged ${p.sides?.join(' and ')} hand${p.sides?.length === 1 ? '' : 's'} clear of the body on ${p.framesChanged} frame${p.framesChanged === 1 ? '' : 's'}.` : null,
@@ -406,10 +409,31 @@ export default function MotionTidyPanel({ onClose }) {
                   <input type="checkbox" checked={removeMovementOn} disabled={running} onChange={(e) => toggleRemoveMovement(e.target.checked)} />
                   <span><strong>Remove movement</strong><small>Off by default. Turn this on if the clip already travels and you want it to stay in one spot instead — the character's own footwork is untouched.</small></span>
                 </label>
-                <label className="mt-toggle-row" title="Keeps the travel going in a single straight line, in the direction the character is already facing — removes any side-to-side wobble or curve in the path. The legs follow along automatically. Best for a clip that's meant to go straight (a walk, jog, run); skip it for one that's meant to turn. Note: it matches travel to facing, not the other way around, so a performer's natural slight torso twist can show up as a small, consistent sideways lean over a long clip.">
+                <label className="mt-toggle-row" title="Straightens the whole movement: takes out any turning or curve, turns the body to face straight ahead (the way the character faces in its rest / T-pose, unless you choose otherwise), and keeps the travel on one straight line in that direction. The legs follow along automatically, and the natural sway within each stride is kept. Best for a clip that's meant to go straight (a walk, jog, run); skip it for one that's meant to turn.">
                   <input type="checkbox" checked={settings.straightenPath.enabled} disabled={running} onChange={(e) => patch('straightenPath', { enabled: e.target.checked })} />
-                  <span><strong>Straighten path</strong><small>Off by default. Turn this on if the movement (from above, or already in the clip) wavers or curves when it should go straight.</small></span>
+                  <span><strong>Straighten movement</strong><small>Off by default. Turn this on if the movement curves, turns or wavers when it should go straight ahead.</small></span>
                 </label>
+                {settings.straightenPath.enabled && (
+                  <div style={{ marginTop: 6 }}>
+                    <label className="mt-field">Face
+                      <select value={settings.straightenPath.direction || 'rest'} disabled={running}
+                        title="Which way the straightened movement faces and travels"
+                        onChange={(e) => patch('straightenPath', { direction: e.target.value })}>
+                        <option value="rest">Forward (the rig's rest / T-pose direction)</option>
+                        <option value="start">The way the clip starts out facing</option>
+                      </select>
+                    </label>
+                    <label className="slider-row" title="How straight to make it: 0 leaves the movement as it is, 100% is fully straight">
+                      <span className="slider-label">Strength</span>
+                      <input type="range" min="0" max="1" step="0.05" value={settings.straightenPath.strength ?? 1} disabled={running}
+                        onChange={(e) => patch('straightenPath', { strength: +e.target.value })} />
+                      <EditableValue value={settings.straightenPath.strength ?? 1} min={0} max={1} disabled={running}
+                        onChange={(v) => patch('straightenPath', { strength: v })}
+                        format={(v) => Math.round(v * 100) + '%'} toInput={(v) => Math.round(v * 100)} fromInput={(v) => v / 100}
+                        label="Straighten strength" />
+                    </label>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -636,7 +660,7 @@ export default function MotionTidyPanel({ onClose }) {
               </div>
               <button className="btn secondary" disabled={running} onClick={() => {
                 resetSection('facing'); resetSection('smoothing'); resetSection('jointLimits'); resetSection('naturalHands'); resetSection('posture')
-                resetSection('footPlant'); resetSection('footLevel'); resetSection('grounding'); resetSection('rootMotion'); resetSection('straightenPath'); resetSection('subtleMovement'); resetSection('exaggerateMovement'); resetSection('avoidClipping')
+                resetSection('footPlant'); resetSection('footLevel'); resetSection('grounding'); resetSection('rootMotion'); resetSection('straightenPath'); resetSection('steadyHead'); resetSection('subtleMovement'); resetSection('exaggerateMovement'); resetSection('avoidClipping')
               }}>Reset clean-up settings</button>
 
               <p className="mt-subhead">Loop (only used when "Make this a seamless loop" above is on)</p>
@@ -701,6 +725,11 @@ export default function MotionTidyPanel({ onClose }) {
                     onChange={(e) => patch('torsoCalm', { enabled: e.target.checked, spineLeanPct: e.target.checked ? (settings.torsoCalm.spineLeanPct || 0.3) : 0 })} />
                   <span>Torso / head calming</span>
                 </label>
+                <label className="mt-check" title="Turns the head (shared with the neck) toward looking straight ahead, level, in the direction the body is heading: takes out nodding, bobbing turns and a head left looking off to one side">
+                  <input type="checkbox" checked={settings.steadyHead.enabled} disabled={running}
+                    onChange={(e) => patch('steadyHead', { enabled: e.target.checked })} />
+                  <span>Steady head</span>
+                </label>
               </div>
               {settings.speed.enabled && (
                 <div className="mt-grid">
@@ -744,6 +773,15 @@ export default function MotionTidyPanel({ onClose }) {
                     <input type="range" min="0" max="1" step="0.05" value={settings.torsoCalm.headTiltPct} disabled={running}
                       title="How much to reduce how far the head tilts — 0 leaves it alone, 1 removes almost all of it"
                       onChange={(e) => patch('torsoCalm', { headTiltPct: +e.target.value })} />
+                  </label>
+                </div>
+              )}
+              {settings.steadyHead.enabled && (
+                <div className="mt-grid">
+                  <label className="mt-field">Head steadiness
+                    <input type="range" min="0" max="1" step="0.05" value={settings.steadyHead.strength} disabled={running}
+                      title="How much to steady the head — 0 leaves it alone, 1 holds it level and looking straight ahead"
+                      onChange={(e) => patch('steadyHead', { strength: +e.target.value })} />
                   </label>
                 </div>
               )}

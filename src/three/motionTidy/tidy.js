@@ -15,7 +15,7 @@ import * as THREE from 'three'
 import { SMOOTHING, zeroPhaseQuat } from '../poseFinder/motion.js'
 import { clampQuaternionForBone } from '../limits.js'
 import { solveTwoBone } from '../ikpins.js'
-import { detectPops, facingYawSeries, detectFloorY } from './analysis.js'
+import { detectPops, facingYawSeries, detectFloorY, bodyYawAtFrame } from './analysis.js'
 import { worldAtFrame } from './clipData.js'
 
 const UP = new THREE.Vector3(0, 1, 0)
@@ -527,52 +527,199 @@ function torsoYawSeries(skeleton, dense) {
   return out
 }
 
-// Projects the root's horizontal path onto a single straight line in the
-// clip's own (circular-mean) facing direction, removing lateral wobble or
-// curve from an otherwise straight walk/jog/etc. without touching the
-// per-frame PACING — how far it travels on each frame along that line is
-// exactly what it already was, only the sideways component is dropped.
-// Deliberately placed right after passRootMotion and before passFootPlant
-// in the pipeline: footPlant's two-bone IK re-aims each leg to wherever the
-// hip actually is every frame, so straightening the path HERE means the
-// legs automatically follow the new straight line too, with no separate
-// per-limb logic needed.
-//
-// This literally follows the character's own measured facing, which is NOT
-// always the same as its overall travel direction: real gait carries a
-// small natural torso twist relative to straight-ahead (found on a jog
-// clip, where the torso held a steady ~1.5deg average offset from the
-// feet-derived travel direction throughout — normal asymmetry, not noise).
-// Projecting across a long clip's full distance turns even a couple of
-// degrees of that into a visible sideways drift, which is an accepted
-// trade-off here: this is meant to make travel match facing, not the
-// other way around.
+// The skeleton's world pose in the rest / T-pose it was loaded in (no root track): what "forward" means for
+// this rig. skeleton.js keeps the loaded rest when it was given one (loadRestQuat), else the bones' own.
+export function restWorld(skeleton) {
+  const quat = new Map(), pos = new Map()
+  for (const name of skeleton.order) {
+    const info = skeleton.byName.get(name)
+    const q = info.loadRestQuat || info.restQuat
+    const p = info.loadRestPos || info.restPos
+    quat.set(name, Float32Array.of(q.x, q.y, q.z, q.w))
+    pos.set(name, Float32Array.of(p.x, p.y, p.z))
+  }
+  return worldAtFrame(skeleton, { count: 1, quat, pos, root: null }, 0)
+}
+
+// Facing yaw at one frame: the shoulder line when the rig has shoulders (the torso is what "facing" means; legs
+// swing much wider during a stride), else the hips/legs.
+function facingYawOfWorld(skeleton, world) {
+  const hasShoulders = skeleton.bySlot.get('shoulder.L')?.[0] && skeleton.bySlot.get('shoulder.R')?.[0]
+  return (hasShoulders ? torsoYawAtFrame(skeleton, world) : null) ?? bodyYawAtFrame(skeleton, world)
+}
+
+// The rig's own forward in its rest / T-pose (yaw, same convention as everywhere here). 0 (= +Z) if unreadable.
+export function restForwardYaw(skeleton) {
+  return facingYawOfWorld(skeleton, restWorld(skeleton)) ?? 0
+}
+
+// The body's heading per frame with its quick sway (stride twist) averaged out: unwrapped, so a full turn
+// reads as 2*PI rather than jumping back.
+function slowHeadingSeries(dense, skeleton, windowSec) {
+  const hasShoulders = skeleton.bySlot.get('shoulder.L')?.[0] && skeleton.bySlot.get('shoulder.R')?.[0]
+  const series = hasShoulders ? torsoYawSeries(skeleton, dense) : facingYawSeries(skeleton, dense)
+  const win = Math.max(1, Math.round(dense.fps * windowSec))
+  return centeredLocalLinear(unwrapAngles(series), win)
+}
+
+// Like a centred moving average, but fits a straight line over each window and reads it at the frame: the same
+// in the middle of a clip, but a steady turn near the start / end isn't pulled toward the middle's value (a
+// plain average lags there, leaving the first and last frames still part-turned).
+function centeredLocalLinear(series, win) {
+  const n = series.length
+  const h = Math.max(1, (win - 1) >> 1)
+  const out = new Float32Array(n)
+  for (let i = 0; i < n; i++) {
+    const lo = Math.max(0, i - h), hi = Math.min(n - 1, i + h)
+    const c = hi - lo + 1
+    if (c < 3) { out[i] = series[i]; continue }
+    let st = 0, sy = 0
+    for (let k = lo; k <= hi; k++) { st += k; sy += series[k] }
+    const mt = st / c, my = sy / c
+    let num = 0, den = 0
+    for (let k = lo; k <= hi; k++) { num += (k - mt) * (series[k] - my); den += (k - mt) * (k - mt) }
+    out[i] = my + (den ? num / den : 0) * (i - mt)
+  }
+  return out
+}
+
+// Straightens the WHOLE movement, not just the path:
+//  1. Turns are taken out. The body's slow heading (its stride sway averaged over ~1 s) is turned, frame by
+//     frame, to one fixed direction, and the travel is unbent with it: each frame's step is turned by the same
+//     amount, so a walk that curved becomes a straight walk of the same length and pacing.
+//  2. That direction is the rig's own forward in its rest / T-pose (opts.direction 'rest', the default), or
+//     the direction the clip starts out facing ('start').
+//  3. What sideways wobble is left is removed by putting the path on one straight line through the start:
+//     straight ahead (forwards or backwards), or straight sideways for a clip that mostly travels sideways
+//     (a side-step).
+// Quick sway within a stride (hip / torso twist) is kept, it's part of the gait. Runs on the root track if the
+// clip has one, else the hips. Placed before foot planting in the pipeline: footPlant's IK re-aims each leg to
+// wherever the hip ends up, so the legs follow the new straight line with no separate per-limb logic.
+// opts.strength 0..1 blends from the original (0) to fully straight (1).
 export function passStraightenPath(dense, skeleton, opts = {}) {
   const strength = THREE.MathUtils.clamp(opts.strength ?? 1, 0, 1)
   const report = { pass: 'straightenPath', changed: false }
   if (!strength) return report
+  const quatArr = dense.root ? dense.root.quat : dense.quat.get(skeleton.hips)
   const posArr = dense.root ? dense.root.pos : dense.pos.get(skeleton.hips)
-  if (!posArr) return report
+  if (!quatArr && !posArr) return report
+  const n = dense.count
 
-  const hasShoulders = skeleton.bySlot.get('shoulder.L')?.[0] && skeleton.bySlot.get('shoulder.R')?.[0]
-  const series = hasShoulders ? torsoYawSeries(skeleton, dense) : facingYawSeries(skeleton, dense)
-  // Circular mean, not a plain numeric median: yaw wraps across +-PI, and a
-  // character that's mostly facing e.g. 179deg with brief dips to -179deg
-  // would otherwise average to something facing the opposite way entirely.
-  let sx = 0, sz = 0
-  for (const yaw of series) { sx += Math.sin(yaw); sz += Math.cos(yaw) }
-  const len = Math.hypot(sx, sz)
-  if (len < 1e-6) return { ...report, warning: 'No steady facing direction to straighten the path toward.' }
-  const ux = sx / len, uz = sz / len
+  const slow = slowHeadingSeries(dense, skeleton, opts.turnWindowSec ?? 1)
+  const target = (opts.direction || 'rest') === 'start' ? slow[0] : restForwardYaw(skeleton)
+  // Per-frame turn: from where the body is heading to the target, the nearest way round. One whole-turn offset
+  // for the clip (not per frame), so a clip that really does spin round keeps the spin's continuity.
+  const wrap = (a) => a - Math.round(a / (2 * Math.PI)) * 2 * Math.PI
+  let meanHeading = 0
+  for (let i = 0; i < n; i++) meanHeading += slow[i] / n // unwrapped, so a plain mean is fine
+  const base = wrap(target - meanHeading) + meanHeading // target, expressed near the clip's own headings
+  const turn = new Float32Array(n)
+  for (let i = 0; i < n; i++) turn[i] = (base - slow[i]) * strength
 
-  const x0 = posArr[0], z0 = posArr[2]
-  for (let i = 0; i < dense.count; i++) {
-    const dx = posArr[i * 3] - x0, dz = posArr[i * 3 + 2] - z0
-    const along = dx * ux + dz * uz
-    posArr[i * 3] = THREE.MathUtils.lerp(posArr[i * 3], x0 + ux * along, strength)
-    posArr[i * 3 + 2] = THREE.MathUtils.lerp(posArr[i * 3 + 2], z0 + uz * along, strength)
+  // 1. Turn the body.
+  if (quatArr) {
+    const q = new THREE.Quaternion(), d = new THREE.Quaternion()
+    for (let i = 0; i < n; i++) {
+      if (!turn[i]) continue
+      d.setFromAxisAngle(UP, turn[i])
+      q.set(quatArr[i * 4], quatArr[i * 4 + 1], quatArr[i * 4 + 2], quatArr[i * 4 + 3]).premultiply(d)
+      quatArr[i * 4] = q.x; quatArr[i * 4 + 1] = q.y; quatArr[i * 4 + 2] = q.z; quatArr[i * 4 + 3] = q.w
+    }
   }
-  return { pass: 'straightenPath', changed: true }
+
+  if (posArr) {
+    // 2. Unbend the travel: each frame's step turned with the body, then added up again from the start.
+    const x0 = posArr[0], z0 = posArr[2]
+    const px = new Float64Array(n), pz = new Float64Array(n)
+    px[0] = x0; pz[0] = z0
+    for (let i = 1; i < n; i++) {
+      const dx = posArr[i * 3] - posArr[(i - 1) * 3], dz = posArr[i * 3 + 2] - posArr[(i - 1) * 3 + 2]
+      const a = (turn[i] + turn[i - 1]) / 2
+      const c = Math.cos(a), sn = Math.sin(a)
+      px[i] = px[i - 1] + dx * c + dz * sn
+      pz[i] = pz[i - 1] - dx * sn + dz * c
+    }
+    // 3. One straight line: ahead, or sideways when that's mostly how it travels.
+    const facing = base * strength + slow[0] * (1 - strength) // the direction the body now heads
+    let ax = Math.sin(facing), az = Math.cos(facing)
+    const netX = px[n - 1] - x0, netZ = pz[n - 1] - z0
+    report.axis = 'forward'
+    // Sideways only when clearly so (over ~63deg off ahead): a forward walk that drifted is still a forward walk.
+    if (Math.hypot(netX, netZ) > 0.05 && Math.abs(netX * az - netZ * ax) > 2 * Math.abs(netX * ax + netZ * az)) {
+      ;[ax, az] = [az, -ax]
+      report.axis = 'sideways'
+    }
+    for (let i = 0; i < n; i++) {
+      const along = (px[i] - x0) * ax + (pz[i] - z0) * az
+      posArr[i * 3] = THREE.MathUtils.lerp(px[i], x0 + ax * along, strength)
+      posArr[i * 3 + 2] = THREE.MathUtils.lerp(pz[i], z0 + az * along, strength)
+    }
+  }
+  report.changed = true
+  report.direction = (opts.direction || 'rest') === 'start' ? 'start' : 'rest'
+  return report
+}
+
+// Steady head: turns the head (and neck, sharing the turn half-and-half when the head hangs straight off it)
+// toward looking straight ahead, the way it does in the rest / T-pose, in the direction the body is generally
+// heading (its heading averaged over ~1 s, so the head doesn't copy the stride's sway). Takes out nodding, head
+// bob-turns and a head left looking off to one side. opts.strength 0..1: 0 leaves the head alone, 1 holds it
+// fully steady and level.
+export function passSteadyHead(dense, skeleton, opts = {}) {
+  const strength = THREE.MathUtils.clamp(opts.strength ?? 0.6, 0, 1)
+  const report = { pass: 'steadyHead', changed: false }
+  if (!strength) return report
+  const head = skeleton.head
+  const headArr = head && dense.quat.get(head)
+  if (!headArr) return { ...report, warning: 'No head bone found on this rig: Steady head was skipped.' }
+  const headInfo = skeleton.byName.get(head)
+  const neck = skeleton.neck && headInfo.parent === skeleton.neck && dense.quat.get(skeleton.neck) ? skeleton.neck : null
+  const neckArr = neck ? dense.quat.get(neck) : null
+  const neckParent = neck ? skeleton.byName.get(neck).parent : null
+
+  const rest = restWorld(skeleton)
+  const restYaw = facingYawOfWorld(skeleton, rest) ?? 0
+  const restHead = rest.get(head).quat
+  const slow = slowHeadingSeries(dense, skeleton, opts.followSec ?? 1)
+
+  const id = new THREE.Quaternion()
+  const yawQ = new THREE.Quaternion(), target = new THREE.Quaternion(), fix = new THREE.Quaternion()
+  const half = new THREE.Quaternion(), tmp = new THREE.Quaternion(), inv = new THREE.Quaternion()
+  for (let i = 0; i < dense.count; i++) {
+    const world = worldAtFrame(skeleton, dense, i)
+    const headWorld = world.get(head).quat
+    yawQ.setFromAxisAngle(UP, slow[i] - restYaw)
+    target.copy(yawQ).multiply(restHead)
+    // fix: the world turn that takes the head from where it looks to straight ahead, scaled by strength.
+    fix.copy(target).multiply(inv.copy(headWorld).invert())
+    if (fix.w < 0) fix.set(-fix.x, -fix.y, -fix.z, -fix.w)
+    fix.copy(id.clone().slerp(fix, strength))
+
+    let newHeadParentWorld
+    if (neck) {
+      half.copy(id.clone().slerp(fix, 0.5))
+      const neckWorld = half.clone().multiply(world.get(neck).quat)
+      const parentWorld = neckParent ? world.get(neckParent).quat : id
+      tmp.copy(parentWorld).invert().multiply(neckWorld) // neck local
+      neckArr[i * 4] = tmp.x; neckArr[i * 4 + 1] = tmp.y; neckArr[i * 4 + 2] = tmp.z; neckArr[i * 4 + 3] = tmp.w
+      newHeadParentWorld = neckWorld
+    } else {
+      newHeadParentWorld = headInfo.parent ? world.get(headInfo.parent).quat : id
+    }
+    const newHeadWorld = fix.clone().multiply(headWorld)
+    tmp.copy(newHeadParentWorld).invert().multiply(newHeadWorld) // head local
+    headArr[i * 4] = tmp.x; headArr[i * 4 + 1] = tmp.y; headArr[i * 4 + 2] = tmp.z; headArr[i * 4 + 3] = tmp.w
+  }
+  // Keep each track on one hemisphere so later slerp-based passes (smoothing, loop blends) don't flip.
+  for (const arr of [neckArr, headArr]) {
+    if (!arr) continue
+    for (let i = 1; i < dense.count; i++) {
+      const dot = arr[(i - 1) * 4] * arr[i * 4] + arr[(i - 1) * 4 + 1] * arr[i * 4 + 1] + arr[(i - 1) * 4 + 2] * arr[i * 4 + 2] + arr[(i - 1) * 4 + 3] * arr[i * 4 + 3]
+      if (dot < 0) for (let k = 0; k < 4; k++) arr[i * 4 + k] *= -1
+    }
+  }
+  report.changed = true
+  return report
 }
 
 // Slows down one bone's own local rotation — the primitive both

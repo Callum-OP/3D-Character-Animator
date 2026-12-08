@@ -16,7 +16,7 @@
 // clamp already can't overstretch a limb.
 // ---------------------------------------------------------------------------
 import { readClipDense, writeClipTracks } from './clipData.js'
-import { passCleanup, passFacing, passSmoothing, passJointLimits, passNaturalHands, passPosture, passFootPlant, passFootLevel, passGrounding, passRootMotion, passStraightenPath, passSubtleMovement, passExaggerateMovement, passAvoidClipping } from './tidy.js'
+import { passCleanup, passFacing, passSmoothing, passJointLimits, passNaturalHands, passPosture, passFootPlant, passFootLevel, passGrounding, passRootMotion, passStraightenPath, passSteadyHead, passSubtleMovement, passExaggerateMovement, passAvoidClipping } from './tidy.js'
 import { detectFloorY, detectFootContacts } from './analysis.js'
 import { findLoopPoints, closeSeamCrossfade, closeSeamPingPong, normalizeLoopRoot, repeatLoop, removeLoopTravelForBlending, reapplyLoopTravel, detectNaturalPeriodFrames, phaseAverageCycle } from './loop.js'
 import { applySpeed, mirrorDense, passTorsoCalm } from './adjust.js'
@@ -93,6 +93,8 @@ export function runPipeline(clip, skeleton, settings = {}) {
   // foot planting to run afterward so its new, calmer pose is what gets
   // held still, not what gets fought against.
   if (settings.subtleMovement?.enabled) push(passSubtleMovement(dense, skeleton, settings.subtleMovement))
+  // After straightening, so the head looks along the new straight heading.
+  if (settings.steadyHead?.enabled) push(passSteadyHead(dense, skeleton, settings.steadyHead))
   if (settings.footPlant?.enabled) push(passFootPlant(skeleton, dense, contacts, settings.footPlant))
   if (settings.footLevel?.enabled) push(passFootLevel(skeleton, dense, contacts, settings.footLevel))
   if (settings.grounding?.enabled) push(passGrounding(dense, skeleton, { floorY, ...settings.grounding }))

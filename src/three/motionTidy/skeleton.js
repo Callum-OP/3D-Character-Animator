@@ -68,9 +68,13 @@ function pickChain(template, bySlotSide, order) {
 
 /**
  * @param {Array} bones - bone-like objects (name, parent, children, quaternion, position, isBone)
+ * @param {object} [options]
+ * @param {{quats: Map, pos: Map}} [options.loadRest] - the rest / T-pose the character was loaded in, keyed by
+ *   bone (animation.js keeps it on model.__animRest). The bones' live transforms can be mid-animation, so this
+ *   is what "the rig's forward" and "looking straight ahead" are measured from (straighten / steady head).
  * @returns skeleton description used by clipData/analysis/tidy/loop/adjust
  */
-export function buildSkeleton(bones) {
+export function buildSkeleton(bones, { loadRest = null } = {}) {
   const list = (bones || []).filter(Boolean)
   const warnings = []
   if (!list.length) {
@@ -155,6 +159,8 @@ export function buildSkeleton(bones) {
       slot: slotOf(b),
       restQuat: toQuat(b.quaternion),
       restPos: toVec3(b.position),
+      loadRestQuat: loadRest?.quats?.get(b) ? toQuat(loadRest.quats.get(b)) : null,
+      loadRestPos: loadRest?.pos?.get(b) ? toVec3(loadRest.pos.get(b)) : null,
       length: boneLength(b, (b.children || []).find((c) => byNameRaw.has(c?.name))?.name, byNameRaw),
       bone: b, // live reference (THREE.Bone) — needed by IK/limit passes that must drive real world matrices
     })
