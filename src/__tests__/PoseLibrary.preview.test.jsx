@@ -16,6 +16,7 @@ vi.mock('three', async (importOriginal) => {
       setSize() {}
       render(...args) { preview.render(...args) }
       dispose() {}
+      forceContextLoss() {}
     },
   }
 })

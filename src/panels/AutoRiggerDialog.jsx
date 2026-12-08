@@ -110,6 +110,7 @@ function Dialog({ onClose }) {
         l?.material.dispose()
       }
       renderer.dispose()
+      renderer.forceContextLoss() // free the preview's WebGL context now, not at the next GC
       three.current = null
     }
   }, [])

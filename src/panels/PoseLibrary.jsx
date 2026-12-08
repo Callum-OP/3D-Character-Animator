@@ -306,6 +306,7 @@ function PosePreview({ tab, entry, side, strength, handAdjust, previewVersion })
         }
       })
       renderer.dispose()
+      renderer.forceContextLoss() // free the preview's WebGL context now, not at the next GC
       if (renderer.domElement.parentNode === host) host.removeChild(renderer.domElement)
       previewRef.current = null
     }

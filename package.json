@@ -20,17 +20,7 @@
     "build-store": "npm run electron:clean && npm run electron:build:appx && npm run electron:bundle"
   },
   "dependencies": {
-    "fix-webm-duration": "^1.0.6",
-    "meshoptimizer": "^0.25.0",
-    "mp4-muxer": "^5.2.2",
-    "node-unrar-js": "^2.0.2",
-    "onnxruntime-node": "^1.31.1",
-    "react": "^18.3.1",
-    "react-dom": "^18.3.1",
-    "three": "^0.171.0",
-    "tinyusdz": "^0.9.1",
-    "webm-muxer": "^5.1.4",
-    "zustand": "^5.0.2"
+    "onnxruntime-node": "^1.31.1"
   },
   "devDependencies": {
     "@testing-library/dom": "^10.4.2",
@@ -39,9 +29,19 @@
     "electron": "^44.4.5",
     "electron-builder": "^26.15.3",
     "fake-indexeddb": "^6.2.5",
+    "fix-webm-duration": "^1.0.6",
     "jsdom": "^30.0.1",
+    "meshoptimizer": "^0.25.0",
+    "mp4-muxer": "^5.2.2",
+    "node-unrar-js": "^2.0.2",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "three": "^0.171.0",
+    "tinyusdz": "^0.9.1",
     "vite": "^6.0.7",
-    "vitest": "^4.1.10"
+    "vitest": "^4.1.10",
+    "webm-muxer": "^5.1.4",
+    "zustand": "^5.0.2"
   },
   "main": "electron/main.cjs",
   "build": {
@@ -51,13 +51,25 @@
       "output": "release",
       "buildResources": "build"
     },
+    "afterPack": "scripts/afterPack.cjs",
+    "electronLanguages": [
+      "en-US"
+    ],
     "files": [
       "dist/**/*",
       "electron/**/*",
       "build/icon.png",
       "package.json",
       "!node_modules/onnxruntime-node/bin/napi-v6/linux/**",
-      "!node_modules/onnxruntime-node/bin/napi-v6/darwin/**"
+      "!node_modules/onnxruntime-node/bin/napi-v6/darwin/**",
+      "!electron/autorig/__pycache__/**",
+      "!electron/autorig/benchmark.py",
+      "!electron/autorig/test_thumb.py",
+      "!node_modules/onnxruntime-node/script/**",
+      "!node_modules/onnxruntime-node/lib/**",
+      "!node_modules/onnxruntime-node/README.md",
+      "!**/*.d.ts",
+      "!**/*.map"
     ],
     "asar": true,
     "win": {

@@ -6,8 +6,14 @@ import { entryBVHText, entryPoseText, isBVHEntry } from './poseLibraryFiles.js'
 import { retargetLibraryPreview, retargetPreviewBVH } from './posePreviewRetarget.js'
 
 const SIZE = 192
+// Thumbnails are cached (IndexedDB) after their first render, so the hidden renderer and its character
+// are only needed in short bursts. Free them once the queue has been idle this long; the next uncached
+// thumbnail rebuilds them.
+const IDLE_RELEASE_MS = 20000
 let runtimePromise
 let renderQueue = Promise.resolve()
+let pending = 0
+let idleTimer = null
 
 function normalizeName(name) {
   return String(name || '').replace(/^(mixamorig)?[:_\-.]*/i, '').replace(/[^a-z0-9]/gi, '').toLowerCase()
@@ -208,8 +214,34 @@ async function capture(entry) {
   })
 }
 
+function releaseRuntime() {
+  idleTimer = null
+  if (pending || !runtimePromise) return
+  const released = runtimePromise
+  runtimePromise = undefined
+  released.then((runtime) => {
+    runtime.scene.traverse((object) => {
+      object.geometry?.dispose()
+      const materials = Array.isArray(object.material) ? object.material : object.material ? [object.material] : []
+      for (const material of materials) {
+        for (const value of Object.values(material)) if (value?.isTexture) value.dispose()
+        material.dispose()
+      }
+    })
+    runtime.renderer.dispose()
+    runtime.renderer.forceContextLoss() // give the WebGL context back now rather than whenever it is collected
+  }, () => undefined)
+}
+
 export function renderedPoseThumb(entry) {
+  pending++
+  clearTimeout(idleTimer)
+  idleTimer = null
   const next = renderQueue.then(() => capture(entry), () => capture(entry))
   renderQueue = next.catch(() => undefined)
+  next.catch(() => undefined).then(() => {
+    pending--
+    if (!pending) idleTimer = setTimeout(releaseRuntime, IDLE_RELEASE_MS)
+  })
   return next
 }

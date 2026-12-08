@@ -18,6 +18,7 @@ vi.mock('three', async (importOriginal) => ({
     setSize() {}
     render() {}
     dispose() {}
+    forceContextLoss() {}
   },
 }))
 vi.mock('three/examples/jsm/loaders/GLTFLoader.js', () => ({
