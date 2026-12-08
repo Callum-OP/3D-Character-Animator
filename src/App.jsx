@@ -12,6 +12,7 @@ import ProjectPanel from './panels/ProjectPanel.jsx'
 import ExportPanel from './panels/ExportPanel.jsx'
 import HelpOverlay from './panels/HelpOverlay.jsx'
 import AutoRiggerDialog from './panels/AutoRiggerDialog.jsx'
+import FaceRiggerDialog from './panels/FaceRiggerDialog.jsx'
 import PoseFinderPanel from './panels/PoseFinderPanel.jsx'
 import MotionTidyPanel from './panels/MotionTidyPanel.jsx'
 import CloseGuard from './panels/CloseGuard.jsx'
@@ -197,6 +198,7 @@ function AppInner() {
       <PoseLibrary onOpenPoseFinder={() => setPoseFinderOpen(true)} />
       <HelpOverlay onOpenSettings={() => setSettingsOpen(true)} />
       <AutoRiggerDialog />
+      <FaceRiggerDialog />
       </div>
     </div>
   )

@@ -147,6 +147,7 @@ import {
   suspendSoftCloth,
   resumeSoftCloth,
 } from './softcloth.js'
+import { getFaceRigData, restoreFaceRig } from './faceRig.js'
 import { initPartRig, getPartRigData, restorePartRigs, getPartRigEntries, invalidatePartRigGeometry, updatePartRig, setPartRigBodyFollow } from './partRig.js'
 import { initMeshSymmetry, getSymmetryData, restoreSymmetry, mirrorMeshes } from './meshSymmetry.js'
 import { combineMeshes as combineExportMeshes, describeCombine } from './combineMeshes.js'
@@ -3818,6 +3819,7 @@ export function getSceneData() {
       meshSymmetry: getSymmetryData(state.currentModel),
       partRigs: getPartRigData(state.currentModel),
       partRigBodyFollow: useStore.getState().partRigBodyFollow,
+      faceRig: getFaceRigData(state.currentModel),
       pose: getPose(),
       meshEdits: getMeshEditsData(),
     }
@@ -3847,6 +3849,11 @@ export function applySceneData(json) {
     }
     useStore.getState().setPartRigBodyFollow(!!c.partRigBodyFollow)
     setPartRigBodyFollow(model, !!c.partRigBodyFollow)
+    // Face Rigger shape keys come back before the pose (they are built at the rest pose).
+    if (c.faceRig) {
+      const reason = restoreFaceRig(model, c.faceRig)
+      if (reason) useStore.getState().setLoadNotice(`Could not restore the face rig (${reason}).`)
+    }
     if (c.pose) {
       try {
         applyPose(c.pose)
@@ -4047,6 +4054,7 @@ export function getProjectData() {
       meshSymmetry: getSymmetryData(model),
       partRigs: getPartRigData(model),
       partRigBodyFollow: live.partRigBodyFollow,
+      faceRig: getFaceRigData(model),
       dangleEnabled: live.dangleEnabled,
       dangleChains: live.dangleChains,
       ikEnabled: live.ikEnabled,
@@ -4193,6 +4201,11 @@ async function restoreCharacterRecord(c, { addNew, legacyAnimData = null, skippe
     restorePartRigs(model, c.partRigs, {
       onSkip: (entry) => skippedPartRigs.push({ ...entry, characterName: c.name || model.info.name }),
     })
+  }
+  // Face Rigger shape keys: rebuilt from the saved markers, at the rest pose, before the saved pose goes on.
+  if (c.faceRig) {
+    const reason = restoreFaceRig(model, c.faceRig)
+    if (reason) useStore.getState().setLoadNotice(`Could not restore the face rig of ${c.name || model.info.name} (${reason}).`)
   }
   if (c.pose) {
     try {

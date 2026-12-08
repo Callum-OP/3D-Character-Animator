@@ -1,0 +1,538 @@
+import * as THREE from 'three'
+import { computeFaceShapes, detectFaceMarkers, boxOfPoints, weldGroups, vertexNormals, shapeNamesForSet } from './faceRigMath.js'
+import { pushSceneHistory } from './sceneHistory.js'
+import { FACE_PRESETS, resolveExpression, expressionKeyName } from './faceExpressions.js'
+
+// ---------------------------------------------------------------------------
+// Face Rigger: turns face markers into ARKit-named shape keys on the character's own face mesh(es).
+//
+// The markers and the shapes live in FACE SPACE (see faceRigMath.js): the character's root-local space turned so the
+// face looks down +Z. The face is read at the character's REST pose, so the result does not depend on how it was
+// posed, and a saved rig rebuilds exactly the same way when a project is opened. Shape keys are applied before
+// skinning, so each face-space offset is taken back through that vertex's own skinning transform.
+//
+// What is saved (model.__faceRig.spec, and in projects / scene layouts):
+//   { version, facing, markers, meshIndices, shapeSet, strength, expressions }
+// ---------------------------------------------------------------------------
+
+export const FACE_RIG_VERSION = 1
+// How far the shapes move by default (1 = the full amounts in faceRigMath.js, which read as exaggerated on most faces).
+export const DEFAULT_FACE_STRENGTH = 0.5
+export const FACINGS = [
+  ['+z', 'Front is +Z (glTF / most models)'],
+  ['-z', 'Front is −Z'],
+  ['+x', 'Front is +X'],
+  ['-x', 'Front is −X'],
+]
+const FACING_ANGLE = { '+z': 0, '-z': Math.PI, '+x': -Math.PI / 2, '-x': Math.PI / 2 }
+
+export function facingMatrix(facing = '+z') {
+  return new THREE.Matrix4().makeRotationY(FACING_ANGLE[facing] ?? 0)
+}
+
+// ---- Which meshes / bones make the face ------------------------------------------------------------------
+const bare = (name) => String(name || '').replace(/^.*[:|]/, '').replace(/^mixamorig\d*_?/i, '')
+const NOT_FACE = /hair|hat|helmet|cap\b|hood|eyeball|eye_?ball|cornea|iris|pupil|glass|spectacle|earring|mask|bang|fringe|ponytail/i
+const FACE_EXTRAS = /brow|lash|teeth|tooth|tongue|beard|mustache|moustache|lip|mouth|eyelid/i
+
+export function findHeadBone(model) {
+  const bones = model?.bones || []
+  return (
+    bones.find((b) => /^head$/i.test(bare(b.name))) ||
+    bones.find((b) => /head$/i.test(bare(b.name)) && !/(fore|top|end|front|tip)head$|^head_?(top|end)/i.test(bare(b.name))) ||
+    null
+  )
+}
+
+function headBoneSet(head) {
+  const set = new Set()
+  head?.traverse((o) => {
+    if (o.isBone) set.add(o)
+  })
+  return set
+}
+
+function dominantBone(mesh, i) {
+  const si = mesh.geometry.attributes.skinIndex
+  const sw = mesh.geometry.attributes.skinWeight
+  let best = -1
+  let bw = 0
+  for (let k = 0; k < si.itemSize; k++) {
+    const w = sw.getComponent(i, k)
+    if (w > bw) {
+      bw = w
+      best = si.getComponent(i, k)
+    }
+  }
+  return best >= 0 ? mesh.skeleton.bones[best] : null
+}
+
+// One row per mesh of the character: { index, name, verts, headVerts, likely }.
+export function faceMeshCandidates(model) {
+  const meshes = model?.meshes || []
+  const head = findHeadBone(model)
+  const headSet = headBoneSet(head)
+  model?.root?.updateMatrixWorld(true)
+  const charBox = new THREE.Box3().setFromObject(model.root)
+  const topY = charBox.max.y - (charBox.max.y - charBox.min.y) * 0.16
+  const rows = meshes.map((mesh, index) => {
+    const pos = mesh.geometry?.attributes?.position
+    const verts = pos?.count || 0
+    let headVerts = 0
+    if (verts && head && mesh.isSkinnedMesh && mesh.geometry.attributes.skinIndex && mesh.skeleton) {
+      for (let i = 0; i < verts; i++) if (headSet.has(dominantBone(mesh, i))) headVerts++
+    } else if (verts) {
+      const v = new THREE.Vector3()
+      for (let i = 0; i < verts; i += Math.max(1, Math.floor(verts / 4000))) {
+        v.fromBufferAttribute(pos, i).applyMatrix4(mesh.matrixWorld)
+        if (v.y >= topY) headVerts += Math.max(1, Math.floor(verts / 4000))
+      }
+    }
+    const name = mesh.name || `Part ${index + 1}`
+    return { index, name, verts, headVerts, excluded: NOT_FACE.test(name), extra: FACE_EXTRAS.test(name) }
+  })
+  const main = rows.filter((r) => !r.excluded && r.headVerts > 0).sort((a, b) => b.headVerts - a.headVerts)[0]
+  for (const r of rows) r.likely = !!main && (r === main || (r.extra && !r.excluded && r.headVerts > 0))
+  return rows
+}
+
+// ---- Reading the face at rest -----------------------------------------------------------------------------------
+// Run `fn` with the character's bones at their rest pose, then put them back.
+export function withRestPose(model, fn) {
+  const bones = model?.bones || []
+  const saved = bones.map((b) => [b.quaternion.clone(), b.position.clone(), b.scale.clone()])
+  const rq = model?.__poseRestQuats
+  const rp = model?.__poseRestPositions
+  for (const b of bones) {
+    const q = rq?.get(b)
+    if (q) b.quaternion.copy(q)
+    const p = rp?.get(b)
+    if (p) b.position.copy(p)
+  }
+  model?.root?.updateMatrixWorld(true)
+  try {
+    return fn()
+  } finally {
+    bones.forEach((b, i) => {
+      b.quaternion.copy(saved[i][0])
+      b.position.copy(saved[i][1])
+      b.scale.copy(saved[i][2])
+    })
+    model?.root?.updateMatrixWorld(true)
+  }
+}
+
+// Face-space position of every vertex (no shape keys applied), and each vertex's own linear map from geometry space
+// into face space (3×3, column-major). Call inside withRestPose.
+export function sampleMesh(model, mesh, facing) {
+  const geo = mesh.geometry
+  const pos = geo.attributes.position
+  const n = pos.count
+  const rootInv = new THREE.Matrix4().copy(model.root.matrixWorld).invert()
+  const A = facingMatrix(facing).multiply(rootInv).multiply(mesh.matrixWorld)
+  const points = new Float32Array(n * 3)
+  const lin = new Float32Array(n * 9)
+  const skinned = mesh.isSkinnedMesh && mesh.skeleton && geo.attributes.skinIndex && geo.attributes.skinWeight
+  const a = A.elements
+  const write = (i, e, x, y, z) => {
+    points[i * 3] = e[0] * x + e[4] * y + e[8] * z + e[12]
+    points[i * 3 + 1] = e[1] * x + e[5] * y + e[9] * z + e[13]
+    points[i * 3 + 2] = e[2] * x + e[6] * y + e[10] * z + e[14]
+    const o = i * 9
+    lin[o] = e[0]; lin[o + 1] = e[1]; lin[o + 2] = e[2]
+    lin[o + 3] = e[4]; lin[o + 4] = e[5]; lin[o + 5] = e[6]
+    lin[o + 6] = e[8]; lin[o + 7] = e[9]; lin[o + 8] = e[10]
+  }
+  if (!skinned) {
+    for (let i = 0; i < n; i++) write(i, a, pos.getX(i), pos.getY(i), pos.getZ(i))
+    return { points, lin }
+  }
+  const sk = mesh.skeleton
+  const boneMats = sk.bones.map((b, k) => new THREE.Matrix4().multiplyMatrices(b ? b.matrixWorld : new THREE.Matrix4(), sk.boneInverses[k]).elements)
+  const pre = new THREE.Matrix4().multiplyMatrices(A, mesh.bindMatrixInverse)
+  const bind = mesh.bindMatrix
+  const si = geo.attributes.skinIndex
+  const sw = geo.attributes.skinWeight
+  const S = new THREE.Matrix4()
+  const T = new THREE.Matrix4()
+  for (let i = 0; i < n; i++) {
+    const s = S.elements
+    s.fill(0)
+    let total = 0
+    for (let k = 0; k < si.itemSize; k++) {
+      const w = sw.getComponent(i, k)
+      if (!w) continue
+      const m = boneMats[si.getComponent(i, k)]
+      if (!m) continue
+      total += w
+      for (let j = 0; j < 16; j++) s[j] += w * m[j]
+    }
+    if (total <= 1e-8) {
+      write(i, a, pos.getX(i), pos.getY(i), pos.getZ(i))
+      continue
+    }
+    T.multiplyMatrices(pre, S).multiply(bind)
+    write(i, T.elements, pos.getX(i), pos.getY(i), pos.getZ(i))
+  }
+  return { points, lin }
+}
+
+// Face-space offset → geometry-space offset for vertex i (solves lin · g = d).
+function toGeometry(lin, i, dx, dy, dz, out) {
+  const o = i * 9
+  const a = lin[o], b = lin[o + 3], c = lin[o + 6]
+  const d = lin[o + 1], e = lin[o + 4], f = lin[o + 7]
+  const g = lin[o + 2], h = lin[o + 5], k = lin[o + 8]
+  const det = a * (e * k - f * h) - b * (d * k - f * g) + c * (d * h - e * g)
+  if (Math.abs(det) < 1e-20) {
+    out[0] = out[1] = out[2] = 0
+    return
+  }
+  const inv = 1 / det
+  out[0] = ((e * k - f * h) * dx + (c * h - b * k) * dy + (b * f - c * e) * dz) * inv
+  out[1] = ((f * g - d * k) * dx + (a * k - c * g) * dy + (c * d - a * f) * dz) * inv
+  out[2] = ((d * h - e * g) * dx + (b * g - a * h) * dy + (a * e - b * d) * dz) * inv
+}
+
+// ---- Auto-find ----------------------------------------------------------------------------------------------------
+// Pick the face mesh(es) and place the markers. Returns { meshIndices, markers, axisX, notes }.
+export function autoFindFace(model, facing = '+z', meshIndices = null) {
+  const rows = faceMeshCandidates(model)
+  const chosen = meshIndices?.length ? meshIndices : rows.filter((r) => r.likely).map((r) => r.index)
+  if (!chosen.length) throw new Error('No face mesh found. Tick the mesh that has the face.')
+  const main = chosen.map((i) => rows[i]).sort((x, y) => y.headVerts - x.headVerts || y.verts - x.verts)[0]
+  const mesh = model.meshes[main.index]
+  const head = findHeadBone(model)
+  const headSet = headBoneSet(head)
+  return withRestPose(model, () => {
+    const { points } = sampleMesh(model, mesh, facing)
+    const n = points.length / 3
+    let headBox = null
+    const notes = []
+    if (head && mesh.isSkinnedMesh && mesh.geometry.attributes.skinIndex) {
+      const mask = new Uint8Array(n)
+      let count = 0
+      for (let i = 0; i < n; i++) if (headSet.has(dominantBone(mesh, i))) { mask[i] = 1; count++ }
+      if (count > 30) headBox = boxOfPoints(points, (i) => mask[i] === 1)
+    }
+    if (!headBox) {
+      const all = boxOfPoints(points)
+      const charBox = withCharacterHeight(model, facing)
+      const meshH = all.max[1] - all.min[1]
+      if (charBox && meshH > 0.4 * (charBox.max[1] - charBox.min[1])) {
+        const top = all.max[1] - (charBox.max[1] - charBox.min[1]) * 0.14
+        headBox = boxOfPoints(points, (i) => points[i * 3 + 1] >= top)
+        notes.push('used the top of the mesh as the head')
+      }
+    }
+    const det = detectFaceMarkers(points, { headBox })
+    return { meshIndices: chosen, markers: det.markers, axisX: det.axisX, notes: [...notes, ...det.notes] }
+  })
+}
+
+function withCharacterHeight(model, facing) {
+  const R = facingMatrix(facing)
+  const rootInv = new THREE.Matrix4().copy(model.root.matrixWorld).invert()
+  const box = new THREE.Box3()
+  const v = new THREE.Vector3()
+  for (const mesh of model.meshes || []) {
+    const pos = mesh.geometry?.attributes?.position
+    if (!pos) continue
+    const M = new THREE.Matrix4().multiplyMatrices(R, rootInv).multiply(mesh.matrixWorld)
+    for (let i = 0; i < pos.count; i += Math.max(1, Math.floor(pos.count / 2000))) box.expandByPoint(v.fromBufferAttribute(pos, i).applyMatrix4(M))
+  }
+  return box.isEmpty() ? null : { min: box.min.toArray(), max: box.max.toArray() }
+}
+
+// Face-space copies of the chosen meshes, for the Face Rigger's own preview.
+// Returns { meshes: [{ index, points, geometryIndex }] }.
+export function samplePreview(model, meshIndices, facing) {
+  return withRestPose(model, () =>
+    meshIndices
+      .map((index) => model.meshes[index])
+      .filter(Boolean)
+      .map((mesh) => {
+        const { points } = sampleMesh(model, mesh, facing)
+        return { index: model.meshes.indexOf(mesh), name: mesh.name, points, geometryIndex: triangleIndex(mesh.geometry) }
+      }),
+  )
+}
+
+// The triangle index, or 0, 1, 2 … for a non-indexed mesh (every three vertices make a triangle).
+export function triangleIndex(geo) {
+  if (geo.index) return geo.index.array
+  const n = geo.attributes.position.count
+  const seq = new Uint32Array(n - (n % 3))
+  for (let i = 0; i < seq.length; i++) seq[i] = i
+  return seq
+}
+
+// ---- Adding / removing shape keys ---------------------------------------------------------------------------------
+function materialsOf(mesh) {
+  return Array.isArray(mesh.material) ? mesh.material : [mesh.material]
+}
+
+function appendMorph(mesh, name, delta, normalDelta) {
+  const geo = mesh.geometry
+  const list = geo.morphAttributes.position || []
+  const relative = list.length ? geo.morphTargetsRelative : true
+  if (!list.length) geo.morphTargetsRelative = true
+  const base = geo.attributes.position.array
+  const arr = relative ? delta : Float32Array.from(delta, (v, i) => v + base[i])
+  const attr = new THREE.Float32BufferAttribute(arr, 3)
+  attr.name = name
+  geo.morphAttributes.position = [...list, attr]
+  if (geo.morphAttributes.normal) {
+    const nd = normalDelta || new Float32Array(delta.length)
+    const baseN = geo.attributes.normal?.array
+    const narr = relative || !baseN ? nd : Float32Array.from(nd, (v, i) => v + baseN[i])
+    const nattr = new THREE.Float32BufferAttribute(narr, 3)
+    nattr.name = name
+    geo.morphAttributes.normal = [...geo.morphAttributes.normal, nattr]
+  }
+  if (!mesh.morphTargetInfluences) mesh.morphTargetInfluences = []
+  if (!mesh.morphTargetDictionary) mesh.morphTargetDictionary = {}
+  const idx = geo.morphAttributes.position.length - 1
+  // keep the SAME arrays: animation bindings already hold references to them
+  mesh.morphTargetInfluences[idx] = 0
+  mesh.morphTargetDictionary[name] = idx
+  return idx
+}
+
+function removeMorphs(mesh, names) {
+  const geo = mesh?.geometry
+  const list = geo?.morphAttributes?.position
+  if (!list?.length) return
+  const drop = new Set()
+  list.forEach((attr, i) => {
+    if (names.includes(attr.name)) drop.add(i)
+  })
+  if (!drop.size) return
+  const keep = (arr) => arr.filter((_, i) => !drop.has(i))
+  geo.morphAttributes.position = keep(list)
+  if (geo.morphAttributes.normal) geo.morphAttributes.normal = keep(geo.morphAttributes.normal)
+  const inf = mesh.morphTargetInfluences
+  if (inf) {
+    const kept = keep([...inf])
+    inf.length = 0
+    inf.push(...kept)
+  }
+  const dict = mesh.morphTargetDictionary
+  if (dict) {
+    for (const k of Object.keys(dict)) delete dict[k]
+    geo.morphAttributes.position.forEach((attr, i) => {
+      dict[attr.name || `morph${i}`] = i
+    })
+  }
+  if (!geo.morphAttributes.position.length) {
+    delete geo.morphAttributes.position
+    delete geo.morphAttributes.normal
+  }
+  for (const m of materialsOf(mesh)) if (m) m.needsUpdate = true
+}
+
+export function normalizeFaceRigSpec(spec) {
+  return {
+    version: FACE_RIG_VERSION,
+    facing: FACING_ANGLE[spec?.facing] !== undefined ? spec.facing : '+z',
+    markers: Object.fromEntries(Object.entries(spec?.markers || {}).map(([k, v]) => [k, [...v].map(Number)])),
+    meshIndices: [...new Set((spec?.meshIndices || []).map(Number).filter(Number.isInteger))],
+    shapeSet: spec?.shapeSet === 'essential' ? 'essential' : 'full',
+    strength: Math.min(2, Math.max(0.2, Number(spec?.strength) || DEFAULT_FACE_STRENGTH)),
+    expressions: spec?.expressions !== false, // also add the presets as shape keys
+  }
+}
+
+// Build the face shape keys from `spec` (replacing any this character already has from the Face Rigger).
+// Returns { added: number, meshes: [names], skipped: [shape names the mesh already had] }.
+export function buildFaceRig(model, rawSpec) {
+  const spec = normalizeFaceRigSpec(rawSpec)
+  if (!spec.meshIndices.length) throw new Error('Choose at least one face mesh.')
+  const keptValues = captureRigValues(model)
+  removeFaceRig(model)
+  const names = shapeNamesForSet(spec.shapeSet)
+  const added = []
+  const skipped = new Set()
+  const meshNames = []
+  const sealed = []
+  let innerParts = 0
+  let expressionCount = 0
+  withRestPose(model, () => {
+    for (const meshIndex of spec.meshIndices) {
+      const mesh = model.meshes?.[meshIndex]
+      if (!mesh?.geometry?.attributes?.position) continue
+      const own = mesh.morphTargetDictionary || {}
+      const todo = names.filter((n) => {
+        if (n in own) skipped.add(n)
+        return !(n in own)
+      })
+      if (!todo.length) continue
+      const { points, lin } = sampleMesh(model, mesh, spec.facing)
+      const geo = mesh.geometry
+      const info = {}
+      const shapes = computeFaceShapes(points, spec.markers, { shapes: todo, strength: spec.strength, index: triangleIndex(geo), info })
+      if (info.sealedMouth) sealed.push(mesh.name || `Part ${meshIndex + 1}`)
+      innerParts += info.innerParts || 0
+      const n = points.length / 3
+      const wantNormals = !!geo.morphAttributes.normal
+      const basePos = geo.attributes.position.array
+      const index = triangleIndex(geo)
+      const weld = wantNormals ? weldGroups(basePos) : null
+      const baseNormals = wantNormals ? vertexNormals(basePos, index, weld) : null
+      const g = [0, 0, 0]
+      const start = geo.morphAttributes.position?.length || 0
+      const these = []
+      const made = new Map() // shape name → geometry-space offsets, for the expression keys below
+      for (const name of todo) {
+        const d = shapes[name]
+        if (!d) continue
+        const delta = new Float32Array(n * 3)
+        for (let i = 0; i < n; i++) {
+          const dx = d[i * 3], dy = d[i * 3 + 1], dz = d[i * 3 + 2]
+          if (!dx && !dy && !dz) continue
+          toGeometry(lin, i, dx, dy, dz, g)
+          delta[i * 3] = g[0]
+          delta[i * 3 + 1] = g[1]
+          delta[i * 3 + 2] = g[2]
+        }
+        let nd = null
+        if (wantNormals) {
+          const moved = Float32Array.from(basePos, (v, i) => v + delta[i])
+          const after = vertexNormals(moved, index, weld)
+          nd = Float32Array.from(after, (v, i) => v - baseNormals[i])
+        }
+        appendMorph(mesh, name, delta, nd)
+        these.push(name)
+        made.set(name, delta)
+      }
+      // The presets as shape keys of their own ("Expr Smile" …), mixed from the parts just made, so they show up
+      // with the other shape-key sliders. Only the parts this mesh got count (a separate teeth mesh only has the jaw).
+      if (spec.expressions && made.size) {
+        for (const preset of FACE_PRESETS) {
+          const exprName = expressionKeyName(preset.name)
+          if (exprName in own) continue
+          const { values } = resolveExpression(preset.values, [...made.keys()])
+          if (!values.size) continue
+          const delta = new Float32Array(n * 3)
+          let movedAny = false
+          for (const [part, v] of values) {
+            const d = made.get(part)
+            for (let i = 0; i < d.length; i++) delta[i] += d[i] * v
+            movedAny = true
+          }
+          if (!movedAny) continue
+          let nd = null
+          if (wantNormals) {
+            const moved = Float32Array.from(basePos, (v, i) => v + delta[i])
+            const after = vertexNormals(moved, index, weld)
+            nd = Float32Array.from(after, (v, i) => v - baseNormals[i])
+          }
+          appendMorph(mesh, exprName, delta, nd)
+          these.push(exprName)
+          expressionCount++
+        }
+      }
+      if (these.length) {
+        added.push({ meshIndex, start, names: these })
+        meshNames.push(mesh.name || `Part ${meshIndex + 1}`)
+        for (const m of materialsOf(mesh)) if (m) m.needsUpdate = true
+      }
+    }
+  })
+  model.__faceRig = { spec, added }
+  restoreRigValues(model, keptValues)
+  return { added: added.reduce((s, a) => s + a.names.length, 0), meshes: meshNames, skipped: [...skipped], sealedMouth: sealed, innerParts, expressions: expressionCount }
+}
+
+// Remove the shape keys the Face Rigger added (the model's own shape keys stay).
+export function removeFaceRig(model) {
+  const rig = model?.__faceRig
+  if (!rig) return false
+  for (const { meshIndex, names } of rig.added || []) removeMorphs(model.meshes?.[meshIndex], names)
+  delete model.__faceRig
+  return true
+}
+
+function captureRigValues(model) {
+  const out = []
+  for (const { meshIndex, names } of model?.__faceRig?.added || []) {
+    const mesh = model.meshes?.[meshIndex]
+    for (const name of names) {
+      const idx = mesh?.morphTargetDictionary?.[name]
+      if (idx != null) out.push([meshIndex, name, mesh.morphTargetInfluences[idx] || 0])
+    }
+  }
+  return out
+}
+
+function restoreRigValues(model, values) {
+  for (const [meshIndex, name, v] of values) {
+    const mesh = model.meshes?.[meshIndex]
+    const idx = mesh?.morphTargetDictionary?.[name]
+    if (idx != null) mesh.morphTargetInfluences[idx] = v
+  }
+}
+
+export function getFaceRigSpec(model) {
+  return model?.__faceRig ? JSON.parse(JSON.stringify(model.__faceRig.spec)) : null
+}
+export function hasFaceRig(model) {
+  return !!model?.__faceRig
+}
+export function faceRigShapeNames(model) {
+  return [...new Set((model?.__faceRig?.added || []).flatMap((a) => a.names))]
+}
+
+// ---- Undoable versions (what the dialog uses) ----------------------------------------------------------------------
+export function buildFaceRigUndoable(model, spec, onChange = () => {}) {
+  const before = getFaceRigSpec(model)
+  const result = buildFaceRig(model, spec)
+  const after = getFaceRigSpec(model)
+  pushSceneHistory(
+    () => {
+      if (before) buildFaceRig(model, before)
+      else removeFaceRig(model)
+      onChange()
+    },
+    () => {
+      buildFaceRig(model, after)
+      onChange()
+    },
+  )
+  onChange()
+  return result
+}
+
+export function removeFaceRigUndoable(model, onChange = () => {}) {
+  const before = getFaceRigSpec(model)
+  if (!before) return false
+  removeFaceRig(model)
+  pushSceneHistory(
+    () => {
+      buildFaceRig(model, before)
+      onChange()
+    },
+    () => {
+      removeFaceRig(model)
+      onChange()
+    },
+  )
+  onChange()
+  return true
+}
+
+// ---- Saving with projects / scene layouts --------------------------------------------------------------------------
+export function getFaceRigData(model) {
+  return getFaceRigSpec(model)
+}
+
+// Rebuild a saved face rig. Returns null when it worked, or a reason it could not.
+export function restoreFaceRig(model, data) {
+  if (!data) return null
+  try {
+    const res = buildFaceRig(model, data)
+    return res.added ? null : 'no face shape keys could be made'
+  } catch (err) {
+    return err?.message || String(err)
+  }
+}

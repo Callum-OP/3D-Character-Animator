@@ -21,6 +21,9 @@ import {
 } from '../three/poseThumb.js'
 import { animationClipFromJSON, retargetLibraryPreview, retargetPreviewBVH } from '../three/posePreviewRetarget.js'
 import HandPoseSection from './HandPoseSection.jsx'
+import FaceThumb from './FaceThumb.jsx'
+import { facePresetEntries } from '../three/faceExpressions.js'
+import { applyFaceEntry, saveCurrentFace } from '../three/faceActions.js'
 import RetargetEditor from './RetargetEditor.jsx'
 import { useRowMenu } from './rowMenu.jsx'
 import { useFloatingPanel } from './useFloatingPanel.js'
@@ -29,11 +32,12 @@ import { confirmDialog } from '../dialogs.js'
 import { setClipMovementRemoved } from '../three/clipMovement.js'
 import CloseIcon from './CloseIcon.jsx'
 
-const TABS = [['body', 'Body'], ['hand', 'Hand'], ['animation', 'Animation']]
+const TABS = [['body', 'Body'], ['hand', 'Hand'], ['face', 'Face'], ['animation', 'Animation']]
 const EMPTY = {
   body: 'No body presets yet. Drop .bvh files into src/poseLibrary/body/ and rebuild, or save your own from the Pose panel.',
   hand: 'No hand presets yet. Drop .bvh files into src/poseLibrary/hand/ and rebuild, or save a hand from the Pose panel.',
   animation: 'No animation presets yet. Drop .bvh files into src/poseLibrary/animation/ and rebuild, or save a clip from Animate.',
+  face: 'No expressions yet. Set the face with shape keys, then Save current face.',
 }
 
 function Thumb({ thumb, image, animation, hand = false }) {
@@ -444,7 +448,7 @@ function Card({ entry, rendered, onApply, onDelete, onRename, onPreview, onMenu,
   const ref = useRef(null)
   const [editing, setEditing] = useState(false)
   useEffect(() => {
-    if (entry.thumb || entry.source !== 'preset') return undefined
+    if (entry.thumb || entry.source !== 'preset' || entry.kind === 'face') return undefined
     let live = true
     const load = () => presetThumb(entry).then((t) => live && setThumb(t))
     if (typeof IntersectionObserver === 'undefined') { load(); return () => { live = false } }
@@ -455,7 +459,7 @@ function Card({ entry, rendered, onApply, onDelete, onRename, onPreview, onMenu,
   useEffect(() => {
     let live = true
     let objectUrl = null
-    if (!rendered) {
+    if (!rendered || entry.kind === 'face') {
       setImage(null)
       return undefined
     }
@@ -502,7 +506,9 @@ function Card({ entry, rendered, onApply, onDelete, onRename, onPreview, onMenu,
   return (
     <div className="pl-card" ref={ref} onMouseEnter={() => onPreview?.(entry)} onFocus={() => onPreview?.(entry)} onContextMenu={(e) => onMenu?.(e, entry)}>
       <button className="pl-card-main" onClick={() => onApply(entry)} title={`Apply “${entry.name}”`}>
-        <Thumb thumb={thumb} image={image} animation={entry.kind === 'animation'} hand={entry.kind === 'hand'} />
+        {entry.kind === 'face'
+          ? <FaceThumb values={entry.data?.values} className="face-thumb pl-thumb" />
+          : <Thumb thumb={thumb} image={image} animation={entry.kind === 'animation'} hand={entry.kind === 'hand'} />}
         {editing ? (
           <input
             className="pl-rename" autoFocus defaultValue={entry.name}
@@ -548,6 +554,7 @@ export default function PoseLibrary({ onOpenPoseFinder }) {
   const [keepHands, setKeepHands] = useState(false)
   const [side, setSide] = useState('both')
   const [strength, setStrength] = useState(100)
+  const [faceAdd, setFaceAdd] = useState(false)
   const [msg, setMsg] = useState(null)
   const [saveName, setSaveName] = useState('')
   const [manage, setManage] = useState(false)
@@ -594,7 +601,7 @@ export default function PoseLibrary({ onOpenPoseFinder }) {
 
   const items = useMemo(() => {
     if (!tab) return []
-    const presets = listPresets(tab)
+    const presets = tab === 'face' ? facePresetEntries() : listPresets(tab)
     const basics = tab === 'hand' ? BASIC_HANDS.map((b) => ({
       ...b,
       source: 'basic',
@@ -627,6 +634,11 @@ export default function PoseLibrary({ onOpenPoseFinder }) {
       const r = await applyBodyEntry(entry, { keepHands })
       const missing = r.skipped ? `, ${r.skipped} not on this rig${entry.source !== 'preset' && !entry.data?.rig ? '; save it again from the original rig to enable retargeting' : ''}` : ''
       return `Applied “${r.label}” (${r.applied} bones${missing}).`
+    }
+    if (tab === 'face') {
+      const r = applyFaceEntry(entry, { strength: strength / 100, mode: faceAdd ? 'add' : 'replace' })
+      const missing = r.missing.length ? ` ${r.missing.length} of its shape${r.missing.length === 1 ? ' is' : 's are'} not on this character (Tools → Face Rigger can add them).` : ''
+      return `Applied “${entry.name}”.${missing} Key position in Animate keys it.`
     }
     if (tab === 'hand') {
       const r = await applyHandEntry(entry, { side, amount: strength / 100 })
@@ -718,7 +730,7 @@ export default function PoseLibrary({ onOpenPoseFinder }) {
   })
   const addFiles = async (files) => {
     const list = [...(files || [])]
-    if (!list.length || importing) return
+    if (!list.length || importing || tab === 'face') return
     setImporting(true)
     setMsg(`Reading ${list.length === 1 ? list[0].name : `${list.length} files`}…`)
     try {
@@ -768,7 +780,7 @@ export default function PoseLibrary({ onOpenPoseFinder }) {
       </div>
 
       <div className="pl-tools">
-        <input className="pl-search" type="search" placeholder={`Search ${tab} poses…`} value={query} onChange={(e) => setQuery(e.target.value)} />
+        <input className="pl-search" type="search" placeholder={tab === 'face' ? 'Search expressions…' : `Search ${tab} poses…`} value={query} onChange={(e) => setQuery(e.target.value)} />
         <div className="pl-chips">
           {[['all', 'All'], ['presets', 'Presets'], ['mine', 'Mine']].map(([k, l]) => (
             <button key={k} className={'pl-chip' + (source === k ? ' active' : '')} onClick={() => setSource(k)}>{l}</button>
@@ -787,10 +799,17 @@ export default function PoseLibrary({ onOpenPoseFinder }) {
               <input type="checkbox" checked={keepHands} onChange={(e) => setKeepHands(e.target.checked)} /> Keep current hand poses
             </label>
           )}
-          <label className="pl-check" title="Use a rendered example character instead of stick figures. Images are cached locally.">
-            <input type="checkbox" checked={renderedCards} onChange={(e) => setRenderedCards(e.target.checked)} />
-            Rendered cards
-          </label>
+          {tab !== 'face' && (
+            <label className="pl-check" title="Use a rendered example character instead of stick figures. Images are cached locally.">
+              <input type="checkbox" checked={renderedCards} onChange={(e) => setRenderedCards(e.target.checked)} />
+              Rendered cards
+            </label>
+          )}
+          {tab === 'face' && (
+            <label className="pl-check" title="Layer the expression on top of the face's current shape keys instead of replacing them">
+              <input type="checkbox" checked={faceAdd} onChange={(e) => setFaceAdd(e.target.checked)} /> Add on top of the current face
+            </label>
+          )}
           {tab === 'animation' && (
             <label className="pl-check" title="Clips that travel (walking, sliding, vaulting…) keep moving through the scene. Turn off to play them on the spot. This is the same setting as “Remove built-in movement” in Animate.">
               <input type="checkbox" checked={!removeClipMovement} onChange={(e) => setClipMovementRemoved(!e.target.checked)} />
@@ -798,6 +817,13 @@ export default function PoseLibrary({ onOpenPoseFinder }) {
             </label>
           )}
         </div>
+        {tab === 'face' && (
+          <div className="pl-hand-apply">
+            <label className="hand-slider"><span>Strength</span>
+              <input type="range" min="0" max="150" value={strength} onChange={(e) => setStrength(Number(e.target.value))} /><b>{strength}%</b>
+            </label>
+          </div>
+        )}
         {tab === 'hand' && (
           <div className="pl-hand-apply">
             <div className="seg">
@@ -812,6 +838,11 @@ export default function PoseLibrary({ onOpenPoseFinder }) {
         )}
       </div>
 
+      {tab === 'face' ? (
+        <div className="pl-preview pl-face-preview" aria-label="Expression preview">
+          <FaceThumb values={previewEntry?.data?.values} />
+        </div>
+      ) : (
       <PosePreview
         key={tab}
         tab={tab}
@@ -821,6 +852,7 @@ export default function PoseLibrary({ onOpenPoseFinder }) {
         handAdjust={handAdjust}
         previewVersion={previewVersion}
       />
+      )}
 
       {retarget && (
         <RetargetEditor
@@ -882,6 +914,8 @@ export default function PoseLibrary({ onOpenPoseFinder }) {
             <button className="btn" disabled={!hasCharacter} onClick={() => onSave(() => saveCurrentHandPose('R', nameOrUndefined(), saveType))}>Save right hand</button>
           </>
         )}
+        {tab === 'face' && <button className="btn" disabled={!hasCharacter} onClick={() => onSave(() => saveCurrentFace(nameOrUndefined(), saveType))}>Save current face</button>}
+        {tab === 'face' && <button className="btn secondary" onClick={() => useStore.getState().setFaceRiggerOpen(true)} title="Give a character's face shape keys for these expressions">Face Rigger…</button>}
         {tab === 'animation' && <button className="btn" disabled={!activeClipName} title={activeClipName ? '' : 'Pick a clip in Animate first'} onClick={() => onSave(() => saveClipToLibrary(activeClipName, nameOrUndefined(), saveType))}>Save current clip</button>}
         {(tab === 'animation' || tab === 'body') && onOpenPoseFinder && (
           <button
@@ -894,9 +928,11 @@ export default function PoseLibrary({ onOpenPoseFinder }) {
             {tab === 'body' ? 'Make from image…' : 'Make from video…'}
           </button>
         )}
-        <button className="btn secondary" disabled={importing} title={addFilesTitle} onClick={() => addFilesRef.current?.click()}>
-          {importing ? 'Adding…' : 'Add from file…'}
-        </button>
+        {tab !== 'face' && (
+          <button className="btn secondary" disabled={importing} title={addFilesTitle} onClick={() => addFilesRef.current?.click()}>
+            {importing ? 'Adding…' : 'Add from file…'}
+          </button>
+        )}
         <button className={'pl-dots' + (manage ? ' active' : '')} title="More: import / export library" aria-label="More options" aria-pressed={manage} onClick={() => setManage((m) => !m)}>⋯</button>
       </div>
       {newType && (
@@ -933,7 +969,7 @@ export default function PoseLibrary({ onOpenPoseFinder }) {
             <button className="btn secondary" onClick={onExport}>Export library</button>
             <button className="btn secondary" onClick={() => fileRef.current?.click()}>Import library</button>
           </div>
-          {tab !== 'hand' && (
+          {tab !== 'hand' && tab !== 'face' && (
             <>
               <b>BVH files</b>
               <div className="pl-foot">
@@ -952,7 +988,7 @@ export default function PoseLibrary({ onOpenPoseFinder }) {
       )}
       <input ref={fileRef} type="file" accept=".json,application/json" style={{ display: 'none' }} onChange={onImport} />
       <input ref={addFilesRef} type="file" multiple accept={importAccept(tab)} style={{ display: 'none' }} onChange={onAddFiles} data-testid="pl-add-files" />
-      {dropping && <div className="pl-drop-hint">{tab === 'animation' ? 'Drop .bvh or model files to add their animations' : `Drop .bvh files to add them as ${tab} poses`}</div>}
+      {dropping && tab !== 'face' && <div className="pl-drop-hint">{tab === 'animation' ? 'Drop .bvh or model files to add their animations' : `Drop .bvh files to add them as ${tab} poses`}</div>}
       {!isPersistent() && <div className="pl-msg">Browser storage isn’t available, so saved poses will be lost when you close the app. Use Export library to keep them.</div>}
       {msg && <div className="pl-msg">{msg}</div>}
       {rowMenu.element}

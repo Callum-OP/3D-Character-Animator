@@ -223,6 +223,7 @@ export default function TitleBar({ onOpenSettings, onOpenPoseFinder, onOpenMotio
   const captionGap = useCaptionButtonsGap()
   const toggleSidebar = useStore((s) => s.toggleSidebar)
   const setAutoRiggerOpen = useStore((s) => s.setAutoRiggerOpen)
+  const setFaceRiggerOpen = useStore((s) => s.setFaceRiggerOpen)
   const openPoseLibrary = useStore((s) => s.openPoseLibrary)
   const closePoseLibrary = useStore((s) => s.closePoseLibrary)
   const poseLibraryTab = useStore((s) => s.poseLibraryTab)
@@ -1121,6 +1122,11 @@ export default function TitleBar({ onOpenSettings, onOpenPoseFinder, onOpenMotio
                 title="Rig a character…"
                 desc={autoRigAvailable() ? 'Add a skeleton and skin weights to a model' : 'Add a skeleton and skin weights · desktop app + Blender needed'}
                 onClick={() => { setOpenMenu(null); setAutoRiggerOpen(true) }}
+              />
+              <RichItem
+                title="Face Rigger…"
+                desc="Give a face shape keys for expressions (smile, blink, jaw…)"
+                onClick={() => { setOpenMenu(null); setFaceRiggerOpen(true) }}
               />
               <div className="titlebar-dropdown-sep" />
               <div className="titlebar-dropdown-label">Motion</div>

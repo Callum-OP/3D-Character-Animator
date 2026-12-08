@@ -30,6 +30,7 @@ export function importAccept(kind) {
 // ---- Entries that are BVH text (presets and imported files) ------------------------------------------------
 
 export function isBVHEntry(entry) {
+  if (entry?.kind === 'face') return false // face expressions are shape-key values, never BVH
   return entry?.source === 'preset' || typeof entry?.data?.bvh === 'string'
 }
 
@@ -361,6 +362,7 @@ export function skeletonClipToBVH({ root, bones }, clip, { fps = 30, ids = null 
 // Whether an entry can be written out as BVH, and if not, why: { ok, reason }.
 export function exportability(entry) {
   if (!entry) return { ok: false, reason: 'Nothing to export.' }
+  if (entry.kind === 'face') return { ok: false, reason: 'Face expressions are shape-key values, not bone motion, so they cannot be exported as BVH.' }
   if (entry.source === 'basic' || entry.kind === 'hand' && !isBVHEntry(entry)) {
     return { ok: false, reason: 'Hand poses made in the app are stored finger by finger, so they cannot be exported as BVH.' }
   }

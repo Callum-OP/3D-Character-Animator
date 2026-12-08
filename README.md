@@ -24,6 +24,30 @@ mocap retargeting, allows mesh-level edits for accessories and clothing, and add
   bringing hands and feet along when needed. Tick **Lock hip movement** to
   restore the previous hip Move behaviour. Library poses keep their hip movement
   when applied to a different rig, scaled to that character's hip height.
+- **Face Rigger and expressions** — Tools → **Face Rigger…** gives a character's
+  face shape keys for expressions, in the browser as well as the desktop app (no
+  Blender needed). It finds the face mesh (by the head bone, or the top of the
+  model) and places 17 markers (eye centres, upper and lower eyelid edges, eye
+  corners, brows, mouth corners, lips, nose, chin and jaw hinge), which you check and drag in front and side views, with
+  left/right mirroring and undo. You can preview any shape or expression before
+  building. It adds up to 34 shape keys named like Apple ARKit's (`jawOpen`,
+  `mouthSmileLeft`, `eyeBlinkRight`…), built at the rest pose and taken through
+  each vertex's skinning so they move correctly on rigged faces. Each
+  expression preset can also be added as a shape key of its own (`Expr Smile`,
+  `Expr Sad`…), so expressions appear in the shape-key sliders. Lips that touch
+  are told apart by the mesh's connections, so the mouth really opens; teeth and
+  tongue pieces behind the lips follow the jaw as one piece. A smaller essential
+  set uses less memory, and the model's own shape keys are kept. Marker
+  layouts can be saved and reused: on the same model they load exactly, and on
+  another model they are fitted to that face's eyes. The face rig is saved with
+  projects and scene layouts, exported in glTF/GLB, and undoable. The **Face** tab of
+  the Pose Library (and *Face & Expressions* in the Pose panel) has 31 expression
+  presets (happy, sad, angry, surprised, winks, visemes for speech…) with a
+  strength slider, a replace or add-on-top mode, and saving of your own
+  expressions. Presets also work on characters that already have face shape keys
+  named the ARKit, Character Creator, Blender, VRM or VRoid way. **Key position**
+  in Animate keys the face. Eyeball direction (look up/down/left/right) is not
+  generated: that is usually done with eye bones.
 - **Mesh editing** — work in Mesh mode to move, rotate, and scale individual
   parts such as eyes, hair, clothing, accessories, and facial features. Each mesh
   part has its own transform controls, reset tools, pivot behaviour, and trackable
@@ -307,7 +331,7 @@ scripts/                 # itch.io packaging, Electron dev runner, Store bundlin
 ## Possible Future Work
 
 ### Auto Rigger
-The desktop Auto Rigger uses an installed Blender to generate a humanoid skeleton and weights locally. Generated bones have unprefixed names such as `Hips` and `LeftUpLeg`; previously exported models are not renamed. Check the detected markers in both views before rigging; existing skeletons are replaced. Upper-leg weights are separated near the centre seam, thumb tips follow their distal bone when their ownership is clear, and nearby layers receive smoothly blended weights. Skinning cannot guarantee collision-free clothing in every pose, so test animations and refine the rig as needed. Future work could include facial rigging and in-app weight editing.
+The desktop Auto Rigger uses an installed Blender to generate a humanoid skeleton and weights locally. Generated bones have unprefixed names such as `Hips` and `LeftUpLeg`; previously exported models are not renamed. Check the detected markers in both views before rigging; existing skeletons are replaced. Upper-leg weights are separated near the centre seam, thumb tips follow their distal bone when their ownership is clear, and nearby layers receive smoothly blended weights. Skinning cannot guarantee collision-free clothing in every pose, so test animations and refine the rig as needed. Facial shape keys are made separately by the Face Rigger (see Features). Future work could include in-app weight editing, a jaw/eye bone option for the Face Rigger, and painting the face shapes by hand.
 
 ### Pose Saving
 While the app works well at importing mocap files for animation it is not as great when it comes to building animations from scratch, the first thing to combat this would be a way to directly save and access poses, maybe even with a preset library of not just full body poses but also hand poses so users are not starting from scratch. This could be improved further with sliders, especially for hands a slider to change and transition from open hand to closed fist.

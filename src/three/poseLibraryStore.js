@@ -7,10 +7,11 @@
 // is there to keep them safe (itch.io can clear browser storage).
 //
 // An entry:
-//   { id, kind: 'body' | 'hand' | 'animation', name, category?, createdAt, thumb: { segs }, data }
+//   { id, kind: 'body' | 'hand' | 'animation' | 'face', name, category?, createdAt, thumb: { segs }, data }
 //     body:      data = { bones: { boneName: [x, y, z, w] }, positionOffsets?, rig } (a pose-v1 pose)
 //     hand:      data = { poses: { L?: hand-v1 pose, R?: hand-v1 pose } }          (see handPose.js)
 //     animation: data = { clip: <wrapped clip JSON from animation.js>, rig }
+//     face:      data = { values: { ARKit shape name: 0..1 }, raw?: { exact shape-key name: 0..1 } } (faceExpressions.js)
 // ---------------------------------------------------------------------------
 
 const DB_NAME = 'animare-pose-library'
@@ -121,7 +122,7 @@ export async function renameEntry(id, name) {
 // `entry.category`. The list of types the user made is small and lives in localStorage (in memory when that is blocked).
 
 const TYPES_KEY = 'animare-pose-library-types'
-const KINDS = ['body', 'hand', 'animation']
+const KINDS = ['body', 'hand', 'animation', 'face']
 let memoryTypes = null
 
 function readTypes() {

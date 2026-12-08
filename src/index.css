@@ -3878,6 +3878,23 @@ body {
 .autorig-or { opacity: 0.6; font-size: calc(13px * var(--ui-text, 1)); }
 .autorig-file { font-size: calc(12px * var(--ui-text, 1)); opacity: 0.75; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 260px; }
 .autorig-hint { position: absolute; left: 8px; bottom: 8px; font-size: calc(11px * var(--ui-text, 1)); opacity: 0.65; pointer-events: none; text-shadow: 0 0 4px rgba(0,0,0,0.6); }
+/* Face Rigger (reuses the Auto Rigger window) */
+.face-mesh-list { display: flex; flex-wrap: wrap; gap: 4px 14px; max-height: 110px; overflow: auto; margin-bottom: 8px; padding: 6px 8px; border: 1px solid var(--panel-border); border-radius: 6px; background: var(--panel-bg); }
+.face-presets { display: flex; flex-direction: column; gap: 6px; }
+.face-presets select, .face-presets input { width: 100%; min-width: 0; box-sizing: border-box; }
+.face-presets-row { display: flex; gap: 6px; }
+.face-presets-row .btn { flex: 1; }
+.face-test { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px 16px; align-items: center; }
+.face-test select { max-width: 100%; }
+/* Face expressions (Pose panel + Pose Library) */
+.face-thumb { display: block; width: 100%; aspect-ratio: 1; border-radius: 7px; background: linear-gradient(145deg, rgba(var(--tint-rgb), .055), rgba(var(--tint-rgb), .015)); }
+.face-quick { display: grid; grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); gap: 6px; margin: 6px 0; }
+.face-quick-btn { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 4px; border: 1px solid var(--panel-border); border-radius: 7px; background: none; color: inherit; font: inherit; font-size: calc(11px * var(--ui-text, 1)); cursor: pointer; }
+.face-quick-btn:hover { background: rgba(127, 127, 127, 0.12); }
+.face-quick-btn .face-thumb { width: 44px; }
+.face-status { font-size: calc(12px * var(--ui-text, 1)); opacity: 0.8; margin: 4px 0; }
+.pl-face-preview { display: flex; align-items: center; justify-content: center; }
+.pl-face-preview .face-thumb { width: min(160px, 60%); }
 .autorig-estimate { margin-right: auto; font-size: calc(12px * var(--ui-text, 1)); opacity: 0.75; align-self: center; }
 .autorig-progress { margin-top: 10px; }
 .autorig-bar { height: 8px; border-radius: 4px; background: var(--panel-bg); overflow: hidden; }
