@@ -71,6 +71,15 @@ export const FACE_SHAPES = [
   { name: 'mouthUpperUpRight', label: 'Upper lip up (right)' },
   { name: 'mouthLowerDownLeft', label: 'Lower lip down (left)' },
   { name: 'mouthLowerDownRight', label: 'Lower lip down (right)' },
+  { name: 'mouthClose', label: 'Lips closed (with the jaw open)' },
+  { name: 'mouthRollUpper', label: 'Upper lip rolled in' },
+  { name: 'mouthRollLower', label: 'Lower lip rolled in' },
+  { name: 'mouthShrugUpper', label: 'Upper lip raised (shrug)' },
+  { name: 'mouthShrugLower', label: 'Lower lip pushed up (pout)' },
+  { name: 'mouthPressLeft', label: 'Lips pressed (left)' },
+  { name: 'mouthPressRight', label: 'Lips pressed (right)' },
+  { name: 'mouthDimpleLeft', label: 'Dimple (left)' },
+  { name: 'mouthDimpleRight', label: 'Dimple (right)' },
   { name: 'cheekPuff', label: 'Cheeks puffed' },
   { name: 'cheekSquintLeft', label: 'Cheek raise (left)' },
   { name: 'cheekSquintRight', label: 'Cheek raise (right)' },
@@ -96,6 +105,8 @@ export const FACE_SHAPES = [
   { name: 'eyeLookInRight', label: 'Look in (right eye)', essential: true },
   { name: 'eyeLookOutLeft', label: 'Look out (left eye)', essential: true },
   { name: 'eyeLookOutRight', label: 'Look out (right eye)', essential: true },
+  // The tongue: a tongue made by the Face Rigger, or a separate tongue piece inside the mouth.
+  { name: 'tongueOut', label: 'Tongue out' },
 ]
 export const FACE_SHAPE_NAMES = FACE_SHAPES.map((s) => s.name)
 export const ESSENTIAL_SHAPE_NAMES = FACE_SHAPES.filter((s) => s.essential).map((s) => s.name)
@@ -437,17 +448,52 @@ export function mouthSideField(points, index, markers, M = faceMeasures(markers)
   const seamHalf = 0.45 * lipGap + 0.02 * U
   const inSeam = (i) => Math.abs(points[i * 3 + 1] - mouthY) <= seamHalf && Math.abs(points[i * 3] - cx) <= mouthW / 2 + 0.05 * U
 
-  // Nodes: region vertices, welded by position (so UV seams stay joined) except along the lip seam.
+  // Nodes: region vertices, welded by position (so UV seams stay joined). Along the lip seam two vertices at the same
+  // spot are only one point when their surfaces face the same way: touching lips face each other (the upper lip's
+  // underside down, the lower lip's top up), while a seam or a mesh stored as separate triangles faces one way.
+  const tris = Math.floor((index ? index.length : n) / 3)
+  const normal = new Float32Array(n * 3)
+  for (let t = 0; t < tris; t++) {
+    const a = index ? index[t * 3] : t * 3
+    const b = index ? index[t * 3 + 1] : t * 3 + 1
+    const c = index ? index[t * 3 + 2] : t * 3 + 2
+    if (!inSeam(a) && !inSeam(b) && !inSeam(c)) continue
+    const ux = points[b * 3] - points[a * 3], uy = points[b * 3 + 1] - points[a * 3 + 1], uz = points[b * 3 + 2] - points[a * 3 + 2]
+    const vx = points[c * 3] - points[a * 3], vy = points[c * 3 + 1] - points[a * 3 + 1], vz = points[c * 3 + 2] - points[a * 3 + 2]
+    const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx
+    for (const v of [a, b, c]) {
+      normal[v * 3] += nx
+      normal[v * 3 + 1] += ny
+      normal[v * 3 + 2] += nz
+    }
+  }
+  const facing = (i, j) => normal[i * 3] * normal[j * 3] + normal[i * 3 + 1] * normal[j * 3 + 1] + normal[i * 3 + 2] * normal[j * 3 + 2] >
+    0.2 * Math.hypot(normal[i * 3], normal[i * 3 + 1], normal[i * 3 + 2]) * Math.hypot(normal[j * 3], normal[j * 3 + 1], normal[j * 3 + 2])
+  // A mesh stored as separate triangles (no vertex shared) has to be welded there; in a mesh that shares its
+  // vertices, two at the same spot on the lip line are the cut between the lips.
+  let soup = true
+  if (index) {
+    const used = new Uint8Array(n)
+    for (let k = 0; k < index.length && soup; k++) {
+      if (used[index[k]]) soup = false
+      used[index[k]] = 1
+    }
+  }
   const node = new Int32Array(n).fill(-1)
   const weld = new Map()
+  const seamWeld = new Map() // position → [vertex, node] already placed there
   let count = 0
   for (let i = 0; i < n; i++) {
     if (!inRegion(i)) continue
+    const k = `${Math.round(points[i * 3] * 1e5)},${Math.round(points[i * 3 + 1] * 1e5)},${Math.round(points[i * 3 + 2] * 1e5)}`
     if (inSeam(i)) {
-      node[i] = count++
+      const here = seamWeld.get(k) || []
+      const same = soup ? here.find(([j]) => facing(i, j)) : null
+      node[i] = same ? same[1] : count++
+      if (!same) here.push([i, node[i]])
+      seamWeld.set(k, here)
       continue
     }
-    const k = `${Math.round(points[i * 3] * 1e5)},${Math.round(points[i * 3 + 1] * 1e5)},${Math.round(points[i * 3 + 2] * 1e5)}`
     let g = weld.get(k)
     if (g === undefined) {
       g = count++
@@ -467,7 +513,6 @@ export function mouthSideField(points, index, markers, M = faceMeasures(markers)
     adj[A].push(B, d)
     adj[B].push(A, d)
   }
-  const tris = Math.floor((index ? index.length : n) / 3)
   for (let t = 0; t < tris; t++) {
     const a = index ? index[t * 3] : t * 3
     const b = index ? index[t * 3 + 1] : t * 3 + 1
@@ -484,6 +529,53 @@ export function mouthSideField(points, index, markers, M = faceMeasures(markers)
   const up = seeds((y) => y >= markers.lip_top[1] + 0.5 * lipGap)
   const down = seeds((y) => y <= markers.lip_bottom[1] - 0.5 * lipGap)
   if (!up.length || !down.length) return null
+  // The rims of the openings between the lips (a slit at the front, the lips' inner edges behind it): split at their
+  // ends, the top run is the upper lip's edge and the bottom run the lower lip's. Measuring from there keeps each lip
+  // on its own side right up to the corners (thin lips with a short slit were otherwise half-way at the corners).
+  // Only the frontmost rim (the visible lip line): the rims further in can twist round inside the mouth. It must be on
+  // the skin round the lips (teeth and other pieces in the mouth have rims too).
+  const island = meshIslands(points, index)
+  const skinCount = new Map()
+  for (let i = 0; i < n; i++) {
+    if (!inRegion(i) || Math.abs(points[i * 3] - cx) > mouthW / 2 || points[i * 3 + 1] < markers.lip_top[1] + 0.5 * lipGap) continue
+    skinCount.set(island[i], (skinCount.get(island[i]) || 0) + 1)
+  }
+  let skinIsland = -1
+  for (const [id, c] of skinCount) if (skinIsland < 0 || c > skinCount.get(skinIsland)) skinIsland = id
+  let rim = null
+  for (const l of openEdgeLoops(points, index)) {
+    if (island[l.verts[0]] !== skinIsland) continue
+    const { min, max } = l.box
+    if (min[0] > cx || max[0] < cx || max[0] - min[0] > 2.5 * U || min[1] > mouthY + 0.6 * U || max[1] < mouthY - 0.6 * U) continue
+    if (max[1] > top || min[1] < bottom) continue
+    if (!rim || max[2] > rim.box.max[2]) rim = l
+  }
+  if (rim) {
+    // At the lip line the upper lip's edge faces down and the lower lip's faces up: that says which lip each point of
+    // the rim is on, however the rim wanders (lips that part in the middle and touch at the sides). Checked against
+    // the heights, in case the mesh is wound inside out.
+    let x0 = Infinity
+    let x1 = -Infinity
+    for (const v of rim.verts) {
+      x0 = Math.min(x0, points[v * 3])
+      x1 = Math.max(x1, points[v * 3])
+    }
+    const span = Math.max(1e-9, x1 - x0)
+    const faceDown = []
+    const faceUp = []
+    for (const v of rim.verts) {
+      const t = (points[v * 3] - x0) / span
+      if (t < 0.1 || t > 0.9 || node[v] < 0) continue // right at the corners the lips meet: left to the distances
+      const ny = normal[v * 3 + 1]
+      const nl = Math.hypot(normal[v * 3], ny, normal[v * 3 + 2])
+      if (!(nl > 0) || Math.abs(ny) < 0.2 * nl) continue
+      ;(ny < 0 ? faceDown : faceUp).push(v)
+    }
+    const meanY = (vs) => vs.reduce((acc, v) => acc + points[v * 3 + 1], 0) / Math.max(1, vs.length)
+    const [upper, lower] = !faceUp.length || !faceDown.length || meanY(faceDown) >= meanY(faceUp) ? [faceDown, faceUp] : [faceUp, faceDown]
+    for (const v of upper) up.push(node[v])
+    for (const v of lower) down.push(node[v])
+  }
   const dist = (start) => {
     const d = new Float64Array(count).fill(Infinity)
     // binary heap of [distance, node]
@@ -611,29 +703,103 @@ export function meshIslands(points, index) {
 // Returns Int8Array per vertex: -1 = not an inner part, 0 = upper part, 1 = lower part (or null when there are none).
 export function innerMouthParts(points, index, markers, M = faceMeasures(markers), island = meshIslands(points, index)) {
   const n = points.length / 3
-  const { U, cx, mouthY, mouthW } = M
+  const { U, cx, mouthW } = M
   const reach = 0.9 * mouthW + 0.25 * U
   const front = Math.min(markers.lip_top[2], markers.lip_bottom[2]) - 0.01 * U
-  const islands = new Map() // id → { inside, sumY, count }
+  const islands = new Map() // id → { inside, y0, y1 }
   for (let i = 0; i < n; i++) {
     let isl = islands.get(island[i])
-    if (!isl) islands.set(island[i], (isl = { inside: true, sumY: 0, count: 0 }))
+    if (!isl) islands.set(island[i], (isl = { inside: true, y0: Infinity, y1: -Infinity }))
     const x = points[i * 3]
     const y = points[i * 3 + 1]
     const z = points[i * 3 + 2]
     if (isl.inside && (Math.abs(x - cx) > reach || y > markers.nose[1] || y < markers.chin[1] - 0.1 * U || z > front)) isl.inside = false
-    isl.sumY += y
-    isl.count++
+    isl.y0 = Math.min(isl.y0, y)
+    isl.y1 = Math.max(isl.y1, y)
   }
   let any = false
   const out = new Int8Array(n).fill(-1)
   for (let i = 0; i < n; i++) {
-    const isl = islands.get(island[i])
-    if (!isl.inside) continue
-    out[i] = isl.sumY / isl.count < mouthY ? 1 : 0
-    any = true
+    if (islands.get(island[i]).inside) {
+      out[i] = 0
+      any = true
+    }
   }
-  return any ? out : null
+  if (!any) return null
+  // Upper or lower: by the middle of the piece's height (closed teeth overlap, so a lower row can reach well above the
+  // lip line), and a tongue always goes with the jaw (at rest it can lie up against the roof of the mouth).
+  const tongue = findTongue(points, out.map((v) => (v >= 0 ? 1 : -1)), island, M)
+  for (let i = 0; i < n; i++) {
+    if (out[i] < 0) continue
+    const isl = islands.get(island[i])
+    out[i] = (tongue && tongue[i] >= 0) || (isl.y0 + isl.y1) / 2 < M.mouthY ? 1 : 0
+  }
+  return out
+}
+
+// ---- The tongue ------------------------------------------------------------------------------------------------------------
+// Among the lower pieces inside the mouth, the tongue is the one that fills the middle from front to back (a lower
+// tooth row is an arch: in the middle it is only as deep as one tooth). Returns per vertex how far along the tongue it
+// is, 0 at its root … 1 at its tip, or -1 off the tongue; null when there is no tongue.
+export function findTongue(points, inner, island, M) {
+  if (!inner) return null
+  const { U, cx, mouthW } = M
+  const pieces = new Map() // island → { zmin, zmax, cmin, cmax, count }
+  for (let i = 0; i < inner.length; i++) {
+    if (inner[i] !== 1) continue
+    let t = pieces.get(island[i])
+    if (!t) pieces.set(island[i], (t = { zmin: Infinity, zmax: -Infinity, cmin: Infinity, cmax: -Infinity, xmin: Infinity, xmax: -Infinity, count: 0 }))
+    const z = points[i * 3 + 2]
+    t.xmin = Math.min(t.xmin, points[i * 3])
+    t.xmax = Math.max(t.xmax, points[i * 3])
+    t.zmin = Math.min(t.zmin, z)
+    t.zmax = Math.max(t.zmax, z)
+    if (Math.abs(points[i * 3] - cx) < 0.15 * mouthW) {
+      t.cmin = Math.min(t.cmin, z)
+      t.cmax = Math.max(t.cmax, z)
+    }
+    t.count++
+  }
+  let best = null
+  for (const [id, t] of pieces) {
+    const depth = t.zmax - t.zmin
+    if (t.count < 8 || depth < 0.08 * U || !(t.cmax > t.cmin)) continue
+    if ((t.cmax - t.cmin) / depth < 0.6) continue // an arch, not a tongue
+    if (depth < 0.45 * (t.xmax - t.xmin)) continue // a flat row (of teeth), not a tongue
+    if (!best || t.count > best.t.count) best = { id, t }
+  }
+  if (!best) return null
+  const out = new Float32Array(inner.length).fill(-1)
+  const { zmin, zmax } = best.t
+  for (let i = 0; i < inner.length; i++) {
+    if (island[i] === best.id && inner[i] === 1) out[i] = Math.min(1, Math.max(0, (points[i * 3 + 2] - zmin) / (zmax - zmin)))
+  }
+  return out
+}
+// Every vertex of a mesh that is all tongue (the Face Rigger's own): along it from back to front.
+export function tongueAlong(points) {
+  const n = points.length / 3
+  let zmin = Infinity
+  let zmax = -Infinity
+  for (let i = 0; i < n; i++) {
+    zmin = Math.min(zmin, points[i * 3 + 2])
+    zmax = Math.max(zmax, points[i * 3 + 2])
+  }
+  const out = new Float32Array(n)
+  for (let i = 0; i < n; i++) out[i] = zmax > zmin ? (points[i * 3 + 2] - zmin) / (zmax - zmin) : 1
+  return out
+}
+// How a tongue vertex moves for tongueOut: forward past the lips (the tip furthest), narrowing and dipping a little at
+// the tip so it comes out over the lower lip. tipZ = the tongue tip's depth.
+function tongueOutOffset(p, t, M, tipZ) {
+  const { U, cx, mouthC } = M
+  const reach = Math.max(0.35 * U, mouthC[2] - tipZ + 0.4 * U)
+  return [-(p[0] - cx) * 0.25 * t, -0.07 * U * t * t, reach * (0.3 + 0.7 * t)]
+}
+function tipDepth(points, along) {
+  let z = -Infinity
+  for (let i = 0; i < along.length; i++) if (along[i] >= 0) z = Math.max(z, points[i * 3 + 2])
+  return z
 }
 
 // ---- Eyeballs -----------------------------------------------------------------------------------------------------------
@@ -737,6 +903,7 @@ export function faceContext(points, markers, { index = null, eyeMesh = false, ro
     : { part: null, pivots: { l: [...M.eyes.l.ball], r: [...M.eyes.r.ball] }, wholeBall: { l: false, r: false } }
   if (eyePivots) eyes.pivots = { l: [...(eyePivots.l || eyes.pivots.l)], r: [...(eyePivots.r || eyes.pivots.r)] }
   const inner = index && faceRole ? innerMouthParts(points, index, markers, M, island) : null
+  const tongue = inner ? findTongue(points, inner, island, M) : null
   const sides = index && faceRole ? mouthSideField(points, index, markers, M) : null
 
   for (const s of ['l', 'r']) M.eyes[s].browY = markers[`brow_${s}`][1]
@@ -755,7 +922,9 @@ export function faceContext(points, markers, { index = null, eyeMesh = false, ro
     const spatial = 1 - smoothstep(centre - b, centre + b, p[1])
     const topo = sides ? sides.lower[i] : -1
     if (topo < 0) return spatial
-    const m = 1 - smoothstep(mouthW / 2, mouthW / 2 + 0.3 * U, lateral(p))
+    // The connections decide round the lips; deep inside the mouth (its lining) the height does, evenly on both sides.
+    const deep = smoothstep(mouthC[2] - 0.5 * U, mouthC[2] - 0.3 * U, p[2])
+    const m = (1 - smoothstep(mouthW / 2, mouthW / 2 + 0.3 * U, lateral(p))) * deep
     return spatial + (topo - spatial) * m
   }
   // The lower jaw: everything below the lip line, fading down the neck and towards the ears.
@@ -770,7 +939,12 @@ export function faceContext(points, markers, { index = null, eyeMesh = false, ro
     // sides of the jaw can follow fully: fading them early left the middle dropping alone and the chin pinched to a point.
     const wz = smoothstep(markers.jaw[2] - 0.6 * U, markers.jaw[2] + 0.1 * U, p[2])
     const ws = 1 - smoothstep(1.3 * U, 1.9 * U, lateral(p))
-    return wv * wn * wz * ws
+    // The lower lip drops less towards the corners, where it is held to the upper lip: the open mouth is a rounded
+    // lens rather than a box with straight sides.
+    const lx = Math.min(1, lateral(p) / Math.max(1e-9, mouthW / 2))
+    const lipRow = 1 - smoothstep(0.6 * lipGap, 2 * lipGap, mouthY - p[1])
+    const lens = 1 - lipRow * (1 - (0.45 + 0.55 * Math.sqrt(1 - lx * lx)))
+    return wv * wn * wz * ws * lens
   }
   // Mouth area weight (ellipse round the lips).
   const mouthArea = (p, sx = 0.85, sy = 0.6) => {
@@ -783,7 +957,15 @@ export function faceContext(points, markers, { index = null, eyeMesh = false, ro
   // Keeps a one-sided shape off the other half of the face (soft across the middle).
   const half = (p, s, soft = 0.12) => smoothstep(-soft * U, soft * U, (p[0] - cx) * sideOf(s))
   const corner = (s) => markers[`mouth_${s}`]
-  const cornerWeight = (p, s, r = 0.5) => falloff(len(sub(p, corner(s))), r * U + 0.25 * mouthW) * half(p, s, 0.05 + mouthW / U / 6)
+  // Round a mouth corner, reaching out over the cheek but less far in along the lips (on a face whose mouth is small
+  // next to its eyes the reach went right across the lips, and a smile lifted the whole lower lip off the teeth).
+  const cornerWeight = (p, s, r = 0.5) => {
+    const c = corner(s)
+    const dx = (p[0] - c[0]) * ((c[0] - p[0]) * sideOf(s) > 0 ? 1.6 : 1)
+    return falloff(Math.hypot(dx, p[1] - c[1], p[2] - c[2]), r * U + 0.25 * mouthW) * half(p, s, 0.05 + mouthW / U / 6)
+  }
+  // 0 across the middle of the lips … 1 at the corners and out past them: how far a corner shape may pull back
+  const outward = (p) => smoothstep(0.25, 1, lateral(p) / Math.max(1e-9, mouthW / 2))
   // one side of one lip
   const lipWeight = (p, i, s, lower) => {
     const w = mouthArea(p, 0.7, 0.5) * half(p, s, 0.18) * falloff(Math.abs(p[0] - (cx + sideOf(s) * mouthW * 0.25)), 0.5 * mouthW + 0.15 * U)
@@ -860,8 +1042,8 @@ export function faceContext(points, markers, { index = null, eyeMesh = false, ro
     return innerW * outer * side * depth
   }
   return {
-    M, U, cx, mouthY, mouthW, lipGap, mouthC, markers, inner, sides, eyes, role,
-    lateral, faceSide, lowerSide, jawWeight, mouthArea, sideOf, half, corner, cornerWeight, lipWeight,
+    M, U, cx, mouthY, mouthW, lipGap, mouthC, markers, inner, tongue, sides, eyes, role,
+    lateral, faceSide, lowerSide, jawWeight, mouthArea, sideOf, half, corner, cornerWeight, outward, lipWeight,
     cheekPoint, puffPoint, squintPoint, nosePoint, browPoint, browWeight, edgeHeight, marginAngle, meet, lidWeight,
   }
 }
@@ -905,11 +1087,12 @@ export function eyeLookAngles(name) {
 
 // The jaw shapes of a generated mouth part (see faceMouth.js): each vertex follows the jaw by its own share, so the
 // floor of the mouth, the lower teeth and the tongue drop with the chin and the roof stays.
-function innerJawShapes(points, markers, shapes, strength, jawShare) {
+function innerJawShapes(points, markers, shapes, strength, jawShare, tongue = false) {
   const n = points.length / 3
   const out = {}
   if (!jawShare) return out
-  const { U } = faceMeasures(markers)
+  const M = faceMeasures(markers)
+  const { U } = M
   const jo = jawOpenPivot(markers)
   const want = new Set(shapes)
   const make = (name, fn) => {
@@ -931,6 +1114,18 @@ function innerJawShapes(points, markers, shapes, strength, jawShare) {
   make('jawForward', () => [0, 0, 0.12 * U])
   make('jawLeft', () => [0.14 * U, 0, 0])
   make('jawRight', () => [-0.14 * U, 0, 0])
+  if (tongue && want.has('tongueOut')) {
+    const along = tongueAlong(points)
+    const tipZ = tipDepth(points, along)
+    const d = new Float32Array(n * 3)
+    for (let i = 0; i < n; i++) {
+      const o = tongueOutOffset([points[i * 3], points[i * 3 + 1], points[i * 3 + 2]], along[i], M, tipZ)
+      d[i * 3] = o[0]
+      d[i * 3 + 1] = o[1]
+      d[i * 3 + 2] = o[2]
+    }
+    out.tongueOut = d
+  }
   return out
 }
 
@@ -940,10 +1135,11 @@ function innerJawShapes(points, markers, shapes, strength, jawShare) {
 //   opts.eyeMesh   the whole mesh is eyeballs: only the eyeLook shapes move it
 //   opts.info      given { sealedMouth, innerParts, eyeParts }
 //   opts.jawShare  (role 'inner': a generated mouth part) how much each vertex goes with the jaw; only the jaw moves it
-export function computeFaceShapes(points, markers, { shapes = FACE_SHAPE_NAMES, strength = 1, index = null, eyeMesh = false, role = 'face', eyePivots = null, info = null, jawShare = null } = {}) {
+//   opts.tongue    (role 'inner') the part is a tongue: tongueOut moves it too
+export function computeFaceShapes(points, markers, { shapes = FACE_SHAPE_NAMES, strength = 1, index = null, eyeMesh = false, role = 'face', eyePivots = null, info = null, jawShare = null, tongue = false } = {}) {
   const n = points.length / 3
   if (eyeMesh) role = 'eye'
-  if (role === 'inner') return innerJawShapes(points, markers, shapes, strength, jawShare)
+  if (role === 'inner') return innerJawShapes(points, markers, shapes, strength, jawShare, tongue)
   const want = new Set(shapes.filter((name) =>
     role === 'face' || (role === 'eye' && name.startsWith('eyeLook')) || (role === 'lash' && LID_SHAPE.test(name)) ||
     (role === 'brow' && name.startsWith('brow'))))
@@ -970,8 +1166,9 @@ export function computeFaceShapes(points, markers, { shapes = FACE_SHAPE_NAMES, 
     const k = exact ? 1 : strength
     const isJaw = JAW_SHAPES.has(name)
     const isLook = name.startsWith('eyeLook')
+    const isTongue = name === 'tongueOut'
     for (let i = 0; i < n; i++) {
-      if (inner && !isJaw && inner[i] >= 0) continue // teeth / tongue: only the jaw moves them
+      if (inner && !isJaw && !isTongue && inner[i] >= 0) continue // teeth / tongue: only the jaw (and tongueOut) moves them
       if (eyePart && eyePart[i] >= 0 && !isLook) continue // eyeballs: only looking moves them
       const o = fn(P(i), i)
       if (!o) continue
@@ -1014,14 +1211,17 @@ export function computeFaceShapes(points, markers, { shapes = FACE_SHAPE_NAMES, 
       const S = s === 'l' ? 'Left' : 'Right'
       const sg = sideOf(s)
       const cheek = C.cheekPoint(s)
-      build(`mouthSmile${S}`, (p) => {
+      build(`mouthSmile${S}`, (p, i) => {
         const w = cornerWeight(p, s)
         const wc = falloff(len(sub(p, cheek)), 0.55 * U) * C.half(p, s)
         if (w <= 0 && wc <= 0) return null
-        return [sg * 0.08 * U * w + sg * 0.02 * U * wc, 0.17 * U * w + 0.06 * U * wc, -0.05 * U * w + 0.03 * U * wc]
+        // the corners rise; the lower lip only stretches out to them (lifting it, and the chin, bared the lower teeth)
+        const out = C.outward(p)
+        const lift = 1 - C.lowerSide(p, i) * (1 - out) * 0.8
+        return [sg * 0.08 * U * w + sg * 0.02 * U * wc, 0.17 * U * w * lift + 0.06 * U * wc, -0.05 * U * w * out + 0.03 * U * wc]
       })
       build(`mouthFrown${S}`, (p) => { const w = cornerWeight(p, s); return w > 0 ? [sg * 0.02 * U * w, -0.13 * U * w, -0.01 * U * w] : null })
-      build(`mouthStretch${S}`, (p) => { const w = cornerWeight(p, s, 0.55); return w > 0 ? [sg * 0.12 * U * w, -0.05 * U * w, -0.03 * U * w] : null })
+      build(`mouthStretch${S}`, (p) => { const w = cornerWeight(p, s, 0.55); return w > 0 ? [sg * 0.12 * U * w, -0.05 * U * w, -0.03 * U * w * C.outward(p)] : null })
       build(`mouthUpperUp${S}`, (p, i) => { const w = lipWeight(p, i, s, false); return w > 0 ? [0, 0.1 * U * w, 0.01 * U * w] : null })
       build(`mouthLowerDown${S}`, (p, i) => { const w = lipWeight(p, i, s, true); return w > 0 ? [0, -0.1 * U * w, 0.01 * U * w] : null })
     }
@@ -1038,6 +1238,56 @@ export function computeFaceShapes(points, markers, { shapes = FACE_SHAPE_NAMES, 
     })
     build('mouthLeft', (p) => { const w = mouthArea(p, 0.95, 0.7); return w > 0 ? [0.14 * U * w, 0, 0] : null })
     build('mouthRight', (p) => { const w = mouthArea(p, 0.95, 0.7); return w > 0 ? [-0.14 * U * w, 0, 0] : null })
+
+    // ---- the rest of ARKit's mouth: closing, rolling, shrugging, pressing, dimples ----
+    const { lipGap } = C
+    const lipTop = markers.lip_top
+    const lipBot = markers.lip_bottom
+    // just the lips (not the chin or the skin under the nose): by height from the lip line
+    const lipsOnly = (p, lower) => {
+      const d = lower ? mouthY - p[1] : p[1] - mouthY
+      return 1 - smoothstep(0.9 * lipGap, 1.7 * lipGap, d)
+    }
+    const bothLips = (p, i, lower) => (lipWeight(p, i, 'l', lower) + lipWeight(p, i, 'r', lower)) * lipsOnly(p, lower)
+    // mouthClose: used WITH jawOpen; brings the lower lip back up to the upper one while the jaw stays open
+    build('mouthClose', (p, i) => {
+      const wl = bothLips(p, i, true)
+      const wu = bothLips(p, i, false)
+      if (wl <= 0 && wu <= 0) return null
+      const jw = jawWeight(p, i)
+      const back = jw > 0 ? scale(sub(rotateAboutX(p, jawOpen.pivot, jawOpen.angle), p), -jw * wl) : [0, 0, 0]
+      return add(back, [0, -0.02 * U * wu, 0])
+    })
+    // a lip rolls in about a line behind it: its edge goes back into the mouth, its front turns to face the other lip
+    const roll = (p, i, lower) => {
+      const w = bothLips(p, i, lower)
+      if (w <= 0) return null
+      const m = lower ? lipBot : lipTop
+      const pivot = [p[0], m[1], m[2] - 0.7 * lipGap]
+      return scale(sub(rotateAboutX(p, pivot, (lower ? -1 : 1) * 0.9), p), w)
+    }
+    build('mouthRollUpper', (p, i) => roll(p, i, false))
+    build('mouthRollLower', (p, i) => roll(p, i, true))
+    build('mouthShrugUpper', (p, i) => { const w = bothLips(p, i, false); return w > 0 ? [0, 0.05 * U * w, 0.03 * U * w] : null })
+    // the chin muscle pushes the lower lip up and out, and the chin with it
+    const chinMid = mid(lipBot, markers.chin)
+    build('mouthShrugLower', (p, i) => {
+      const wl = bothLips(p, i, true)
+      const wc = falloff(Math.hypot((p[0] - chinMid[0]) / 1.3, p[1] - chinMid[1], (p[2] - chinMid[2]) * 0.8), 0.45 * U) * C.lowerSide(p, i)
+      const w = Math.max(wl, 0.7 * wc)
+      return w > 0 ? [0, 0.06 * U * w, 0.025 * U * w] : null
+    })
+    for (const s of ['l', 'r']) {
+      const S = s === 'l' ? 'Left' : 'Right'
+      const sg = sideOf(s)
+      build(`mouthPress${S}`, (p, i) => {
+        const wl = lipWeight(p, i, s, true) * lipsOnly(p, true)
+        const wu = lipWeight(p, i, s, false) * lipsOnly(p, false)
+        if (wl <= 0 && wu <= 0) return null
+        return [0, 0.03 * U * wl - 0.03 * U * wu, -0.015 * U * (wl + wu)]
+      })
+      build(`mouthDimple${S}`, (p) => { const w = cornerWeight(p, s, 0.45); return w > 0 ? [sg * 0.04 * U * w, 0.01 * U * w, -0.07 * U * w * C.outward(p)] : null })
+    }
 
     // ---- cheeks ----
     build('cheekPuff', (p) => {
@@ -1109,6 +1359,12 @@ export function computeFaceShapes(points, markers, { shapes = FACE_SHAPE_NAMES, 
     }
   }
 
+  // ---- tongue ----
+  if (C.tongue && !eyeMesh) {
+    const tipZ = tipDepth(points, C.tongue)
+    build('tongueOut', (p, i) => (C.tongue[i] >= 0 ? tongueOutOffset(p, C.tongue[i], M, tipZ) : null))
+  }
+
   // ---- eyes looking: the eyeballs turn, and the lids follow a little when looking up or down ----
   for (const s of ['l', 'r']) {
     const S = s === 'l' ? 'Left' : 'Right'
@@ -1138,6 +1394,31 @@ export function computeFaceShapes(points, markers, { shapes = FACE_SHAPE_NAMES, 
   return out
 }
 
+// ---- A mesh holding several parts ---------------------------------------------------------------------------------------
+// One mesh with several materials can be the whole face: skin, lashes, eyes, brows, teeth (common in FBX and many
+// exporters). mix = { of: per-vertex index into list, list: [role] } (faceRig.js partRoles) gives each vertex the
+// role of its part; each role is worked out over the whole mesh (so the joins and islands are the same) and every
+// vertex takes its own role's result. mix null: the mesh is one part (opts.role).
+export function computeFaceShapesMixed(points, markers, opts = {}, mix = null) {
+  if (!mix || mix.list.length < 2) return computeFaceShapes(points, markers, mix ? { ...opts, role: mix.list[0] } : opts)
+  const n = points.length / 3
+  const out = {}
+  mix.list.forEach((role, r) => {
+    const part = computeFaceShapes(points, markers, { ...opts, role, info: role === 'face' ? opts.info : null })
+    for (const [name, d] of Object.entries(part)) {
+      let o = out[name]
+      for (let i = 0; i < n; i++) {
+        if (mix.of[i] !== r || !(d[i * 3] || d[i * 3 + 1] || d[i * 3 + 2])) continue
+        o ||= out[name] = new Float32Array(n * 3)
+        o[i * 3] = d[i * 3]
+        o[i * 3 + 1] = d[i * 3 + 1]
+        o[i * 3 + 2] = d[i * 3 + 2]
+      }
+    }
+  })
+  return out
+}
+
 // ---- The bone version --------------------------------------------------------------------------------------------------
 // Face bones, all under the character's head bone (the lower lips under the jaw, so they ride along when it opens).
 // They only ever TURN (no bone is moved), so they key, export to BVH and pose like any body bone. A bone whose part of
@@ -1147,6 +1428,7 @@ export const FACE_BONES = [
   { name: 'Face_Jaw', parent: null, label: 'Jaw' },
   { name: 'Face_LipLower_L', parent: 'Face_Jaw', label: 'Lower lip (left)' },
   { name: 'Face_LipLower_R', parent: 'Face_Jaw', label: 'Lower lip (right)' },
+  { name: 'Face_Tongue', parent: 'Face_Jaw', label: 'Tongue' },
   { name: 'Face_LipUpper_L', parent: null, label: 'Upper lip (left)' },
   { name: 'Face_LipUpper_R', parent: null, label: 'Upper lip (right)' },
   { name: 'Face_MouthCorner_L', parent: null, label: 'Mouth corner (left)' },
@@ -1169,6 +1451,11 @@ export const FACE_BONES = [
 export const FACE_BONE_NAMES = FACE_BONES.map((b) => b.name)
 const BONE = Object.fromEntries(FACE_BONE_NAMES.map((n, i) => [n, i]))
 
+// Where a tongue usually sits: behind the lips, a little below the lip line.
+function tongueSpot(M) {
+  return [M.cx, M.mouthY - 0.12 * M.U, M.mouthC[2] - 0.45 * M.U]
+}
+
 function midPointOf(a, b) {
   return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2]
 }
@@ -1181,6 +1468,9 @@ export function faceBoneLayout(markers, eyePivots = null) {
   const depth = 0.7 * U // how far behind its spot a sliding bone turns from
   const slide = (tip) => ({ pivot: [tip[0], tip[1], tip[2] - depth], tip: [...tip] })
   const out = { Face_Jaw: { pivot: jawOpenPivot(markers).pivot, tip: [...markers.chin] } }
+  // The tongue only turns too: from far below it, so a small turn carries it forward out of the mouth.
+  const tongue = tongueSpot(M)
+  out.Face_Tongue = { pivot: [tongue[0], tongue[1] - 3 * U, tongue[2]], tip: tongue }
   for (const s of ['l', 'r']) {
     const S = s.toUpperCase()
     const corner = markers[`mouth_${s}`]
@@ -1203,14 +1493,21 @@ export function faceBoneLayout(markers, eyePivots = null) {
 // How much each vertex belongs to each face bone: Float32Array(n * FACE_BONES.length), each vertex's total ≤ 1 (the
 // rest stays with the bones it had). Filled in priority order (eyes, lids, corners, lips, nose, brows, cheeks, jaw) so
 // overlapping areas share sensibly. Also returns the eyeballs' centres for the eye bones.
-export function computeFaceBoneWeights(points, markers, { index = null, eyeMesh = false, role = 'face', eyePivots = null, info = null, jawShare = null } = {}) {
+export function computeFaceBoneWeights(points, markers, { index = null, eyeMesh = false, role = 'face', eyePivots = null, info = null, jawShare = null, tongue = false } = {}) {
   const n = points.length / 3
   const K = FACE_BONES.length
   const weights = new Float32Array(n * K)
   if (role === 'inner') {
     // a generated mouth part: each vertex's own share goes to the jaw, the rest stays with the head
     const jaw = BONE.Face_Jaw
-    for (let i = 0; i < n; i++) weights[i * K + jaw] = Math.min(1, Math.max(0, jawShare ? jawShare[i] : 0))
+    const along = tongue ? tongueAlong(points) : null
+    for (let i = 0; i < n; i++) {
+      const share = Math.min(1, Math.max(0, jawShare ? jawShare[i] : 0))
+      // a tongue: its tip all on the tongue bone (the jaw's child), its root partly on the jaw, so it stretches out
+      const tw = along ? share * tongueBoneShare(along[i]) : 0
+      weights[i * K + BONE.Face_Tongue] = tw
+      weights[i * K + jaw] = share - tw
+    }
     if (info) Object.assign(info, { sealedMouth: false, innerParts: 0, eyeParts: 0 })
     return { weights, eyePivots: null, wholeBall: { l: false, r: false } }
   }
@@ -1251,6 +1548,7 @@ export function computeFaceBoneWeights(points, markers, { index = null, eyeMesh 
     }
     if (eyeMesh) continue
     if (inner && inner[i] >= 0) {
+      if (C.tongue && C.tongue[i] >= 0) take('Face_Tongue', tongueBoneShare(C.tongue[i]))
       if (inner[i] === 1) take('Face_Jaw', 1)
       continue
     }
@@ -1310,6 +1608,28 @@ export function computeFaceBoneWeights(points, markers, { index = null, eyeMesh 
     }
   }
   return { weights, eyePivots: eyes.pivots, wholeBall: eyes.wholeBall }
+}
+
+function tongueBoneShare(t) {
+  return 0.35 + 0.65 * t
+}
+
+// The bone weights of a mesh holding several parts (see computeFaceShapesMixed).
+export function computeFaceBoneWeightsMixed(points, markers, opts = {}, mix = null) {
+  if (!mix || mix.list.length < 2) return computeFaceBoneWeights(points, markers, mix ? { ...opts, role: mix.list[0] } : opts)
+  const n = points.length / 3
+  const K = FACE_BONES.length
+  const weights = new Float32Array(n * K)
+  let res = null
+  mix.list.forEach((role, r) => {
+    const part = computeFaceBoneWeights(points, markers, { ...opts, role, info: role === 'face' ? opts.info : null })
+    if (role === 'face' || !res) res = part
+    for (let i = 0; i < n; i++) {
+      if (mix.of[i] !== r) continue
+      for (let k = 0; k < K; k++) weights[i * K + k] = part.weights[i * K + k]
+    }
+  })
+  return { ...res, weights }
 }
 
 // Where the eyes turn from, the same for every mesh of the face: the middle of a real eyeball when one of the meshes
@@ -1388,6 +1708,8 @@ export function faceBonePoses(markers, strength = 1, eyePivots = null) {
       put(shape, `Face_LipLower_${B}`, { move: move.map((v) => v * 0.65) }) // the lower lip's corner is mostly the jaw's
     }
     corner(`mouthSmile${S}`, [sg * 0.08 * U, 0.17 * U, -0.05 * U])
+    // (the lower lip only stretches out to the rising corner: take most of its lift back)
+    put(`mouthSmile${S}`, `Face_LipLower_${B}`, { move: [0, -0.65 * 0.17 * U * 0.7, 0.65 * 0.05 * U] })
     put(`mouthSmile${S}`, `Face_Cheek_${B}`, { move: [sg * 0.02 * U, 0.06 * U, 0.03 * U] })
     corner(`mouthFrown${S}`, [sg * 0.02 * U, -0.13 * U, -0.01 * U])
     corner(`mouthStretch${S}`, [sg * 0.12 * U, -0.05 * U, -0.03 * U])
@@ -1420,6 +1742,27 @@ export function faceBonePoses(markers, strength = 1, eyePivots = null) {
       }
     }
   }
+  // ---- the rest of ARKit's mouth ----
+  for (const s of ['l', 'r']) {
+    const B = s.toUpperCase()
+    const S = s === 'l' ? 'Left' : 'Right'
+    const sg = s === 'l' ? 1 : -1
+    // mouthClose: the lower lip goes back up as far as the jaw took it (it rides on the jaw)
+    const lo = layout[`Face_LipLower_${B}`].tip
+    put('mouthClose', `Face_LipLower_${B}`, { move: scale(sub(rotateAboutX(lo, jo.pivot, jo.angle), lo), -0.9) })
+    put('mouthClose', `Face_LipUpper_${B}`, { move: [0, -0.02 * U, 0] })
+    put('mouthClose', `Face_MouthCorner_${B}`, { move: scale(sub(rotateAboutX(layout[`Face_MouthCorner_${B}`].tip, jo.pivot, jo.angle), layout[`Face_MouthCorner_${B}`].tip), -0.25) })
+    // a bone only turns its lip as a whole, so rolling in is the lips tucking in towards each other
+    put('mouthRollUpper', `Face_LipUpper_${B}`, { move: [0, -0.4 * C.lipGap, -0.03 * U] })
+    put('mouthRollLower', `Face_LipLower_${B}`, { move: [0, 0.4 * C.lipGap, -0.03 * U] })
+    put('mouthShrugUpper', `Face_LipUpper_${B}`, { move: [0, 0.05 * U, 0.03 * U] })
+    put('mouthShrugLower', `Face_LipLower_${B}`, { move: [0, 0.06 * U, 0.025 * U] })
+    put(`mouthPress${S}`, `Face_LipUpper_${B}`, { move: [0, -0.03 * U, -0.015 * U] })
+    put(`mouthPress${S}`, `Face_LipLower_${B}`, { move: [0, 0.03 * U, -0.015 * U] })
+    put(`mouthDimple${S}`, `Face_MouthCorner_${B}`, { move: [sg * 0.04 * U, 0.01 * U, -0.07 * U] })
+  }
+  put('tongueOut', 'Face_Tongue', { move: [0, -0.03 * U, 0.6 * U] })
+
   // Slides → turns: the smallest turn about the pivot that carries the tip by `move` (ω = r × d / |r|²). The part of a
   // slide straight along the bone (towards / away from its pivot) cannot be made by turning, and is left out.
   const out = {}
@@ -1509,6 +1852,166 @@ export { mid as midPoint }
 // When the face comes in parts (eyes, brows, mouth inside as their own meshes or materials), those parts say exactly
 // where the features are, which beats guessing from the skin's shape (a flat anime face has hardly any).
 // parts: [{ points (face space), kind: 'eye' | 'eyewhite' | 'opening' | 'brow' | 'brow?' | 'mouth' | 'teeth' }]
+// ---- Openings in the skin ------------------------------------------------------------------------------------------------
+// The open edges of a mesh (edges only one triangle uses), joined into loops: the rim of every hole (eyes, mouth, neck).
+// keep(t): which triangles count (a face mesh with several materials: just the skin's). Vertices at the same spot count
+// as one, so UV seams don't open. Returns [{ verts: [vertex ids], box: { min, max }, cycle }], where cycle is the
+// rim's vertices in order round it (null where the rim touches itself and has no one order).
+export function openEdgeLoops(points, index, keep = null) {
+  if (!index) return []
+  const n = points.length / 3
+  let span = 0
+  for (let i = 0; i < points.length; i++) span = Math.max(span, Math.abs(points[i]))
+  const q = Math.max(1e-9, 1e-6 * span)
+  const weld = new Int32Array(n)
+  const seen = new Map()
+  for (let i = 0; i < n; i++) {
+    const k = `${Math.round(points[i * 3] / q)},${Math.round(points[i * 3 + 1] / q)},${Math.round(points[i * 3 + 2] / q)}`
+    if (!seen.has(k)) seen.set(k, i)
+    weld[i] = seen.get(k)
+  }
+  const edges = new Map()
+  const add = (a, b) => {
+    const A = weld[a]
+    const B = weld[b]
+    if (A === B) return
+    const k = A < B ? A * n + B : B * n + A
+    edges.set(k, (edges.get(k) || 0) + 1)
+  }
+  for (let t = 0; t + 2 < index.length; t += 3) {
+    if (keep && !keep(t / 3)) continue
+    add(index[t], index[t + 1])
+    add(index[t + 1], index[t + 2])
+    add(index[t + 2], index[t])
+  }
+  const parent = new Map()
+  const next = new Map() // vertex → its neighbours along open edges
+  const find = (v) => {
+    while (parent.get(v) !== v) {
+      parent.set(v, parent.get(parent.get(v)))
+      v = parent.get(v)
+    }
+    return v
+  }
+  for (const [k, count] of edges) {
+    if (count !== 1) continue
+    const a = Math.floor(k / n)
+    const b = k % n
+    if (!next.has(a)) next.set(a, [])
+    if (!next.has(b)) next.set(b, [])
+    next.get(a).push(b)
+    next.get(b).push(a)
+    for (const v of [a, b]) if (!parent.has(v)) parent.set(v, v)
+    const ra = find(a)
+    const rb = find(b)
+    if (ra !== rb) parent.set(ra, rb)
+  }
+  const loops = new Map()
+  for (const v of parent.keys()) {
+    const r = find(v)
+    let l = loops.get(r)
+    if (!l) loops.set(r, (l = { verts: [], box: { min: [Infinity, Infinity, Infinity], max: [-Infinity, -Infinity, -Infinity] } }))
+    l.verts.push(v)
+    for (let a = 0; a < 3; a++) {
+      l.box.min[a] = Math.min(l.box.min[a], points[v * 3 + a])
+      l.box.max[a] = Math.max(l.box.max[a], points[v * 3 + a])
+    }
+  }
+  const out = [...loops.values()].filter((l) => l.verts.length >= 4)
+  for (const l of out) {
+    l.cycle = null
+    if (!l.verts.every((v) => next.get(v).length === 2)) continue
+    const cycle = [l.verts[0]]
+    let prev = -1
+    let at = l.verts[0]
+    for (;;) {
+      const [p, q] = next.get(at)
+      const go = p !== prev ? p : q
+      if (go === l.verts[0]) break
+      if (cycle.length > l.verts.length) break
+      cycle.push(go)
+      prev = at
+      at = go
+    }
+    if (cycle.length === l.verts.length) l.cycle = cycle
+  }
+  return out
+}
+
+// A modelled face has a hole in its skin for each eye and for the mouth, and their rims ARE the lid edges and the lips'
+// inner edges: the surest place for those markers. skin: [{ points, index, keep }]. Eyes and mouth without a hole round
+// them keep their markers. Returns { markers, notes, eyes: bool, mouth: bool }.
+export function refineMarkersFromSkin(markers, skin, axisX = 0, { eyes = true, mouth = true } = {}) {
+  const m = Object.fromEntries(Object.entries(completeFaceMarkers(markers)).map(([k, v]) => [k, [...v]]))
+  const notes = []
+  const M = faceMeasures(m)
+  const { U } = M
+  const loops = []
+  for (const row of skin || []) for (const l of openEdgeLoops(row.points, row.index, row.keep)) loops.push({ ...l, points: row.points })
+  const P = (l, v) => [l.points[v * 3], l.points[v * 3 + 1], l.points[v * 3 + 2]]
+  // The hole round a spot: the frontmost one (lips can fold in, so a mouth has a slit at the front and the inner rim of
+  // the lips behind it; an eye socket can have holes at its back). A thin slit counts if the spot is just off it.
+  const around = (x, y, maxW, maxH, minW, slack) => {
+    let best = null
+    for (const l of loops) {
+      const { min, max } = l.box
+      const w = max[0] - min[0]
+      const h = max[1] - min[1]
+      if (x < min[0] || x > max[0] || y < min[1] - slack || y > max[1] + slack || w > maxW || h > maxH || w < minW) continue
+      if (!best || max[2] > best.box.max[2]) best = l
+    }
+    return best
+  }
+  const found = { eyes: false, mouth: false }
+  if (eyes) {
+    for (const s of ['l', 'r']) {
+      const sign = s === 'l' ? 1 : -1
+      const e = m[`eye_${s}`]
+      const l = around(e[0], e[1], 1.3 * U, 0.9 * U, 0.12 * U, 0.05 * U)
+      if (!l) continue
+      const w = l.box.max[0] - l.box.min[0]
+      const pts = l.verts.map((v) => P(l, v))
+      const mid = pts.filter((p) => Math.abs(p[0] - e[0]) < 0.15 * w)
+      const use = mid.length >= 2 ? mid : pts
+      const top = use.reduce((a, b) => (b[1] > a[1] ? b : a))
+      const bot = use.reduce((a, b) => (b[1] < a[1] ? b : a))
+      const outer = pts.reduce((a, b) => ((b[0] - a[0]) * sign > 0 ? b : a))
+      if (!(top[1] > e[1]) || !(bot[1] < e[1])) {
+        // the hole is there but the eye marker sits off it: put the eye in the middle of the hole
+        e[0] = (l.box.min[0] + l.box.max[0]) / 2
+        e[1] = (top[1] + bot[1]) / 2
+      }
+      m[`lid_${s}`] = [e[0], top[1], top[2]]
+      m[`lidlow_${s}`] = [e[0], bot[1], bot[2]]
+      m[`corner_${s}`] = [...outer]
+      found.eyes = true
+    }
+  }
+  if (mouth) {
+    const y = M.mouthY
+    const l = around(M.cx, y, 2.2 * U, 0.8 * U, 0.15 * U, 0.2 * U)
+    if (l && l.box.min[1] > m.chin[1] && l.box.max[1] < m.nose[1]) {
+      const pts = l.verts.map((v) => P(l, v))
+      const left = pts.reduce((a, b) => (b[0] > a[0] ? b : a))
+      const right = pts.reduce((a, b) => (b[0] < a[0] ? b : a))
+      const w = left[0] - right[0]
+      const mid = pts.filter((p) => Math.abs(p[0] - M.cx) < 0.15 * w)
+      if (mid.length >= 2) {
+        const lineY = mid.reduce((a, p) => a + p[1], 0) / mid.length
+        const dy = lineY - y
+        m.lip_top[1] += dy
+        m.lip_bottom[1] += dy
+      }
+      m.mouth_l = [...left]
+      m.mouth_r = [...right]
+      found.mouth = true
+    }
+  }
+  if (found.eyes) notes.push('eyelids from the openings in the skin')
+  if (found.mouth) notes.push('mouth corners from the opening in the skin')
+  return { markers: enforceFaceMirror(m, axisX), notes, ...found }
+}
+
 export function refineMarkersFromParts(markers, parts, axisX = 0) {
   const m = Object.fromEntries(Object.entries(completeFaceMarkers(markers)).map(([k, v]) => [k, [...v]]))
   const notes = []

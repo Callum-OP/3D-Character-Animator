@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import { FACE_BONES, FACE_BONE_NAMES, computeFaceBoneWeights, faceBoneLayout, faceBonePoses, mixFaceBonePose } from './faceRigMath.js'
+import { FACE_BONES, FACE_BONE_NAMES, computeFaceBoneWeightsMixed, faceBoneLayout, faceBonePoses, mixFaceBonePose } from './faceRigMath.js'
 import { ensureSkinAttributes, refreshSkeleton, reindexForRemovedBones, notifyBonesChanged } from './partRig.js'
 import { lipsJoined } from './faceMouth.js'
 
@@ -34,7 +34,7 @@ export function addFaceBones(model, head, meshes, { markers, toFace, strength, e
   let eyePivots = sharedPivots
   const perMesh = meshes.map((row) => {
     const i = {}
-    const res = computeFaceBoneWeights(row.points, markers, { index: row.index, role: row.role || 'face', eyePivots: sharedPivots, info: i, jawShare: row.jawShare || null })
+    const res = computeFaceBoneWeightsMixed(row.points, markers, { index: row.index, role: row.role || 'face', eyePivots: sharedPivots, info: i, jawShare: row.jawShare || null, tongue: !!row.tongue }, row.parts || null)
     if (i.sealedMouth && lipsJoined(row.points, row.index, markers)) info.sealedMouth.push(row.mesh.name || `Part ${row.meshIndex + 1}`)
     info.innerParts += i.innerParts
     info.eyeParts += i.eyeParts

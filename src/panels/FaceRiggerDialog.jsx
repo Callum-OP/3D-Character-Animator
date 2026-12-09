@@ -3,12 +3,12 @@ import * as THREE from 'three'
 import { useStore } from '../store.js'
 import { getCurrentModel, requestRender } from '../three/scene.js'
 import {
-  FACE_MARKERS, FACE_SHAPES, validateFaceMarkers, moveFaceMarker, enforceFaceMirror, computeFaceShapes, faceMeasures, shapeNamesForSet, faceEyePivots, resolvePartRole,
+  FACE_MARKERS, FACE_SHAPES, validateFaceMarkers, moveFaceMarker, enforceFaceMirror, computeFaceShapesMixed, faceMeasures, shapeNamesForSet, faceEyePivots, resolvePartRole,
   completeFaceMarkers, FACE_BONE_NAMES, faceContext, mirrorFaceId,
 } from '../three/faceRigMath.js'
 import {
   FACINGS, FACE_RIG_MODES, faceRigMode, DEFAULT_FACE_STRENGTH, faceMeshCandidates, autoFindFace, samplePreview, getFaceRigSpec, buildFaceRigUndoable, removeFaceRigUndoable, faceRigShapeNames,
-  ownMouthMeshIndices,
+  ownMouthMeshIndices, partRoles,
 } from '../three/faceRig.js'
 import { MOUTH_MODES, MOUTH_PARTS, normalizeMouthSpec, mouthWanted, generateMouthParts, cutLipLine, lipsJoined } from '../three/faceMouth.js'
 import { FACE_PRESETS, resolveExpression } from '../three/faceExpressions.js'
@@ -190,7 +190,7 @@ function Dialog({ onClose }) {
         g.computeVertexNormals()
         const mesh = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: 0xc9c4c0, roughness: 0.8, side: THREE.DoubleSide }))
         t.group.add(mesh)
-        t.previews.push({ index: s.index, base: s.points, mesh, role: s.role, kind: s.kind })
+        t.previews.push({ index: s.index, base: s.points, mesh, role: s.role, kind: s.kind, parts: s.parts })
       }
     } catch (err) {
       setError(err?.message || String(err))
@@ -215,6 +215,7 @@ function Dialog({ onClose }) {
       p.mesh.geometry.dispose()
       p.mesh.geometry = p.uncut.geometry
       p.base = p.uncut.base
+      p.parts = p.uncut.parts
       delete p.uncut
     }
     const replacing = mouth.mode === 'replace'
@@ -238,7 +239,14 @@ function Dialog({ onClose }) {
               g.setAttribute('position', new THREE.Float32BufferAttribute(base.slice(), 3))
               g.setIndex(new THREE.BufferAttribute(c.index, 1))
               g.computeVertexNormals()
-              main.uncut = { base: main.base, geometry: main.mesh.geometry }
+              main.uncut = { base: main.base, geometry: main.mesh.geometry, parts: main.parts }
+              if (main.parts) {
+                // the copies made along the cut belong to the same part as the vertex they copy
+                const vertexSlot = new Int16Array(n + c.count)
+                vertexSlot.set(main.parts.vertexSlot)
+                for (let j = 0; j < c.count; j++) vertexSlot[n + j] = main.parts.vertexSlot[c.from[j]]
+                main.parts = { ...main.parts, vertexSlot }
+              }
               main.mesh.geometry = g
               main.base = base
               lipsCut = true
@@ -264,7 +272,7 @@ function Dialog({ onClose }) {
           const side = part.part === 'cavity' ? THREE.DoubleSide : THREE.FrontSide
           const mesh = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: part.colour, roughness: 0.7, side }))
           t.group.add(mesh)
-          t.previews.push({ index: `mouth:${part.part}`, base: part.points, mesh, role: 'inner', kind: null, jawShare: part.jaw, generated: true })
+          t.previews.push({ index: `mouth:${part.part}`, base: part.points, mesh, role: 'inner', kind: null, jawShare: part.jaw, tongue: part.part === 'tongue', generated: true })
         }
       } catch (err) {
         setError(err?.message || String(err))
@@ -308,7 +316,7 @@ function Dialog({ onClose }) {
           let d = shapeCache.current.get(ck)
           if (!d) {
             if (shapeCache.current.size > 80) shapeCache.current.clear()
-            d = computeFaceShapes(p.base, markers, { shapes: [name], strength, index: p.mesh.geometry.index?.array || null, role: roleOf(p), eyePivots, jawShare: p.jawShare || null })[name] || new Float32Array(0)
+            d = computeFaceShapesMixed(p.base, markers, { shapes: [name], strength, index: p.mesh.geometry.index?.array || null, role: roleOf(p), eyePivots, jawShare: p.jawShare || null, tongue: !!p.tongue }, p.parts ? partRoles(p.parts, p.base, markers) : null)[name] || new Float32Array(0)
             shapeCache.current.set(ck, d)
           }
           const w = weight * testValue

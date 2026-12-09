@@ -40,7 +40,7 @@ function nearest(points, p) {
   return best
 }
 const at = (d, i) => [d[i * 3], d[i * 3 + 1], d[i * 3 + 2]]
-const noEyeTurn = (n) => !/^eyeLook(In|Out)/.test(n)
+const noEyeTurn = (n) => !/^eyeLook(In|Out)/.test(n) && n !== 'tongueOut' // a sheet has no eyeballs and no tongue
 const ESSENTIAL_NO_EYES = ESSENTIAL_SHAPE_NAMES.filter(noEyeTurn)
 
 describe('Face Rigger markers', () => {

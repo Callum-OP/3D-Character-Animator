@@ -28,17 +28,20 @@ mocap retargeting, allows mesh-level edits for accessories and clothing, and add
   face expressions, as shape keys (the standard, and the default) or as **face
   bones**, in the browser as well as the desktop app (no Blender needed). It finds
   the face mesh (by the head bone, or the top of the model; a face split into one
-  part per material is picked up whole) and places 17 markers (eye centres, upper and lower eyelid edges, eye
-  corners, brows, mouth corners, lips, nose, chin and jaw hinge), which you check and drag in front and side views, with
+  part per material is picked up whole, and so is one mesh holding several materials, each part rigged as what it
+  is) and places 17 markers (eye centres, upper and lower eyelid edges, eye
+  corners, brows, mouth corners, lips, nose, chin and jaw hinge; the lids and mouth corners are fitted to the
+  openings in the skin), which you check and drag in front and side views, with
   left/right mirroring and undo. You can preview any shape or expression before
   building. Separate eye, brow and mouth parts place their markers exactly, which
-  suits flat anime faces. It adds up to 42 shape keys named like Apple ARKit's (`jawOpen`,
-  `mouthSmileLeft`, `eyeBlinkRight`, `eyeLookInLeft`…), built at the rest pose and taken through
+  suits flat anime faces. It adds up to the full set of 52 shape keys named like Apple ARKit's (`jawOpen`,
+  `mouthSmileLeft`, `eyeBlinkRight`, `mouthRollLower`, `tongueOut`…), so face capture data drives them directly, built at the rest pose and taken through
   each vertex's skinning so they move correctly on rigged faces. Each
   expression preset can also be added as a shape key of its own (`Expr Smile`,
   `Expr Sad`…), so expressions appear in the shape-key sliders. Lips that touch
   are told apart by the mesh's connections, so the mouth really opens; teeth and
-  tongue pieces behind the lips follow the jaw as one piece. It can also make a
+  tongue pieces behind the lips follow the jaw as one piece, and a tongue (the model's own or a generated one)
+  sticks out for `tongueOut`. Meshes stored as loose triangles work too. It can also make a
   **mouth inside** (the inside of the mouth, upper and lower teeth and a tongue,
   each optional, with your own colours, size, depth and teeth placement), added
   to a face that has none or replacing the model's own while the rig is on. It is
@@ -51,8 +54,8 @@ mocap retargeting, allows mesh-level edits for accessories and clothing, and add
   edge, and brows made as their own part move whole. A smaller essential
   set uses less memory, and the model's own shape keys are kept. Marker
   layouts can be saved and reused: on the same model they load exactly, and on
-  another model they are fitted to that face's eyes. The bone version adds 21
-  face bones under the head (jaw, lips, mouth corners, cheeks, nose, brows,
+  another model they are fitted to that face's eyes. The bone version adds 22
+  face bones under the head (jaw, tongue, lips, mouth corners, cheeks, nose, brows,
   eyelids and eyes) skinned with the same weights. They only turn, never move, so
   they pose, key, and export like body bones, BVH included. The face rig is saved with
   projects and scene layouts, exported in glTF/GLB, and undoable. The **Face** tab of

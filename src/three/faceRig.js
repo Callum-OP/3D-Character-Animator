@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import {
-  computeFaceShapes, detectFaceMarkers, boxOfPoints, weldGroups, vertexNormals, shapeNamesForSet, faceEyePivots, refineMarkersFromParts,
-  resolvePartRole, faceContext,
+  detectFaceMarkers, boxOfPoints, weldGroups, vertexNormals, shapeNamesForSet, faceEyePivots, refineMarkersFromParts,
+  resolvePartRole, faceContext, computeFaceShapesMixed, refineMarkersFromSkin,
 } from './faceRigMath.js'
 import { pushSceneHistory } from './sceneHistory.js'
 import { FACE_PRESETS, resolveExpression, expressionKeyName } from './faceExpressions.js'
@@ -60,6 +60,8 @@ const materialNames = (mesh) => (Array.isArray(mesh?.material) ? mesh.material :
 // 'opening' (the painted white of a flat eye), 'brow', 'mouth', 'teeth'
 // (teeth, tongue, gums), 'brow?' (a small part with a hair material: maybe brows) or null.
 export function partKind(mesh) {
+  // a face with its parts in one mesh is not a part itself (materialParts says what is in it)
+  if (materialNames(mesh).length > 1 && meshRole(mesh) === 'face' && materialParts(mesh)) return null
   const text = `${bare(mesh?.name)} ${materialNames(mesh).join(' ')}`
   const role = meshRole(mesh)
   if (role === 'fixed') return 'opening'
@@ -76,12 +78,76 @@ export function meshRole(mesh) {
   const name = bare(mesh?.name)
   if (/lash/i.test(name)) return 'lash'
   if (isEyeMeshName(name)) return 'eye'
-  const mats = materialNames(mesh).join(' ')
+  // one mesh, several materials: it is a face (with its parts in it) when one of them is
+  const names = materialNames(mesh)
+  if (names.length > 1) {
+    const roles = names.map((n) => materialRole(n))
+    return roles.includes('face') ? 'face' : roles[0]
+  }
+  return materialRole(names[0] || '')
+}
+function materialRole(mats) {
   if (/lash/i.test(mats)) return 'lash'
   if (/iris|pupil|cornea|highlight|catch_?light/i.test(mats) && !NOT_EYE.test(mats)) return 'eye'
   if (/(eye|sclera).*white|white.*eye|sclera/i.test(mats)) return 'fixed'
   if (/eye/i.test(mats) && !NOT_EYE.test(mats) && !/skin|face|head/i.test(mats)) return 'eye'
   return 'face'
+}
+
+// The parts inside one mesh with several materials (a whole face in one mesh: skin, lashes, eyes, brows, teeth …),
+// by material: { vertexSlot: Int16Array (-1 = no material), triSlot: Int16Array, slots: [{ name, role, kind, count }] },
+// or null for a mesh that is one part. A vertex several materials share goes with the skin.
+export function materialParts(mesh) {
+  const mats = Array.isArray(mesh?.material) ? mesh.material : null
+  const geo = mesh?.geometry
+  const pos = geo?.attributes?.position
+  if (!mats || mats.length < 2 || !geo.groups?.length || !pos) return null
+  const n = pos.count
+  const idx = geo.index ? geo.index.array : null
+  const tris = Math.floor((idx ? idx.length : n) / 3)
+  const triSlot = new Int16Array(tris).fill(-1)
+  const vertexSlot = new Int16Array(n).fill(-1)
+  const counts = new Array(mats.length).fill(0)
+  const stand = (mat, count) => ({ name: '', material: mat, geometry: { attributes: { position: { count } } } })
+  const roles = mats.map((mat) => meshRole(stand(mat, 0)))
+  for (const g of geo.groups) {
+    const slot = g.materialIndex ?? 0
+    if (slot < 0 || slot >= mats.length) continue
+    const end = Math.min(idx ? idx.length : n, g.start + (Number.isFinite(g.count) ? g.count : Infinity))
+    for (let k = g.start; k < end; k++) {
+      if (k % 3 === 0) triSlot[k / 3] = slot
+      const v = idx ? idx[k] : k
+      const old = vertexSlot[v]
+      if (old === -1) counts[slot]++
+      if (old === -1 || (roles[slot] === 'face' && roles[old] !== 'face')) vertexSlot[v] = slot
+    }
+  }
+  const slots = mats.map((mat, k) => ({ name: mat?.name || '', role: roles[k], kind: partKind(stand(mat, counts[k])), count: counts[k] }))
+  const used = slots.filter((sl) => sl.count)
+  if (used.length < 2 || used.every((sl) => sl.role === used[0].role && !sl.kind)) return null
+  return { vertexSlot, triSlot, slots }
+}
+
+// What each vertex of a several-part mesh is to the face: { of: Uint8Array, list: [role] } for computeFaceShapesMixed,
+// or null (one part). A small hair-coloured part counts as brows when it sits where brows are.
+export function partRoles(parts, points, markers) {
+  if (!parts) return null
+  const n = points.length / 3
+  const slotRole = parts.slots.map((sl, k) => {
+    if (sl.kind !== 'brow?') return sl.role
+    const sub = []
+    for (let i = 0; i < n; i++) if (parts.vertexSlot[i] === k) sub.push(points[i * 3], points[i * 3 + 1], points[i * 3 + 2])
+    return resolvePartRole(sl.role, sl.kind, new Float32Array(sub), markers)
+  })
+  const list = []
+  const of = new Uint8Array(n)
+  for (let i = 0; i < n; i++) {
+    const role = parts.vertexSlot[i] >= 0 ? slotRole[parts.vertexSlot[i]] : 'face'
+    let r = list.indexOf(role)
+    if (r < 0) r = list.push(role) - 1
+    of[i] = r
+  }
+  return list.length > 1 ? { of, list } : null
 }
 
 export function findHeadBone(model) {
@@ -291,8 +357,22 @@ export function autoFindFace(model, facing = '+z', meshIndices = null) {
     // Separate eye, brow and mouth parts say exactly where those are (a flat anime face has no shape to find them by).
     const parts = chosen.filter((i) => i !== main.index).map((i) => model.meshes[i]).filter((m) => m?.geometry?.attributes?.position)
       .map((m) => ({ points: sampleMesh(model, m, facing).points, kind: partKind(m) })).filter((p) => p.kind)
+    // a whole face in one mesh: its eye, brow and mouth materials are parts too
+    const own = materialParts(mesh)
+    if (own) {
+      own.slots.forEach((slot, k) => {
+        if (!slot.kind || !slot.count) return
+        const sub = []
+        for (let i = 0; i < n; i++) if (own.vertexSlot[i] === k) sub.push(points[i * 3], points[i * 3 + 1], points[i * 3 + 2])
+        parts.push({ points: new Float32Array(sub), kind: slot.kind })
+      })
+    }
     const refined = refineMarkersFromParts(det.markers, parts, det.axisX)
-    return { meshIndices: chosen, markers: refined.markers, axisX: det.axisX, notes: [...notes, ...det.notes, ...refined.notes] }
+    // The holes in the skin for the eyes and the mouth are where the lids and lips really are (an eye's white part
+    // can run on under the skin, and a mouth part sits behind the lips).
+    const skinOnly = own ? (t) => own.triSlot[t] < 0 || (own.slots[own.triSlot[t]].role === 'face' && !own.slots[own.triSlot[t]].kind) : null
+    const skin = refineMarkersFromSkin(refined.markers, [{ points, index: triangleIndex(mesh.geometry), keep: skinOnly }], det.axisX)
+    return { meshIndices: chosen, markers: skin.markers, axisX: det.axisX, notes: [...notes, ...det.notes, ...refined.notes, ...skin.notes] }
   })
 }
 
@@ -319,7 +399,7 @@ export function samplePreview(model, meshIndices, facing) {
       .filter(Boolean)
       .map((mesh) => {
         const { points } = sampleMesh(model, mesh, facing)
-        return { index: model.meshes.indexOf(mesh), name: mesh.name, points, geometryIndex: triangleIndex(mesh.geometry), role: meshRole(mesh), kind: partKind(mesh) }
+        return { index: model.meshes.indexOf(mesh), name: mesh.name, points, geometryIndex: triangleIndex(mesh.geometry), role: meshRole(mesh), kind: partKind(mesh), parts: materialParts(mesh) }
       }),
   )
 }
@@ -523,6 +603,10 @@ function rigRole(mesh, points, markers) {
   if (mesh.__faceRiggerMouth) return 'inner'
   return resolvePartRole(meshRole(mesh), partKind(mesh), points, markers)
 }
+// For a mesh holding several parts (see materialParts): each vertex's role.
+function rigParts(mesh, points, markers) {
+  return mesh.__faceRiggerMouth ? null : partRoles(materialParts(mesh), points, markers)
+}
 
 export const FACE_RIG_MODES = [
   ['shapes', 'Shape keys (standard)'],
@@ -570,7 +654,7 @@ export function buildFaceRig(model, rawSpec) {
       const geo = mesh.geometry
       const info = {}
       const role = roleOf(mesh)
-      const shapes = computeFaceShapes(points, spec.markers, { shapes: todo, strength: spec.strength, index: triangleIndex(geo), role, eyePivots, info, jawShare: mesh.__faceRiggerJaw || null })
+      const shapes = computeFaceShapesMixed(points, spec.markers, { shapes: todo, strength: spec.strength, index: triangleIndex(geo), role, eyePivots, info, jawShare: mesh.__faceRiggerJaw || null, tongue: mesh.__faceRiggerMouth === 'tongue' }, rigParts(mesh, points, spec.markers))
       if (info.sealedMouth && lipsJoined(points, triangleIndex(geo), spec.markers)) sealed.push(mesh.name || `Part ${meshIndex + 1}`)
       innerParts += info.innerParts || 0
       eyeParts += info.eyeParts || 0
@@ -671,7 +755,7 @@ function buildFaceBoneRig(model, spec) {
         continue
       }
       const { points } = sampleMesh(model, mesh, spec.facing)
-      rows.push({ mesh, meshIndex, points, index: triangleIndex(geo), role: rigRole(mesh, points, spec.markers), jawShare: mesh.__faceRiggerJaw || null })
+      rows.push({ mesh, meshIndex, points, index: triangleIndex(geo), role: rigRole(mesh, points, spec.markers), parts: rigParts(mesh, points, spec.markers), jawShare: mesh.__faceRiggerJaw || null, tongue: mesh.__faceRiggerMouth === 'tongue' })
     }
     if (!rows.some((r) => r.role !== 'inner')) throw new Error('Face bones need the face mesh to be skinned to the skeleton. Use shape keys for this character.')
     const toFace = facingMatrix(spec.facing).multiply(new THREE.Matrix4().copy(model.root.matrixWorld).invert())
