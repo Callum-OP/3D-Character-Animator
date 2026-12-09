@@ -4,7 +4,7 @@ import { useStore } from '../store.js'
 import { getCurrentModel, requestRender } from '../three/scene.js'
 import {
   FACE_MARKERS, FACE_SHAPES, validateFaceMarkers, moveFaceMarker, enforceFaceMirror, computeFaceShapes, faceMeasures, shapeNamesForSet, faceEyePivots, resolvePartRole,
-  completeFaceMarkers, FACE_BONE_NAMES, faceContext,
+  completeFaceMarkers, FACE_BONE_NAMES, faceContext, mirrorFaceId,
 } from '../three/faceRigMath.js'
 import {
   FACINGS, FACE_RIG_MODES, faceRigMode, DEFAULT_FACE_STRENGTH, faceMeshCandidates, autoFindFace, samplePreview, getFaceRigSpec, buildFaceRigUndoable, removeFaceRigUndoable, faceRigShapeNames,
@@ -58,6 +58,10 @@ function Dialog({ onClose }) {
   const [axisX, setAxisX] = useState(0)
   const [mirror, setMirror] = useState(true)
   const [selected, setSelected] = useState('eye_l')
+  // Several markers picked at once (Shift/Ctrl+click, or Shift/Ctrl+drag a box): dragging one moves them all.
+  // Empty = just `selected`; otherwise it holds `selected` too.
+  const [picked, setPicked] = useState([])
+  const [box, setBox] = useState(null) // the box being dragged out, in px within the stage
   const [view, setView] = useState('front')
   const [shapeSet, setShapeSet] = useState(existing?.shapeSet || 'full')
   const [mode, setMode] = useState(existing?.mode || 'shapes') // shape keys are the standard, so the default
@@ -384,8 +388,9 @@ function Dialog({ onClose }) {
           t.markers.set(l.id, s)
         }
         s.position.fromArray(m[l.id])
-        s.scale.setScalar((U * (l.id === selected ? 0.06 : 0.04)) / Math.sqrt(viewState.current.zoom))
-        s.material.opacity = l.id === selected ? 1 : 0.8
+        const on = l.id === selected || picked.includes(l.id)
+        s.scale.setScalar((U * (on ? 0.06 : 0.04)) / Math.sqrt(viewState.current.zoom))
+        s.material.opacity = on ? 1 : 0.8
       }
       const pts = []
       for (const [a, b] of LINKS) pts.push(...m[a], ...m[b])
@@ -497,6 +502,7 @@ function Dialog({ onClose }) {
       else if (!mod && (k === '+' || k === '=')) zoomBy(1.25)
       else if (!mod && (k === '-' || k === '_')) zoomBy(0.8)
       else if (!mod && k === '0') fitView()
+      else if (k === 'escape' && picked.length) setPicked([])
       else if (k === 'escape') onClose()
       else handled = false
       if (handled) {
@@ -513,6 +519,32 @@ function Dialog({ onClose }) {
     const to = view === 'front' ? { x: world.x, y: world.y } : { z: world.z, y: world.y }
     commit(moveFaceMarker(mkRef.current, id, to, { mirror, axisX }))
   }
+  // where each marker is on the canvas, in px from its top-left
+  function markerScreen(r) {
+    const t = three.current
+    const out = new Map()
+    for (const l of FACE_MARKERS) {
+      const p = new THREE.Vector3(...mkRef.current[l.id]).project(t.camera)
+      out.set(l.id, [((p.x + 1) / 2) * r.width, ((1 - p.y) / 2) * r.height])
+    }
+    return out
+  }
+  const selection = () => (picked.length ? picked : [selected])
+  function pickMarkers(ids, current = selection()) {
+    const next = [...new Set(ids)]
+    if (!next.length) return
+    setPicked(next.length > 1 ? next : [])
+    setSelected(next.includes(selected) && current.includes(selected) ? selected : next[next.length - 1])
+  }
+  // Shift/Ctrl+click: add a marker to the selection, or take it out
+  function toggleMarker(id) {
+    const cur = selection()
+    if (!cur.includes(id)) return pickMarkers([...cur, id], cur)
+    const rest = cur.filter((x) => x !== id)
+    if (!rest.length) return
+    setPicked(rest.length > 1 ? rest : [])
+    setSelected(rest[rest.length - 1])
+  }
   function onPointerDown(ev) {
     if (!mkRef.current) return
     if (ev.button === 1 || ev.button === 2) {
@@ -522,24 +554,57 @@ function Dialog({ onClose }) {
     }
     if (ev.button !== 0) return
     const { world, r } = toWorld(ev)
-    const t = three.current
+    const px = ev.clientX - r.left
+    const py = ev.clientY - r.top
     let best = null
     let bestD = 14
-    for (const l of FACE_MARKERS) {
-      const p = new THREE.Vector3(...mkRef.current[l.id]).project(t.camera)
-      const d = Math.hypot(((p.x + 1) / 2) * r.width - (ev.clientX - r.left), ((1 - p.y) / 2) * r.height - (ev.clientY - r.top))
+    for (const [id, [x, y]] of markerScreen(r)) {
+      const d = Math.hypot(x - px, y - py)
       if (d < bestD) {
         bestD = d
-        best = l.id
+        best = id
       }
     }
-    const id = best || selected
-    setSelected(id)
-    drag.current = { id }
+    const add = ev.shiftKey || ev.ctrlKey || ev.metaKey
+    canvasRef.current.setPointerCapture(ev.pointerId)
+    if (add && best) {
+      toggleMarker(best)
+      return
+    }
+    if (add) {
+      // a box: the markers inside it join the selection when it is let go
+      drag.current = { box: true, x0: px, y0: py, r }
+      setBox({ x0: px, y0: py, x1: px, y1: py })
+      return
+    }
+    const cur = selection()
+    if (best && cur.length > 1 && cur.includes(best)) {
+      // move the whole selection by how far the pointer goes; the grabbed marker leads (it wins a mirrored pair)
+      drag.current = { group: [best, ...cur.filter((x) => x !== best)], from: world.clone(), start: mkRef.current }
+      setSelected(best)
+    } else {
+      const id = best || selected
+      setPicked([])
+      setSelected(id)
+      drag.current = { id }
+      applyPoint(id, world)
+    }
     dragStart.current = mkRef.current
     setDragging(true)
-    canvasRef.current.setPointerCapture(ev.pointerId)
-    applyPoint(id, world)
+  }
+  function moveGroup(g, world) {
+    const d = world.clone().sub(g.from)
+    let out = g.start
+    const done = new Set()
+    for (const id of g.group) {
+      if (done.has(id)) continue
+      const p = g.start[id]
+      const to = view === 'front' ? { x: p[0] + d.x, y: p[1] + d.y } : { z: p[2] + d.z, y: p[1] + d.y }
+      out = moveFaceMarker(out, id, to, { mirror, axisX })
+      done.add(id)
+      if (mirror) done.add(mirrorFaceId(id)) // its partner already follows, mirrored
+    }
+    commit(out)
   }
   function onPointerMove(ev) {
     const d = drag.current
@@ -553,6 +618,11 @@ function Dialog({ onClose }) {
       draw()
       return
     }
+    if (d.box) {
+      setBox({ x0: d.x0, y0: d.y0, x1: ev.clientX - d.r.left, y1: ev.clientY - d.r.top })
+      return
+    }
+    if (d.group) return moveGroup(d, toWorld(ev).world)
     applyPoint(d.id, toWorld(ev).world)
   }
   function onPointerUp(ev) {
@@ -562,6 +632,20 @@ function Dialog({ onClose }) {
       canvasRef.current.releasePointerCapture(ev.pointerId)
     } catch {
       /* not captured */
+    }
+    if (d?.box) {
+      const r = canvasRef.current.getBoundingClientRect()
+      const x1 = ev.clientX - r.left
+      const y1 = ev.clientY - r.top
+      const [xa, xb] = [Math.min(d.x0, x1), Math.max(d.x0, x1)]
+      const [ya, yb] = [Math.min(d.y0, y1), Math.max(d.y0, y1)]
+      const inside = [...markerScreen(r)].filter(([, [x, y]]) => x >= xa && x <= xb && y >= ya && y <= yb).map(([id]) => id)
+      if (inside.length) {
+        const cur = selection()
+        pickMarkers([...cur, ...inside], cur)
+      }
+      setBox(null)
+      return
     }
     if (d && !d.pan && dragStart.current && dragStart.current !== mkRef.current) {
       history.current.push(dragStart.current)
@@ -765,9 +849,20 @@ function Dialog({ onClose }) {
                       onPointerUp={onPointerUp}
                       onContextMenu={(e) => e.preventDefault()}
                     />
+                    {box && (
+                      <div
+                        className="face-select-box"
+                        style={{
+                          left: (canvasRef.current?.offsetLeft || 0) + Math.min(box.x0, box.x1),
+                          top: (canvasRef.current?.offsetTop || 0) + Math.min(box.y0, box.y1),
+                          width: Math.abs(box.x1 - box.x0),
+                          height: Math.abs(box.y1 - box.y0),
+                        }}
+                      />
+                    )}
                     {!meshIndices.length && <div className="autorig-empty">Tick the face mesh above</div>}
                     <div className="autorig-hint">
-                      Wheel: zoom · right/middle-drag: pan · Ctrl+Z: undo · blue rings: the eye openings the blink closes{view === 'side' ? ' · set the jaw hinge just in front of the ear' : ''}
+                      Wheel: zoom · right/middle-drag: pan · Shift/Ctrl+drag: select several · Ctrl+Z: undo · blue rings: the eye openings the blink closes{view === 'side' ? ' · set the jaw hinge just in front of the ear' : ''}
                     </div>
                   </div>
                   <div className="autorig-side">
@@ -778,7 +873,18 @@ function Dialog({ onClose }) {
                             <div key={g}>
                               <div className="autorig-group">{g}</div>
                               {items.map((l) => (
-                                <button key={l.id} className={'autorig-item' + (selected === l.id ? ' active' : '')} onClick={() => setSelected(l.id)}>
+                                <button
+                                  key={l.id}
+                                  className={'autorig-item' + (selected === l.id || picked.includes(l.id) ? ' active' : '')}
+                                  title="Shift/Ctrl+click to select several"
+                                  onClick={(e) => {
+                                    if (e.shiftKey || e.ctrlKey || e.metaKey) toggleMarker(l.id)
+                                    else {
+                                      setPicked([])
+                                      setSelected(l.id)
+                                    }
+                                  }}
+                                >
                                   <span className="autorig-dot" style={{ background: '#' + COLORS[l.group].toString(16).padStart(6, '0') }} />
                                   {l.label}
                                 </button>

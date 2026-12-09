@@ -40,6 +40,7 @@ import {
   isClothShrinkwrap,
 } from '../three/clothmod.js'
 import EditableValue from './EditableValue.jsx'
+import { beginShapeKeyEdit } from '../three/shapeKeyHistory.js'
 import ColorControl from './ColorControl.jsx'
 import MaterialEditor from './MaterialEditor.jsx'
 import RegionEditor from './RegionEditor.jsx'
@@ -76,6 +77,7 @@ const AXES = ['X', 'Y', 'Z']
 export default function MeshPanel() {
   const modelInfo = useStore((s) => s.modelInfo)
   const selectedMeshUuid = useStore((s) => s.selectedMeshUuid)
+  const shapeKeyVersion = useStore((s) => s.shapeKeyVersion) // shape-key undo / redo: read the values again
   const selectedMeshUuids = useStore((s) => s.selectedMeshUuids)
   const setSelectedMeshUuid = useStore((s) => s.setSelectedMeshUuid)
   const toggleMeshSelection = useStore((s) => s.toggleMeshSelection)
@@ -343,6 +345,7 @@ export default function MeshPanel() {
     selectedMesh?.morphTargetInfluences?.length,
     selectedMesh?.morphTargetDictionary,
     selectedMesh?.geometry?.morphAttributes?.position?.length,
+    shapeKeyVersion,
   ])
 
   if (!modelInfo && objectPartGroups.length === 0) {
@@ -494,6 +497,11 @@ export default function MeshPanel() {
                       onChange={(e) => {
                         const nextValue = Math.min(1, Math.max(0, parseFloat(e.target.value)))
                         if (!Number.isFinite(nextValue)) return
+                        // one undo step per drag (recorded when it is let go)
+                        beginShapeKeyEdit([
+                          { mesh: selectedMesh, idx },
+                          ...(linkedShapeKeys ? getLinkedMorphTargets(selectedMesh, name) : []),
+                        ])
                         selectedMesh.morphTargetInfluences[idx] = nextValue
                         setMorphValues((prev) => ({ ...prev, [idx]: nextValue }))
                         if (linkedShapeKeys) {

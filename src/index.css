@@ -3856,6 +3856,7 @@ body {
 .autorig-seg { display: flex; gap: 4px; }
 .autorig-seg .btn.active { outline: 2px solid var(--accent); }
 .autorig-canvas { width: 100%; height: min(60vh, 560px); background: var(--panel-bg); border-radius: 6px; touch-action: none; cursor: crosshair; display: block; }
+.face-select-box { position: absolute; pointer-events: none; border: 1px dashed var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); border-radius: 2px; }
 .autorig-empty { position: absolute; inset: 44px 0 0 0; display: flex; align-items: center; justify-content: center; opacity: 0.7; pointer-events: none; }
 .autorig-side { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .autorig-list { max-height: min(48vh, 440px); overflow: auto; border: 1px solid var(--panel-border); background: var(--panel-bg); border-radius: 6px; padding: 4px; }

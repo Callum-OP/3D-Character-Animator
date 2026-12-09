@@ -1071,6 +1071,8 @@ export const useStore = create((set) => ({
   // Bumped by the mesh-edit engine on every edit (gizmo drag, undo, reset…)
   // so the transform fields can re-read the selected part's values.
   meshVersion: 0,
+  // Bumped when shape-key values change behind the panels' backs (undo / redo of a slider), so they read them again.
+  shapeKeyVersion: 0,
 
   setSelectedMeshUuid: (selectedMeshUuid) =>
     set({ selectedMeshUuid, selectedMeshUuids: selectedMeshUuid != null ? [selectedMeshUuid] : [] }),
@@ -1109,6 +1111,7 @@ export const useStore = create((set) => ({
   setMeshGizmoMode: (meshGizmoMode) => set({ meshGizmoMode }),
   setLinkedShapeKeys: (linkedShapeKeys) => set({ linkedShapeKeys }),
   bumpMeshVersion: () => set((s) => ({ meshVersion: s.meshVersion + 1 })),
+  bumpShapeKeyVersion: () => set((s) => ({ shapeKeyVersion: s.shapeKeyVersion + 1 })),
 
   setBoneFilter: (boneFilter) => set({ boneFilter }),
   setDeformOnly: (deformOnly) => set({ deformOnly }),

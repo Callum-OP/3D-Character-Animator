@@ -2,6 +2,7 @@ import { getCurrentModel, requestRender } from './scene.js'
 import { collectShapeKeys, readShapeKey, writeShapeKey } from '../panels/ShapeKeyPickerUtils.js'
 import { resolveExpression, indexShapeKeys, isFaceShapeName, captureCanonical, canonicalShapeName } from './faceExpressions.js'
 import { pushSceneHistory } from './sceneHistory.js'
+import { useStore } from '../store.js'
 import { cleanTypeName, putEntry } from './poseLibraryStore.js'
 import { faceRigMode, faceRigBoneQuats, faceRigBoneNames, readFaceRigBoneValues } from './faceRig.js'
 import { FACE_SHAPE_NAMES } from './faceRigMath.js'
@@ -65,6 +66,7 @@ function snapshot(keys) {
 }
 function restore(snap) {
   for (const [k, v] of snap) writeShapeKey(k, v)
+  useStore.getState().bumpShapeKeyVersion?.() // the shape-key sliders show the restored values
   requestRender()
 }
 
