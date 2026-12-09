@@ -404,8 +404,8 @@ export function normalizeFaceRigSpec(spec) {
 }
 
 export const FACE_RIG_MODES = [
-  ['shapes', 'Shape keys (ARKit, the standard)'],
-  ['bones', 'Face bones (key / export like body bones, BVH)'],
+  ['shapes', 'Shape keys (standard)'],
+  ['bones', 'Face bones (BVH-friendly)'],
 ]
 
 // Build the face shape keys from `spec` (replacing any this character already has from the Face Rigger).

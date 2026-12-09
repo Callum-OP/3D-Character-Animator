@@ -1467,7 +1467,7 @@ export function refineMarkersFromParts(markers, parts, axisX = 0) {
     }
     eyesPlaced = true
   }
-  if (eyesPlaced) notes.push('placed the eyes from the eye parts')
+  if (eyesPlaced) notes.push('eyes from the eye parts')
   // ---- brows: a part over each eye, not far above it ----
   let browsPlaced = false
   for (const s of ['l', 'r']) {
@@ -1486,7 +1486,7 @@ export function refineMarkersFromParts(markers, parts, axisX = 0) {
       break
     }
   }
-  if (browsPlaced) notes.push('placed the brows from the brow parts')
+  if (browsPlaced) notes.push('brows from the brow parts')
   // ---- mouth: the inside of the mouth (or the teeth) sets its middle and width ----
   const mouth = boxOf(['mouth']) || boxOf(['teeth'])
   if (mouth && mouth.size[0] > 0) {
@@ -1498,7 +1498,7 @@ export function refineMarkersFromParts(markers, parts, axisX = 0) {
       m.lip_bottom[1] += dy
       m.mouth_l = [axisX + half, cy, m.mouth_l[2]]
       m.mouth_r = [axisX - half, cy, m.mouth_r[2]]
-      notes.push('placed the mouth from the mouth parts')
+      notes.push('mouth from the mouth parts')
     }
   }
   return { markers: enforceFaceMirror(m, axisX), notes }

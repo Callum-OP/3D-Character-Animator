@@ -3884,8 +3884,21 @@ body {
 .face-presets select, .face-presets input { width: 100%; min-width: 0; box-sizing: border-box; }
 .face-presets-row { display: flex; gap: 6px; }
 .face-presets-row .btn { flex: 1; }
-.face-test { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px 16px; align-items: center; }
-.face-test select { max-width: 100%; }
+/* Face Rigger step 3: labelled fields (label above its control) that wrap, and a separate action bar */
+.face-build-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px 18px; align-items: start; }
+.face-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; font-size: calc(13px * var(--ui-text, 1)); }
+.face-field-label { display: flex; justify-content: space-between; gap: 8px; font-size: calc(12px * var(--ui-text, 1)); opacity: 0.8; }
+.face-field-label b { font-weight: 600; opacity: 1; }
+.face-field select { width: 100%; min-width: 0; box-sizing: border-box; text-overflow: ellipsis; }
+.face-field input[type='range'] { width: 100%; margin: 0; height: 30px; }
+.face-rigger .face-field select { height: 30px; }
+.face-field-label { min-height: 16px; align-items: baseline; }
+.face-field.is-disabled { opacity: 0.5; }
+.face-field-check { flex-direction: row; align-items: center; gap: 8px; align-self: end; min-height: 30px; }
+.face-field-check input { flex: none; margin: 0; }
+.face-actions { margin-top: 14px; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px; }
+.face-actions .btn { width: auto; flex: none; min-width: 150px; padding-left: 18px; padding-right: 18px; }
+.face-estimate { margin-right: auto; font-size: calc(12px * var(--ui-text, 1)); opacity: 0.75; white-space: nowrap; }
 /* Face expressions (Pose panel + Pose Library) */
 .face-thumb { display: block; width: 100%; aspect-ratio: 1; border-radius: 7px; background: linear-gradient(145deg, rgba(var(--tint-rgb), .055), rgba(var(--tint-rgb), .015)); }
 .face-quick { display: grid; grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); gap: 6px; margin: 6px 0; }
@@ -4110,3 +4123,36 @@ img.pl-thumb-model { object-fit: contain; }
   align-items: center;
   justify-content: space-between;
 }
+
+/* Face Rigger: its own field styling (the Auto Rigger shares the autorig-* layout classes) */
+.face-rigger select,
+.face-rigger input[type='text'] {
+  min-height: 30px;
+  padding: 4px 8px;
+  border: 1px solid var(--panel-border);
+  border-radius: 6px;
+  background: var(--sidebar-bg);
+  color: var(--text);
+  font: inherit;
+  font-size: calc(12px * var(--ui-text, 1));
+}
+.face-rigger select:focus-visible,
+.face-rigger input[type='text']:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+.face-rigger .autorig-source { margin-top: 6px; }
+.face-rigger .autorig-source .btn,
+.face-rigger .autorig-viewbar .btn { width: auto; flex: none; white-space: nowrap; padding: 6px 12px; }
+.face-rigger .autorig-viewbar { row-gap: 6px; }
+.face-rigger .face-facing { gap: 8px; }
+.face-rigger .face-facing select { width: auto; max-width: 100%; }
+.face-link {
+  background: none;
+  border: 0;
+  padding: 0;
+  margin: 0 0 6px;
+  color: var(--accent);
+  font: inherit;
+  font-size: calc(12px * var(--ui-text, 1));
+  cursor: pointer;
+}
+.face-link:hover { text-decoration: underline; }
+.pl-face-warning .btn { width: auto; flex: none; white-space: nowrap; padding: 6px 12px; }

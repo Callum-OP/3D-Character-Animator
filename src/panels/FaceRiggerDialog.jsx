@@ -71,6 +71,10 @@ function Dialog({ onClose }) {
   const [previewVersion, setPreviewVersion] = useState(0)
   const [dragging, setDragging] = useState(false)
   const detectedRef = useRef(null)
+  // The mesh list shows the head's meshes (and anything ticked); the body, clothes and shoes only on request.
+  const [allMeshes, setAllMeshes] = useState(false)
+  const shownRows = allMeshes ? rows : rows.filter((r) => r.headVerts > 0 || meshIndices.includes(r.index))
+  const otherRows = rows.length - rows.filter((r) => r.headVerts > 0 || meshIndices.includes(r.index)).length
   const [presets, setPresets] = useState(() => listMarkerPresets())
   const [presetId, setPresetId] = useState('')
   const [naming, setNaming] = useState(null) // the name being typed while saving a layout
@@ -581,7 +585,7 @@ function Dialog({ onClose }) {
   return (
     <div className="autorig-backdrop" onClick={onClose}>
       <FloatingFrame layout={layout} maxWidth={1180}>
-        <div className="autorig-dialog" role="dialog" aria-modal="true" aria-label="Face Rigger">
+        <div className="autorig-dialog face-rigger" role="dialog" aria-modal="true" aria-label="Face Rigger">
           <div className="autorig-head drag-handle" onPointerDown={layout.onDragStart}>
             <div>
               <span className="autorig-eyebrow">Rigging</span>
@@ -605,18 +609,23 @@ function Dialog({ onClose }) {
               <section className="autorig-card">
                 <h3><span className="autorig-step">1</span>Find the face</h3>
                 <div className="face-mesh-list" role="group" aria-label="Face meshes">
-                  {rows.map((r) => (
+                  {shownRows.map((r) => (
                     <label key={r.index} className="autorig-check" title={`${r.verts.toLocaleString()} vertices${r.headVerts ? ` · ${r.headVerts.toLocaleString()} on the head` : ''}`}>
                       <input type="checkbox" checked={meshIndices.includes(r.index)} onChange={(e) => toggleMesh(r.index, e.target.checked)} />
                       {r.name}{r.material && r.material !== r.name ? <span className="face-mesh-material"> · {r.material}</span> : null}{r.likely ? ' ★' : ''}
                     </label>
                   ))}
                 </div>
+                {otherRows > 0 && (
+                  <button className="face-link" onClick={() => setAllMeshes((v) => !v)}>
+                    {allMeshes ? 'Show only the head’s meshes' : `Show the other ${otherRows} mesh${otherRows === 1 ? '' : 'es'} (body, clothes…)`}
+                  </button>
+                )}
                 <div className="autorig-source">
                   <button className="btn secondary" onClick={() => runAutoFind(null, facing, false)} title="Pick the face mesh and place the markers again">Auto-find face</button>
                   <button className="btn secondary" onClick={() => runAutoFind(meshIndices, facing)} disabled={!meshIndices.length} title="Place the markers again on the ticked meshes">Re-place markers</button>
-                  <label className="autorig-check">
-                    Facing{' '}
+                  <label className="autorig-check face-facing">
+                    Facing
                     <select value={facing} onChange={(e) => onFacing(e.target.value)}>
                       {FACINGS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
                     </select>
@@ -721,54 +730,53 @@ function Dialog({ onClose }) {
                 </div>
                 {markers && (
                   <p className="autorig-note">
-                    Markers were placed from the shape of the face. Check the eyes, eyelids and mouth corners in the front view, and the jaw hinge in the side view.
-                    {notes.length ? ' Note: ' + notes.join('; ') + '.' : ''}
+                    {notes.length ? `Markers placed automatically: ${notes.join('; ')}. ` : 'Markers placed automatically from the shape of the face. '}
+                    Check the eyes, eyelids and mouth corners in the front view, and the jaw hinge in the side view.
                   </p>
                 )}
               </section>
 
               <section className="autorig-card">
                 <h3><span className="autorig-step">3</span>Try it and build</h3>
-                <div className="face-test">
-                  <label className="autorig-check" title="Shape keys are the usual way (ARKit blendshapes). Face bones pose, key and export like body bones, BVH included.">
-                    Make{' '}
+                <div className="face-build-grid">
+                  <label className="face-field" title="Shape keys are the usual way (ARKit blendshapes). Face bones pose, key and export like body bones, BVH included.">
+                    <span className="face-field-label">Make</span>
                     <select value={mode} onChange={(e) => setMode(e.target.value)} aria-label="Rig type">
                       {FACE_RIG_MODES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
                     </select>
                   </label>
-                  <label className="autorig-check">
-                    Preview{' '}
+                  <label className="face-field" title="How far every shape moves. Raise it for cartoon faces, lower it for subtle ones.">
+                    <span className="face-field-label">Strength <b>{Math.round(strength * 100)}%</b></span>
+                    <input type="range" min="0.2" max="1.5" step="0.05" value={strength} aria-label="Strength" onChange={(e) => setStrength(Number(e.target.value))} />
+                  </label>
+                  <label className="face-field">
+                    <span className="face-field-label">Preview</span>
                     <select value={test} onChange={(e) => setTest(e.target.value)} aria-label="Preview a shape or expression">
                       <option value="">Nothing (neutral)</option>
                       <optgroup label="Expressions">
                         {FACE_PRESETS.filter((p) => Object.keys(p.values).length).map((p) => <option key={p.id} value={`preset:${p.id}`}>{p.name}</option>)}
                       </optgroup>
                       <optgroup label="Single shapes">
-                        {FACE_SHAPES.filter((s) => shapeSet === 'full' || s.essential).map((s) => <option key={s.name} value={`shape:${s.name}`}>{s.label} ({s.name})</option>)}
+                        {FACE_SHAPES.filter((s) => mode === 'bones' || shapeSet === 'full' || s.essential).map((s) => <option key={s.name} value={`shape:${s.name}`}>{s.label} ({s.name})</option>)}
                       </optgroup>
                     </select>
                   </label>
-                  <label className="hand-slider">
-                    <span>Amount</span>
-                    <input type="range" min="0" max="1" step="0.01" value={testValue} onChange={(e) => setTestValue(Number(e.target.value))} disabled={!test} />
-                    <b>{Math.round(testValue * 100)}%</b>
-                  </label>
-                  <label className="hand-slider" title="How far every shape moves. Raise it for cartoon faces, lower it for subtle ones.">
-                    <span>Strength</span>
-                    <input type="range" min="0.2" max="1.5" step="0.05" value={strength} onChange={(e) => setStrength(Number(e.target.value))} />
-                    <b>{Math.round(strength * 100)}%</b>
+                  <label className={'face-field' + (test ? '' : ' is-disabled')}>
+                    <span className="face-field-label">Preview amount <b>{Math.round(testValue * 100)}%</b></span>
+                    <input type="range" min="0" max="1" step="0.01" value={testValue} aria-label="Preview amount" onChange={(e) => setTestValue(Number(e.target.value))} disabled={!test} />
                   </label>
                   {mode === 'shapes' && (
                     <>
-                      <label className="autorig-check" title="The essential set skips jaw sideways, lip raises, stretch, cheek puff and nose sneer, and uses less memory.">
-                        Shapes{' '}
-                        <select value={shapeSet} onChange={(e) => setShapeSet(e.target.value)}>
+                      <label className="face-field" title="The essential set skips jaw sideways, lip raises, stretch, cheek puff and nose sneer, and uses less memory.">
+                        <span className="face-field-label">Shapes</span>
+                        <select value={shapeSet} onChange={(e) => setShapeSet(e.target.value)} aria-label="Which shapes">
                           <option value="full">All {FACE_SHAPES.length}</option>
                           <option value="essential">Essential {shapeNamesForSet('essential').length}</option>
                         </select>
                       </label>
-                      <label className="autorig-check" title="Adds each preset (Smile, Sad, Angry, Wink …) as one shape key too, so they are in the shape-key sliders. Uses more memory.">
-                        <input type="checkbox" checked={expressions} onChange={(e) => setExpressions(e.target.checked)} /> Also add the expressions as shape keys
+                      <label className="face-field face-field-check" title="Adds each preset (Smile, Sad, Angry, Wink …) as one shape key too, so they are in the shape-key sliders. Uses more memory.">
+                        <input type="checkbox" checked={expressions} onChange={(e) => setExpressions(e.target.checked)} />
+                        <span>Also add the expressions as shape keys</span>
                       </label>
                     </>
                   )}
@@ -776,8 +784,8 @@ function Dialog({ onClose }) {
                 {problems.length > 0 && <pre className="autorig-problems">{problems.join('\n')}</pre>}
                 {error && <pre className="autorig-error">{error}</pre>}
                 {done && <pre className="autorig-done">{done}</pre>}
-                <div className="autorig-actions">
-                  <span className="autorig-estimate">
+                <div className="face-actions">
+                  <span className="face-estimate">
                     {mode === 'bones'
                       ? `${FACE_BONE_NAMES.length} face bones under the head`
                       : `${totalVerts.toLocaleString()} vertices × ${shapeCount} shapes ≈ ${memoryMB < 1 ? '<1' : Math.round(memoryMB)} MB`}
