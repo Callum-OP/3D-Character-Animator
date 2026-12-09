@@ -55,7 +55,7 @@ async function importOnto(root, text, name) {
 
 describe('travelling presets start where the character stands', () => {
   // These files' saved rest pose was captured metres away from their first frame; the clip must not start there.
-  it.each([['slide', slide], ['run', run]])('%s', async (name, text) => {
+  it.each([['slide', slide], ['run', run], ['sprint', sprint]])('%s', async (name, text) => {
     const root = await loadBase()
     root.updateMatrixWorld(true)
     const hips = root.getObjectByName('Hips') || root.getObjectByProperty('isBone', true)
