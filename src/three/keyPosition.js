@@ -18,6 +18,10 @@ import {
   getRootRestPlacement,
   setRootPlacement,
   setScratchOrigin,
+  getStoppedPlacement,
+  keepStoppedHome,
+  getRestBoneQuat,
+  getDrivenBoneNames,
 } from './animation.js'
 import { keepEditorKeys } from './clipSwitch.js'
 import { startWorkingFromClip } from './clipSave.js'
@@ -290,7 +294,19 @@ export function keyCharacterPosition({ time, shapes = [], preserveMotion = true,
 
   // 2. what this same clip plays at this time, untouched — read from the clip's own curves
   //    (scrubbing the rig would leave hand-moved bones as they are)
-  const reference = hasActiveAction() ? sampleDisplayedReference(time, shown) : shown
+  //    While stopped nothing is armed, so the untouched placement is where Stop left the character: a turn
+  //    or move made since is a hand change that belongs in this key, not a new home for the character.
+  const armed = hasActiveAction()
+  const stopped = armed ? null : getStoppedPlacement()
+  //    Likewise the body: Stop shows the rest pose, so a bone turned while stopped is a change from rest.
+  const restPose = () => shown.pose.map((item) => ({
+    name: item.name,
+    quat: getRestBoneQuat(item.name) || item.quat,
+    pos: getRestBonePosition(item.name) || item.pos,
+  }))
+  const reference = armed ? sampleDisplayedReference(time, shown) : { pose: restPose(), root: stopped ? stopped.shown : shown.root }
+  // Which bones the clip on screen plays (read before re-arming): their earlier frames show the clip, not rest.
+  const driven = armed ? getDrivenBoneNames() : new Set()
 
   // 3. the key data that will play from now on
   const prep = prepareEditing({ preserveMotion, reference })
@@ -329,8 +345,10 @@ export function keyCharacterPosition({ time, shapes = [], preserveMotion = true,
       })
     : null
 
+  const keyedBones = only ? keyed.bones.filter((item) => only.has(item.name)) : keyed.bones
+  const tracksBefore = st().animData.tracks || {}
   if (rootKey) st().addRootKeyframe(time, rootKey.pos, rootKey.quat, ripple)
-  st().addKeyframesAtTime(only ? keyed.bones.filter((item) => only.has(item.name)) : keyed.bones, time, ripple)
+  st().addKeyframesAtTime(keyedBones, time, ripple)
   if (shapes.length) st().addShapeKeysAtTime(shapes, time)
   if (neighbours) {
     for (const [t, { list, root }] of neighbours) {
@@ -338,10 +356,56 @@ export function keyCharacterPosition({ time, shapes = [], preserveMotion = true,
       if (list.length) st().addKeyframesAtTime(list, t, false)
     }
   }
+  // A bone's first key holds back to the start, so keying it at a later frame would silently change every
+  // earlier frame (frame 0 included). Pin what those frames showed with a key at 0.
+  const anchors = frameZeroAnchors({
+    before: tracksBefore,
+    after: st().animData.tracks || {},
+    names: [...keyedBones, ...(neighbours ? [...neighbours.values()].flatMap((n) => n.list) : [])].map((item) => item.name),
+    reference,
+    driven,
+    restQuatOf: getRestBoneQuat,
+    restPositionOf: getRestBonePosition,
+  })
+  if (anchors.length) st().addPlainKeyframesAtTime(anchors, 0)
+  if (stopped) keepStoppedHome()
 
   // 5. rebuild what plays from the new keys and put the playhead on this time
   commitEditedKeys({ time, loop, speed, clipName, adopted, editDuration })
   return { keptAs, bakedFrom: fromBake ? clipName : null, root: rootKey }
+}
+
+const START_EPS = 1e-6
+
+// Keys to add at time 0 so keying later frames leaves the start of the animation as it was. For each bone keyed
+// in this edit whose keys used to start after 0 (or that had none): what frame 0 showed before — its old first
+// key, the clip's value when the clip on screen drives it, otherwise its rest pose — unless frame 0 still shows
+// that anyway. Pure: `before` / `after` are the tracks either side of the edit.
+export function frameZeroAnchors({ before, after, names, reference, driven = new Set(), restQuatOf = () => null, restPositionOf = () => null }) {
+  const refByName = new Map((reference?.pose || []).map((item) => [item.name, item]))
+  const anchors = []
+  for (const name of new Set(names)) {
+    const previous = before?.[name] || []
+    if (previous.some((k) => k.time <= START_EPS)) continue
+    const now = after?.[name] || []
+    if (!now.length || now.some((k) => k.time <= START_EPS)) continue
+    let was = null
+    if (previous.length) was = sampleBoneKeys(previous, 0)
+    else if (driven.has(name) && refByName.has(name)) {
+      const ref = refByName.get(name)
+      was = { quat: ref.quat, pos: ref.pos || null }
+    } else {
+      const quat = restQuatOf(name)
+      if (quat) was = { quat, pos: restPositionOf(name) }
+    }
+    if (!was) continue
+    const shows = sampleBoneKeys(now, 0)
+    const keepsPos = now.some((k) => k.pos)
+    const pos = keepsPos ? was.pos || shows.pos : null
+    if (sameQuat(shows.quat, was.quat) && (!keepsPos || samePos(shows.pos, pos))) continue
+    anchors.push({ name, quat: [...was.quat], pos: pos ? [...pos] : null })
+  }
+  return anchors
 }
 
 function travels(keys) {

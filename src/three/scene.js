@@ -184,6 +184,7 @@ import {
   play,
   pause,
   hasActiveAction,
+  getHomePlacement,
   stop,
   getImportedClipsData,
   restoreImportedClips,
@@ -3810,10 +3811,11 @@ export function getSceneData() {
   }
   if (state.currentModel) {
     const root = state.currentModel.root
+    const home = getHomePlacement()
     data.character = {
       name: state.currentModel.info.name,
-      position: root.position.toArray(),
-      quaternion: root.quaternion.toArray(),
+      position: home ? home.pos : root.position.toArray(),
+      quaternion: home ? home.quat : root.quaternion.toArray(),
       scale: root.scale.toArray(),
       meshSymmetry: getSymmetryData(state.currentModel),
       partRigs: getPartRigData(state.currentModel),
@@ -4019,6 +4021,7 @@ export function getProjectData() {
 
     if (id !== state.activeCharacterId) setActiveCharacter(id)
     const live = useStore.getState()
+    const home = getHomePlacement()
 
     characters.push({
       id,
@@ -4027,8 +4030,9 @@ export function getProjectData() {
       fileName: model.file.name,
       blob: model.file,
       transform: {
-        position: model.root.position.toArray(),
-        quaternion: model.root.quaternion.toArray(),
+        // the home placement, not wherever the frame on screen has put the character
+        position: home ? home.pos : model.root.position.toArray(),
+        quaternion: home ? home.quat : model.root.quaternion.toArray(),
         scale: model.root.scale.toArray(),
       },
       pose: getPose(),

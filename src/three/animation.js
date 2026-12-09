@@ -75,7 +75,7 @@ function newEntry(model) {
     editCuts: null,
     editMorphs: null,
     rootRest: null,
-    stopRest: null, // placement before Stop showed a clip's first position key (see stop / activate)
+    stopRest: null, // the home placement Stop put the character back on (see stop / activate)
     stopShown: null, // what Stop left the root at, to tell whether the person has moved it since
     meshRest: null,
     morphRest: null,
@@ -2098,21 +2098,19 @@ export function stop() {
   a.inPlace = false
   if (!anyPlaying()) a.refs.setContinuousRender(false)
   restoreRest()
-  // Stop shows where the animation starts, so a clip whose first position key is at 0 leaves the
-  // character on it. That is only a view of the start, not where the character was placed: remember
-  // the placement so the next clip starts from it (see activate). Only when something was actually
-  // running — pressing Stop again must not snap a character the person has since moved.
+  // Stop shows the REST: rest pose and the character's home placement, never frame 0. Frame 0 is a frame like
+  // any other — showing its position key here made a turn keyed on frame 0 look like a change to the rest.
+  // Remember the placement (and what Stop left on screen) so anything done while stopped can tell a hand move,
+  // which belongs in a key, from the home placement (see keyCharacterPosition and activate). Only when
+  // something was actually running — pressing Stop again must not snap a character the person has since moved.
   const placement = a.rootRest ? { pos: [...a.rootRest.pos], quat: [...a.rootRest.quat] } : null
   restoreRootRest()
   if (wasActive) {
     a.stopRest = null
     a.stopShown = null
-    if (a.editRoot?.length && a.editRoot[0].time <= 1e-6) {
-      sampleRoot(0)
-      if (placement && a.model) {
-        a.stopRest = placement
-        a.stopShown = { pos: a.model.root.position.toArray(), quat: a.model.root.quaternion.toArray() }
-      }
+    if (placement && a.model) {
+      a.stopRest = placement
+      a.stopShown = { pos: a.model.root.position.toArray(), quat: a.model.root.quaternion.toArray() }
     }
   }
   applyMeshPlaybackSnapshot(a.meshRest)
@@ -2229,6 +2227,52 @@ export function setRootPlacement(placement) {
 
 export function getRootRestPlacement() {
   return a.rootRest ? { pos: [...a.rootRest.pos], quat: [...a.rootRest.quat] } : null
+}
+
+// The character's home placement (where it stands before any position key reaches it), whatever frame is on
+// screen: the armed timeline's rest, or, while stopped and not moved since, the rest Stop remembered. Null when
+// nothing is known beyond where the model stands now. Saving uses this, so a project saved (or auto-saved for
+// crash recovery) while parked on a turned frame does not reopen with that frame's turn as the rest.
+export function getHomePlacement() {
+  const copy = (p) => ({ pos: [...p.pos], quat: [...p.quat] })
+  if (a.rootRest) return copy(a.rootRest)
+  if (!a.action && a.stopRest && a.stopShown && a.model) {
+    const current = { pos: a.model.root.position.toArray(), quat: a.model.root.quaternion.toArray() }
+    if (sameRootPlacement(current, a.stopShown)) return copy(a.stopRest)
+  }
+  return null
+}
+
+// While stopped: the home placement Stop remembered and what it left on screen ({ rest, shown }), or null when
+// there is nothing armed to have stopped (a freshly loaded character, or something is armed right now).
+export function getStoppedPlacement() {
+  if (a.action || !a.stopRest || !a.stopShown) return null
+  return { rest: { pos: [...a.stopRest.pos], quat: [...a.stopRest.quat] }, shown: { pos: [...a.stopShown.pos], quat: [...a.stopShown.quat] } }
+}
+
+// After keying a hand move made while stopped: the move now lives in a key, so the next arm must not take the
+// moved placement as the new home. Treat where the character stands now as "where Stop left it".
+export function keepStoppedHome() {
+  if (a.action || !a.stopRest || !a.model) return
+  a.stopShown = { pos: a.model.root.position.toArray(), quat: a.model.root.quaternion.toArray() }
+}
+
+// The bone's own rest-pose local rotation (null when unknown).
+export function getRestBoneQuat(name) {
+  const bone = a.model?.bones?.find((item) => item.name === name)
+  const rest = bone && a.restQuats?.get(bone)
+  return rest ? rest.toArray() : null
+}
+
+// Names of the bones whose rotation the armed clip drives (empty when nothing is armed).
+export function getDrivenBoneNames() {
+  const names = new Set()
+  for (const track of a.clip?.tracks || []) {
+    let parsed
+    try { parsed = THREE.PropertyBinding.parseTrackName(track.name) } catch { continue }
+    if (parsed.nodeName && parsed.propertyName === 'quaternion') names.add(parsed.nodeName)
+  }
+  return names
 }
 
 // What the clip on screen plays at `time` with NO hand edits applied — read from the playing

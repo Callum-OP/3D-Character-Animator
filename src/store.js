@@ -1841,6 +1841,15 @@ export const useStore = create((set) => ({
       return { animData: { ...s.animData, tracks } }
     }),
 
+  // Insert-or-replace keys at `time` and nothing else: no carrying or replacing onto later keys. Used to pin a
+  // bone's earlier value at frame 0 when its first key goes in later (see keyCharacterPosition).
+  addPlainKeyframesAtTime: (list, time) =>
+    set((s) => {
+      const tracks = { ...s.animData.tracks }
+      for (const { name, quat, pos } of list) tracks[name] = keyBone(tracks[name], time, quat, pos, false, null)
+      return { animData: { ...s.animData, tracks } }
+    }),
+
   deleteKeyframe: (name, time) =>
     set((s) => {
       const tracks = { ...s.animData.tracks }
