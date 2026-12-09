@@ -569,28 +569,49 @@ export function setPinBaker(baker) {
   pinBaker = baker
 }
 
+// Writes every track of `clip` at a time onto the model, every time. (An AnimationMixer only writes a value that
+// changed since its last frame, so a bone the clip holds still would keep the pins' result from the frame before
+// and the pins would then be solved again on top of it.)
+function clipWriter(clip, root) {
+  const parts = clip.tracks.map((track) => ({ binding: THREE.PropertyBinding.create(root, track.name), at: track.createInterpolant() }))
+  return (t) => {
+    for (const p of parts) p.binding.setValue(p.at.evaluate(t), 0)
+  }
+}
+
 // A copy of `clip` whose rotation tracks for the pinned limbs are re-sampled with the pins applied, so the locks
 // travel with the saved clip. Everything else in the clip (other bones, root motion, mesh/shape-key data) is
 // untouched. Returns null when there is nothing to bake.
+//
+// The pins hold a bone at a spot in the world, so the limb they bend depends on where the body stands. Each frame is
+// therefore solved with the character placed the way this clip plays on screen: from its home placement (not
+// wherever the frame on screen left it), moved by the clip's own root tracks and, when it is the clip on screen,
+// its position keys and "remove built-in movement".
 function bakePinsIntoClip(clip, fps) {
   if (!pinBaker || !a.model || !pinBaker.any(a.model)) return null
   const names = pinBaker.bones(a.model)
   const bones = a.model.bones.filter((b) => names.has(b.name))
   if (!bones.length || !(clip.duration > 0)) return null
   const frames = Math.max(2, Math.round(clip.duration * fps) + 1)
-  const mixer = new THREE.AnimationMixer(a.model.root)
-  const act = mixer.clipAction(clip)
-  act.loop = THREE.LoopOnce
-  act.clampWhenFinished = true
-  act.play()
-  const savedPos = a.model.root.position.clone()
-  const savedQuat = a.model.root.quaternion.clone()
+  const root = a.model.root
+  const onScreen = a.sourceClip === clip
+  const played = onScreen && a.inPlace ? getInPlaceClip(clip) : clip
+  const rootKeys = onScreen && a.editRoot && a.editRoot.length ? a.editRoot : null
+  const savedPos = root.position.clone()
+  const savedQuat = root.quaternion.clone()
+  const home = getHomePlacement() || { pos: savedPos.toArray(), quat: savedQuat.toArray() }
+  const savedBones = a.model.bones.map((b) => [b, b.position.clone(), b.quaternion.clone(), b.scale.clone()])
+  const write = clipWriter(played, root)
   const times = []
   const values = new Map(bones.map((b) => [b, []]))
   for (let f = 0; f < frames; f++) {
     const t = (f / (frames - 1)) * clip.duration
-    mixer.setTime(t)
-    a.model.root.updateWorldMatrix(true, true)
+    restoreRest()
+    root.position.fromArray(home.pos)
+    root.quaternion.fromArray(home.quat)
+    write(t)
+    if (rootKeys && (t >= rootKeys[0].time || !a.rootRest)) applyRootAt(rootKeys, t, root) // as sampleRoot does
+    root.updateWorldMatrix(true, true)
     pinBaker.apply(a.model, t)
     times.push(t)
     for (const b of bones) {
@@ -601,12 +622,15 @@ function bakePinsIntoClip(clip, fps) {
       arr.push(x, y, z, w)
     }
   }
-  mixer.stopAllAction()
-  mixer.uncacheClip(clip)
-  restoreRest()
-  a.model.root.position.copy(savedPos)
-  a.model.root.quaternion.copy(savedQuat)
-  a.model.root.updateWorldMatrix(true, true)
+  // Put back exactly what was on screen (the live mixer will not rewrite values it thinks it already set).
+  for (const [b, p, q, s] of savedBones) {
+    b.position.copy(p)
+    b.quaternion.copy(q)
+    b.scale.copy(s)
+  }
+  root.position.copy(savedPos)
+  root.quaternion.copy(savedQuat)
+  root.updateWorldMatrix(true, true)
   a.refs.requestRender()
 
   const baked = clip.clone()
