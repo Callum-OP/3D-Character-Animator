@@ -897,8 +897,19 @@ export function retargetParsed(parsed, model, names, hip, clipName, { preserveFo
       yawFix.setFromAxisAngle(new THREE.Vector3(0, 1, 0), -Math.atan2(fwd.x, fwd.z))
     }
     if (tgtHip) {
-      if (restPose || parsed.useSourceRest) srcHipStart.copy(restSrcP.get(srcHip))
-      else srcHip.getWorldPosition(srcHipStart)
+      if (restPose || parsed.useSourceRest) {
+        srcHipStart.copy(restSrcP.get(srcHip))
+        // The rest is the reference, so a first frame with the hips shifted over one foot keeps that shift. But a
+        // file's rest can have been captured somewhere else in the scene (one preset's sat 6 m from its first frame),
+        // which would start the clip that far from the character. A hip cannot get further than its own height from
+        // where it stands without the feet moving, so past that the clip starts, along the ground, where the
+        // character stands. Height still comes from the rest (a clip that starts crouched stays crouched).
+        const first = srcHip.getWorldPosition(new THREE.Vector3())
+        if (Math.hypot(first.x - srcHipStart.x, first.z - srcHipStart.z) > Math.max(srcHipStart.y, 0.01)) {
+          srcHipStart.x = first.x
+          srcHipStart.z = first.z
+        }
+      } else srcHip.getWorldPosition(srcHipStart)
       const tgtY = restTgtP.get(tgtHip).y
       hipScale = srcHipStart.y > 1e-4 && tgtY > 1e-4 ? tgtY / srcHipStart.y : 1
       if (tgtHip.parent) hipParentInv.copy(tgtHip.parent.matrixWorld).invert()
