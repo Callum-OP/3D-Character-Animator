@@ -38,7 +38,13 @@ mocap retargeting, allows mesh-level edits for accessories and clothing, and add
   expression preset can also be added as a shape key of its own (`Expr Smile`,
   `Expr Sad`…), so expressions appear in the shape-key sliders. Lips that touch
   are told apart by the mesh's connections, so the mouth really opens; teeth and
-  tongue pieces behind the lips follow the jaw as one piece. Eyes look up, down,
+  tongue pieces behind the lips follow the jaw as one piece. It can also make a
+  **mouth inside** (the inside of the mouth, upper and lower teeth and a tongue,
+  each optional, with your own colours, size, depth and teeth placement), added
+  to a face that has none or replacing the model's own while the rig is on. It is
+  fitted behind the face's skin and covers its mouth opening, and opens with the jaw.
+  Lips modelled as one joined surface can be cut apart along the lip line so they
+  open (removing the rig puts them back). Eyes look up, down,
   in and out: eyeballs (a separate eye mesh, or eyeballs inside the face) turn
   about one shared centre, the lids follow a little, and a flat painted eye's
   iris and pupil slide while its white stays put. Eyelashes ride on the lid

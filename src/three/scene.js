@@ -2099,6 +2099,21 @@ function cloneCharacterModel(source) {
   function cloneFaceRig(rig) {
     if (!rig) return undefined
     const out = { ...rig, spec: JSON.parse(JSON.stringify(rig.spec)), added: (rig.added || []).map((a) => ({ ...a, names: [...a.names] })) }
+    if (rig.mouth) {
+      // the generated mouth's meshes are the copy's own (cloned with the root); its marks are not, so they are copied
+      const meshes = rig.mouth.meshes.map((m) => {
+        const c = nodeMap.get(m)
+        if (c) {
+          c.__faceRiggerMouth = m.__faceRiggerMouth
+          c.__faceRiggerJaw = m.__faceRiggerJaw
+        }
+        return c
+      })
+      const cut = rig.mouth.cut ? { ...rig.mouth.cut, mesh: nodeMap.get(rig.mouth.cut.mesh), original: rig.mouth.cut.original.clone() } : null
+      out.mouth = meshes.every(Boolean) && (!cut || cut.mesh)
+        ? { ...rig.mouth, meshes, hidden: rig.mouth.hidden.map(([m, v]) => [nodeMap.get(m), v]).filter(([m]) => m), cut }
+        : null
+    }
     if (!rig.bones) return out
     const r = rig.bones
     const created = r.created.map((bone) => nodeMap.get(bone))

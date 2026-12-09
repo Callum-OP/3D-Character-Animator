@@ -701,7 +701,8 @@ export function eyeballParts(points, index, markers, M = faceMeasures(markers), 
 //   'fixed'  the white of a flat (anime) eye painted on the face: nothing moves it, the lids close over it
 //   'lash'   eyelashes: they ride on the lid edge, nothing else moves them
 //   'brow'   eyebrows made as their own part: only the brow shapes move them, each brow as one piece
-export const FACE_ROLES = ['face', 'eye', 'fixed', 'lash', 'brow']
+//   'inner'  a mouth part the Face Rigger made (faceMouth.js): only the jaw moves it, by each vertex's own share
+export const FACE_ROLES = ['face', 'eye', 'fixed', 'lash', 'brow', 'inner']
 const LID_SHAPE = /^eye(Blink|Wide|Squint|LookUp|LookDown)/
 
 // A part that MIGHT be brows (a small part with a hair material: see faceRig.js partKind) is brows when it sits at
@@ -744,8 +745,13 @@ export function faceContext(points, markers, { index = null, eyeMesh = false, ro
   // 0 = upper side of the mouth, 1 = lower side. By the mesh's connections across the mouth, by height out on the cheeks.
   const lowerSide = (p, i) => {
     const dx = Math.max(0, lateral(p) - mouthW / 2)
-    const b = Math.max(0.18 * lipGap, 0.012 * U) + dx * 0.7
-    const centre = mouthY - dx * 0.45
+    const b = Math.max(0.18 * lipGap, 0.012 * U) + dx * 0.35
+    // Out from the mouth corner the split dips a little (the fold beside the mouth), then climbs towards the jaw hinge
+    // by the ear, following the jawbone: the whole lower jaw drops, so an open mouth keeps a round chin.
+    const dip = 0.25 * U
+    const centre = dx <= dip
+      ? mouthY - dx * 0.45
+      : mouthY - dip * 0.45 + (markers.jaw[1] - (mouthY - dip * 0.45)) * Math.min(1, (dx - dip) / (0.85 * U))
     const spatial = 1 - smoothstep(centre - b, centre + b, p[1])
     const topo = sides ? sides.lower[i] : -1
     if (topo < 0) return spatial
@@ -756,10 +762,15 @@ export function faceContext(points, markers, { index = null, eyeMesh = false, ro
   const jawWeight = (p, i) => {
     if (inner && inner[i] >= 0) return inner[i] // a lower tooth row / tongue moves with the jaw as one piece
     const wv = lowerSide(p, i)
+    // The skin under the jaw goes with it, and the stretch is taken further down the neck: holding the under-chin back
+    // pulled the chin into a point with a dent behind it.
     const below = markers.chin[1] - p[1]
-    const wn = 1 - smoothstep(0.1 * U, 0.75 * U, below)
-    const wz = smoothstep(markers.jaw[2] - 0.1 * U, markers.jaw[2] + 0.35 * U, p[2])
-    return wv * wn * wz * faceSide(p)
+    const wn = 1 - smoothstep(0.3 * U, 1.1 * U, below)
+    // Fades out well behind the hinge (the back of the head). Skin near the hinge hardly moves as the jaw turns, so the
+    // sides of the jaw can follow fully: fading them early left the middle dropping alone and the chin pinched to a point.
+    const wz = smoothstep(markers.jaw[2] - 0.6 * U, markers.jaw[2] + 0.1 * U, p[2])
+    const ws = 1 - smoothstep(1.3 * U, 1.9 * U, lateral(p))
+    return wv * wn * wz * ws
   }
   // Mouth area weight (ellipse round the lips).
   const mouthArea = (p, sx = 0.85, sy = 0.6) => {
@@ -855,7 +866,19 @@ export function faceContext(points, markers, { index = null, eyeMesh = false, ro
   }
 }
 
-const JAW_ANGLE = 0.45 // ≈ 26° at full strength
+const JAW_ANGLE = 0.45 // ≈ 26° at full strength, turning about the hinge marker
+
+// Where the jaw turns from when it opens. A real jaw slides forward and down as it opens, so it drops more evenly than
+// a pure turn about the hinge by the ear (which left the jaw's sides behind and pulled the chin into a long point).
+// Turning about a point further back gives that even drop with a turn alone, so the face bones (which only turn) can
+// do it too. The angle is scaled so the chin drops as far as it would about the hinge.
+export function jawOpenPivot(markers) {
+  const M = faceMeasures(markers)
+  const j = markers.jaw
+  const pivot = [j[0], j[1] + 0.1 * M.U, j[2] - 0.9 * M.U]
+  const lever = (p) => Math.hypot(markers.chin[1] - p[1], markers.chin[2] - p[2])
+  return { pivot, angle: JAW_ANGLE * lever(j) / Math.max(1e-9, lever(pivot)) }
+}
 const LID_OVERLAP = 0.04 // the upper lid closes a touch past the meeting point, so no sliver of eye is left showing
 const LOOK_UP_DOWN = 0.35 // ≈ 20°
 const LOOK_SIDE = 0.45 // ≈ 26°
@@ -880,14 +903,47 @@ export function eyeLookAngles(name) {
   return [0, m[1] === 'In' ? inward : -inward]
 }
 
+// The jaw shapes of a generated mouth part (see faceMouth.js): each vertex follows the jaw by its own share, so the
+// floor of the mouth, the lower teeth and the tongue drop with the chin and the roof stays.
+function innerJawShapes(points, markers, shapes, strength, jawShare) {
+  const n = points.length / 3
+  const out = {}
+  if (!jawShare) return out
+  const { U } = faceMeasures(markers)
+  const jo = jawOpenPivot(markers)
+  const want = new Set(shapes)
+  const make = (name, fn) => {
+    if (!want.has(name)) return
+    const d = new Float32Array(n * 3)
+    let moved = false
+    for (let i = 0; i < n; i++) {
+      const w = jawShare[i] * strength
+      if (!(w > 1e-6)) continue
+      const o = fn([points[i * 3], points[i * 3 + 1], points[i * 3 + 2]])
+      d[i * 3] = o[0] * w
+      d[i * 3 + 1] = o[1] * w
+      d[i * 3 + 2] = o[2] * w
+      moved = true
+    }
+    if (moved) out[name] = d
+  }
+  make('jawOpen', (p) => sub(rotateAboutX(p, jo.pivot, jo.angle), p))
+  make('jawForward', () => [0, 0, 0.12 * U])
+  make('jawLeft', () => [0.14 * U, 0, 0])
+  make('jawRight', () => [-0.14 * U, 0, 0])
+  return out
+}
+
 // computeFaceShapes(points, markers, opts):
 //   opts.index     the mesh's triangle index (0, 1, 2 … for a non-indexed mesh). Lets the jaw tell touching lips apart
 //                  and find teeth, tongue and eyeballs (see mouthSideField, innerMouthParts, eyeballParts)
 //   opts.eyeMesh   the whole mesh is eyeballs: only the eyeLook shapes move it
 //   opts.info      given { sealedMouth, innerParts, eyeParts }
-export function computeFaceShapes(points, markers, { shapes = FACE_SHAPE_NAMES, strength = 1, index = null, eyeMesh = false, role = 'face', eyePivots = null, info = null } = {}) {
+//   opts.jawShare  (role 'inner': a generated mouth part) how much each vertex goes with the jaw; only the jaw moves it
+export function computeFaceShapes(points, markers, { shapes = FACE_SHAPE_NAMES, strength = 1, index = null, eyeMesh = false, role = 'face', eyePivots = null, info = null, jawShare = null } = {}) {
   const n = points.length / 3
   if (eyeMesh) role = 'eye'
+  if (role === 'inner') return innerJawShapes(points, markers, shapes, strength, jawShare)
   const want = new Set(shapes.filter((name) =>
     role === 'face' || (role === 'eye' && name.startsWith('eyeLook')) || (role === 'lash' && LID_SHAPE.test(name)) ||
     (role === 'brow' && name.startsWith('brow'))))
@@ -941,10 +997,11 @@ export function computeFaceShapes(points, markers, { shapes = FACE_SHAPE_NAMES, 
   const lookOnly = (name) => eyeMesh && !name.startsWith('eyeLook')
 
   // ---- jaw ----
+  const jawOpen = jawOpenPivot(markers)
   if (!lookOnly('jaw')) {
     build('jawOpen', (p, i) => {
       const w = jawWeight(p, i)
-      return w > 0 ? scale(sub(rotateAboutX(p, markers.jaw, JAW_ANGLE), p), w) : null
+      return w > 0 ? scale(sub(rotateAboutX(p, jawOpen.pivot, jawOpen.angle), p), w) : null
     })
     build('jawForward', (p, i) => { const w = jawWeight(p, i); return w > 0 ? [0, 0, 0.12 * U * w] : null })
     build('jawLeft', (p, i) => { const w = jawWeight(p, i); return w > 0 ? [0.14 * U * w, 0, 0] : null })
@@ -1123,7 +1180,7 @@ export function faceBoneLayout(markers, eyePivots = null) {
   const { M, U } = C
   const depth = 0.7 * U // how far behind its spot a sliding bone turns from
   const slide = (tip) => ({ pivot: [tip[0], tip[1], tip[2] - depth], tip: [...tip] })
-  const out = { Face_Jaw: { pivot: [...markers.jaw], tip: [...markers.chin] } }
+  const out = { Face_Jaw: { pivot: jawOpenPivot(markers).pivot, tip: [...markers.chin] } }
   for (const s of ['l', 'r']) {
     const S = s.toUpperCase()
     const corner = markers[`mouth_${s}`]
@@ -1146,10 +1203,17 @@ export function faceBoneLayout(markers, eyePivots = null) {
 // How much each vertex belongs to each face bone: Float32Array(n * FACE_BONES.length), each vertex's total ≤ 1 (the
 // rest stays with the bones it had). Filled in priority order (eyes, lids, corners, lips, nose, brows, cheeks, jaw) so
 // overlapping areas share sensibly. Also returns the eyeballs' centres for the eye bones.
-export function computeFaceBoneWeights(points, markers, { index = null, eyeMesh = false, role = 'face', eyePivots = null, info = null } = {}) {
+export function computeFaceBoneWeights(points, markers, { index = null, eyeMesh = false, role = 'face', eyePivots = null, info = null, jawShare = null } = {}) {
   const n = points.length / 3
   const K = FACE_BONES.length
   const weights = new Float32Array(n * K)
+  if (role === 'inner') {
+    // a generated mouth part: each vertex's own share goes to the jaw, the rest stays with the head
+    const jaw = BONE.Face_Jaw
+    for (let i = 0; i < n; i++) weights[i * K + jaw] = Math.min(1, Math.max(0, jawShare ? jawShare[i] : 0))
+    if (info) Object.assign(info, { sealedMouth: false, innerParts: 0, eyeParts: 0 })
+    return { weights, eyePivots: null, wholeBall: { l: false, r: false } }
+  }
   if (eyeMesh) role = 'eye'
   if (role === 'fixed') {
     if (info) Object.assign(info, { sealedMouth: false, innerParts: 0, eyeParts: 0 })
@@ -1206,12 +1270,31 @@ export function computeFaceBoneWeights(points, markers, { index = null, eyeMesh 
       take(`Face_LidLower_${S}`, C.lidWeight(p, e, false) * lidProfile(e, dx, false))
     }
     if (role === 'lash') continue
-    for (const s of ['l', 'r']) take(`Face_MouthCorner_${s.toUpperCase()}`, C.cornerWeight(p, s, 0.4))
-    for (const s of ['l', 'r']) {
-      const S = s.toUpperCase()
-      take(`Face_LipLower_${S}`, C.lipWeight(p, i, s, true))
-      take(`Face_LipUpper_${S}`, C.lipWeight(p, i, s, false))
+    // ---- mouth and jaw ----
+    // The jaw's share comes first and stays in the jaw's chain: the lower-lip bones are the jaw's children, so a
+    // vertex on them still drops with it (a lip weighted to a head-parented bone stays shut when the jaw opens).
+    // The mouth corners (head children) take that share only near the corner, where they drop with the jaw
+    // themselves (part of the way); across the lips they took it and held the lower lip shut.
+    // The lip bones follow the corners' smiles instead, so the lips still move with them.
+    const jaw = Math.min(left, C.jawWeight(p, i))
+    const cl = C.cornerWeight(p, 'l', 0.4)
+    const cr = C.cornerWeight(p, 'r', 0.4)
+    const cmax = Math.max(cl, cr)
+    const corners = Math.max(0, Math.min(cl + cr, left - jaw + 0.4 * jaw * cmax * cmax))
+    if (corners > 1e-4) {
+      take('Face_MouthCorner_L', (corners * cl) / (cl + cr))
+      take('Face_MouthCorner_R', (corners * cr) / (cl + cr))
     }
+    let jawLeft = Math.min(jaw, left)
+    for (const s of ['l', 'r']) {
+      const w = Math.min(jawLeft, C.lipWeight(p, i, s, true))
+      if (w > 1e-4) {
+        take(`Face_LipLower_${s.toUpperCase()}`, w)
+        jawLeft -= w
+      }
+    }
+    take('Face_Jaw', jawLeft)
+    for (const s of ['l', 'r']) take(`Face_LipUpper_${s.toUpperCase()}`, C.lipWeight(p, i, s, false))
     for (const s of ['l', 'r']) take(`Face_Nose_${s.toUpperCase()}`, falloff(len(sub(p, C.nosePoint(s))), 0.34 * C.U) * C.half(p, s, 0.08))
     for (const s of ['l', 'r']) {
       const S = s.toUpperCase()
@@ -1225,7 +1308,6 @@ export function computeFaceBoneWeights(points, markers, { index = null, eyeMesh 
       ) * C.half(p, s, 0.2)
       take(`Face_Cheek_${s.toUpperCase()}`, w * 0.8)
     }
-    take('Face_Jaw', C.jawWeight(p, i))
   }
   return { weights, eyePivots: eyes.pivots, wholeBall: eyes.wholeBall }
 }
@@ -1269,10 +1351,21 @@ export function faceBonePoses(markers, strength = 1, eyePivots = null) {
       o.move[a] += move[a] * k
     }
   }
-  put('jawOpen', 'Face_Jaw', { rot: [JAW_ANGLE, 0, 0] })
+  const jo = jawOpenPivot(markers)
+  put('jawOpen', 'Face_Jaw', { rot: [jo.angle, 0, 0] })
   put('jawForward', 'Face_Jaw', { move: [0, 0, 0.12 * U] })
   put('jawLeft', 'Face_Jaw', { move: [0.14 * U, 0, 0] })
   put('jawRight', 'Face_Jaw', { move: [-0.14 * U, 0, 0] })
+  // The mouth corners hang from the head, so they are told to go part of the jaw's way themselves
+  // (more would drag the upper lip down over the teeth: the corner bone holds both lips' corners).
+  for (const s of ['l', 'r']) {
+    const b = `Face_MouthCorner_${s.toUpperCase()}`
+    const c = layout[b].tip
+    put('jawOpen', b, { move: scale(sub(rotateAboutX(c, jo.pivot, jo.angle), c), 0.3) })
+    put('jawForward', b, { move: [0, 0, 0.06 * U] })
+    put('jawLeft', b, { move: [0.07 * U, 0, 0] })
+    put('jawRight', b, { move: [-0.07 * U, 0, 0] })
+  }
   for (const b of ['Face_MouthCorner_L', 'Face_MouthCorner_R', 'Face_LipUpper_L', 'Face_LipUpper_R', 'Face_LipLower_L', 'Face_LipLower_R']) {
     const px = layout[b].tip[0] - cx
     const lip = b.includes('Upper') ? 1 : b.includes('Lower') ? -1 : 0
@@ -1288,10 +1381,16 @@ export function faceBonePoses(markers, strength = 1, eyePivots = null) {
     const sg = s === 'l' ? 1 : -1
     const e = M.eyes[s]
     put('browInnerUp', `Face_BrowInner_${B}`, { move: [-(layout[`Face_BrowInner_${B}`].tip[0] - cx) * 0.06, 0.14 * U, 0] })
-    put(`mouthSmile${S}`, `Face_MouthCorner_${B}`, { move: [sg * 0.08 * U, 0.17 * U, -0.05 * U] })
+    // The corners lead; the lip bones (halfway to the middle) follow part of the way, so the whole lip line bends.
+    const corner = (shape, move) => {
+      put(shape, `Face_MouthCorner_${B}`, { move })
+      put(shape, `Face_LipUpper_${B}`, { move: move.map((v) => v * 0.5) })
+      put(shape, `Face_LipLower_${B}`, { move: move.map((v) => v * 0.65) }) // the lower lip's corner is mostly the jaw's
+    }
+    corner(`mouthSmile${S}`, [sg * 0.08 * U, 0.17 * U, -0.05 * U])
     put(`mouthSmile${S}`, `Face_Cheek_${B}`, { move: [sg * 0.02 * U, 0.06 * U, 0.03 * U] })
-    put(`mouthFrown${S}`, `Face_MouthCorner_${B}`, { move: [sg * 0.02 * U, -0.13 * U, -0.01 * U] })
-    put(`mouthStretch${S}`, `Face_MouthCorner_${B}`, { move: [sg * 0.12 * U, -0.05 * U, -0.03 * U] })
+    corner(`mouthFrown${S}`, [sg * 0.02 * U, -0.13 * U, -0.01 * U])
+    corner(`mouthStretch${S}`, [sg * 0.12 * U, -0.05 * U, -0.03 * U])
     put(`mouthUpperUp${S}`, `Face_LipUpper_${B}`, { move: [0, 0.1 * U, 0.01 * U] })
     put(`mouthLowerDown${S}`, `Face_LipLower_${B}`, { move: [0, -0.1 * U, 0.01 * U] })
     put('cheekPuff', `Face_Cheek_${B}`, { move: [sg * 0.1 * U, 0, 0.08 * U] })

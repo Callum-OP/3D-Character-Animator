@@ -1,0 +1,694 @@
+import * as THREE from 'three'
+import { faceMeasures } from './faceRigMath.js'
+
+// ---------------------------------------------------------------------------
+// A mouth for the inside of the face, made by the Face Rigger from the face markers: the mouth cavity (a bag behind
+// the lips, so an open mouth shows a mouth and not the back of the head), upper and lower teeth, and a tongue. For
+// characters with no mouth inside, or to replace one that does not work. Every vertex carries its share of the jaw
+// (1 = moves with the jaw, 0 = stays with the head), which both kinds of face rig use (role 'inner' in faceRigMath).
+//
+// Face space as in faceRigMath: +Y up, +Z out of the face, +X the character's left. Sizes are in U (the distance
+// between the eyes) so the mouth fits any head.
+// ---------------------------------------------------------------------------
+
+export const MOUTH_MODES = [
+  ['keep', 'Keep as it is'],
+  ['add', 'Add a mouth inside'],
+  ['replace', "Replace the model's mouth inside"],
+]
+
+export const MOUTH_PARTS = [
+  ['cavity', 'Mouth inside'],
+  ['teethUpper', 'Upper teeth'],
+  ['teethLower', 'Lower teeth'],
+  ['tongue', 'Tongue'],
+]
+
+export const DEFAULT_MOUTH = {
+  mode: 'keep',
+  parts: { cavity: true, teethUpper: true, teethLower: true, tongue: true },
+  colours: { cavity: '#6e2430', teeth: '#f1ece0', tongue: '#c25a66' },
+  size: 1, // the cavity's width and height
+  depth: 1, // how far back the cavity and the tongue go
+  teethSize: 1,
+  teethBack: 0, // set the teeth further back (in U × 0.1); negative brings them forward
+  openLips: true, // lips that are one joined surface are cut apart along the lip line, so they can open
+}
+
+const clampNum = (v, lo, hi, d) => {
+  const n = Number(v)
+  return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d
+}
+const isColour = (c) => typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c)
+
+export function normalizeMouthSpec(m) {
+  const d = DEFAULT_MOUTH
+  const mode = MOUTH_MODES.some(([k]) => k === m?.mode) ? m.mode : 'keep'
+  return {
+    mode,
+    parts: Object.fromEntries(MOUTH_PARTS.map(([k]) => [k, m?.parts?.[k] !== undefined ? !!m.parts[k] : d.parts[k]])),
+    colours: Object.fromEntries(Object.keys(d.colours).map((k) => [k, isColour(m?.colours?.[k]) ? m.colours[k].toLowerCase() : d.colours[k]])),
+    size: clampNum(m?.size, 0.5, 2, d.size),
+    depth: clampNum(m?.depth, 0.5, 2, d.depth),
+    teethSize: clampNum(m?.teethSize, 0.5, 1.8, d.teethSize),
+    teethBack: clampNum(m?.teethBack, -1, 2, d.teethBack),
+    openLips: m?.openLips !== undefined ? !!m.openLips : d.openLips,
+  }
+}
+
+export const mouthWanted = (mouth) => !!mouth && mouth.mode !== 'keep' && (MOUTH_PARTS.some(([k]) => mouth.parts?.[k]) || !!mouth.openLips)
+export const mouthPartsWanted = (mouth) => !!mouth && mouth.mode !== 'keep' && MOUTH_PARTS.some(([k]) => mouth.parts?.[k])
+
+const smoothstep = (a, b, x) => {
+  const t = Math.min(1, Math.max(0, (x - a) / (b - a)))
+  return t * t * (3 - 2 * t)
+}
+
+// The opening in the face's skin round the mouth (where the lips curl in, or where a removed mouth part was): the
+// skin's open edges near the mouth, after joining vertices that share a place (UV seams are not openings).
+// Returns { left, right, top, bottom } in face space, or null when the skin has no opening there.
+export function skinMouthOpening(skin, markers) {
+  const { U, cx, mouthY, mouthW } = faceMeasures(markers)
+  const reachX = 0.9 * mouthW + 0.3 * U
+  const near = (x, y, z) => Math.abs(x - cx) < reachX && Math.abs(y - mouthY) < 0.6 * U && z > markers.jaw[2]
+  let box = null
+  for (const { points, index } of skin) {
+    if (!index) continue
+    const n = points.length / 3
+    const q = 1e-5 * U
+    const weld = new Int32Array(n)
+    const seen = new Map()
+    for (let i = 0; i < n; i++) {
+      const k = `${Math.round(points[i * 3] / q)},${Math.round(points[i * 3 + 1] / q)},${Math.round(points[i * 3 + 2] / q)}`
+      if (!seen.has(k)) seen.set(k, i)
+      weld[i] = seen.get(k)
+    }
+    const edges = new Map()
+    const add = (a, b) => {
+      const A = weld[a]
+      const B = weld[b]
+      if (A === B) return
+      const k = A < B ? `${A},${B}` : `${B},${A}`
+      edges.set(k, (edges.get(k) || 0) + 1)
+    }
+    for (let t = 0; t + 2 < index.length; t += 3) {
+      add(index[t], index[t + 1])
+      add(index[t + 1], index[t + 2])
+      add(index[t + 2], index[t])
+    }
+    // the open edges, joined into loops; the mouth's is the smallest one that goes round the middle of the lips
+    const parent = new Map()
+    const find = (v) => {
+      while (parent.get(v) !== v) {
+        parent.set(v, parent.get(parent.get(v)))
+        v = parent.get(v)
+      }
+      return v
+    }
+    for (const [k, count] of edges) {
+      if (count !== 1) continue
+      const [a, b] = k.split(',').map(Number)
+      for (const v of [a, b]) if (!parent.has(v)) parent.set(v, v)
+      const ra = find(a)
+      const rb = find(b)
+      if (ra !== rb) parent.set(ra, rb)
+    }
+    const loops = new Map()
+    for (const v of parent.keys()) {
+      const x = points[v * 3]
+      const y = points[v * 3 + 1]
+      const r = find(v)
+      let b = loops.get(r)
+      if (!b) loops.set(r, (b = { left: x, right: x, top: y, bottom: y, near: true }))
+      b.left = Math.min(b.left, x)
+      b.right = Math.max(b.right, x)
+      b.top = Math.max(b.top, y)
+      b.bottom = Math.min(b.bottom, y)
+      if (!near(x, y, points[v * 3 + 2])) b.near = false
+    }
+    for (const b of loops.values()) {
+      if (!b.near || b.left > cx || b.right < cx || b.top < mouthY - 0.05 * U || b.bottom > mouthY + 0.05 * U) continue
+      if (!box || (b.right - b.left) * (b.top - b.bottom) < (box.right - box.left) * (box.top - box.bottom)) box = b
+    }
+  }
+  if (box) delete box.near
+  return box
+}
+
+// Whether a face mesh's lips are one joined surface: there is no opening in it round the middle of the mouth.
+export function lipsJoined(points, index, markers) {
+  return !!index && !skinMouthOpening([{ points, index }], markers)
+}
+
+// Where everything goes, from the markers (and the skin's opening, which the cavity must cover).
+function mouthFrame(markers, m, opening = null) {
+  const M = faceMeasures(markers)
+  const { U, cx, mouthY, mouthW } = M
+  const lipFront = Math.max(markers.lip_top[2], markers.lip_bottom[2])
+  const cornerZ = (markers.mouth_l[2] + markers.mouth_r[2]) / 2
+  const rimZ = lipFront - 0.16 * U // the cavity's opening sits just inside the lips
+  let W0 = (0.5 * mouthW + 0.1 * U) * m.size // past the corners, so the opening is covered from the side too
+  let H0 = 0.32 * U * m.size // well above and below the lips: a dropped jaw still looks into it
+  let yc = mouthY - 0.04 * U
+  if (opening) {
+    // reach past the skin's own opening on every side, so nothing behind the face shows round the edge
+    const pad = 0.1 * U
+    W0 = Math.max(W0, Math.max(opening.right - cx, cx - opening.left) + pad)
+    const top = Math.max(yc + H0, opening.top + pad)
+    const bottom = Math.min(yc - H0, opening.bottom - pad)
+    yc = (top + bottom) / 2
+    H0 = (top - bottom) / 2
+  }
+  // the opening bends back with the mouth's curve (the corners are further back than the middle of the lips)
+  const bendX = Math.max(0.04 * U, rimZ - (cornerZ - 0.08 * U))
+  const archFront = lipFront - (0.2 + 0.1 * m.teethBack) * U
+  return { M, U, cx, mouthY, mouthW, lipFront, rimZ, W0, H0, yc, bendX, bendY: 0.1 * U, D: 0.75 * U * m.depth, archFront }
+}
+
+// A bag behind the lips: rings shrinking and moving back from an opening that follows the mouth's curve. Faces point
+// into the bag. Its floor goes with the jaw and its roof stays, so it stretches as the mouth opens.
+function cavityPart(F) {
+  const R = 10
+  const S = 36
+  const pts = []
+  const jaw = []
+  for (let k = 0; k <= R; k++) {
+    const s = k / R
+    const f = Math.sqrt(Math.max(0, 1 - s * s))
+    for (let j = 0; j < S; j++) {
+      const t = (j / S) * Math.PI * 2
+      const x = F.W0 * f * Math.cos(t)
+      const y = F.H0 * f * Math.sin(t)
+      const z = F.rimZ - F.bendX * (x / F.W0) ** 2 - F.bendY * (y / F.H0) ** 2 - s * F.D
+      pts.push(F.cx + x, F.yc + y, z)
+      jaw.push(smoothstep(0.15 * F.U, -0.12 * F.U, y))
+    }
+  }
+  const index = []
+  for (let k = 0; k < R; k++) {
+    for (let j = 0; j < S; j++) {
+      const a = k * S + j
+      const b = k * S + ((j + 1) % S)
+      const c = a + S
+      const d = b + S
+      index.push(a, b, c, b, d, c) // wound so the faces look into the bag
+    }
+  }
+  return { points: new Float32Array(pts), index: new Uint32Array(index), jaw: new Float32Array(jaw), ring: S }
+}
+
+// One box per tooth, set along an arch behind the lips; the front teeth are the biggest.
+function teethPart(F, m, upper) {
+  const pts = []
+  const index = []
+  const jaw = []
+  const count = 10
+  const aW = 0.46 * F.mouthW * m.size
+  const aD = 0.3 * F.U * m.depth
+  const amax = 1.25 // radians each side
+  const gap = 0.012 * F.U
+  const top = F.mouthY + (upper ? -0.03 : -0.045) * F.U // the upper teeth show under the upper lip as it opens
+  for (let k = 0; k < count; k++) {
+    const a0 = -amax + (2 * amax * k) / count
+    const a1 = -amax + (2 * amax * (k + 1)) / count
+    const am = (a0 + a1) / 2
+    const big = 1 - 0.4 * (Math.abs(am) / amax)
+    const h = (upper ? 0.12 : 0.1) * F.U * m.teethSize * big
+    const th = 0.07 * F.U * m.teethSize
+    const at = (a) => [F.cx + aW * Math.sin(a), F.archFront - aD * (1 - Math.cos(a))]
+    const [x0, z0] = at(a0)
+    const [x1, z1] = at(a1)
+    // shrink along the arch for the gap, then give the tooth its depth (inwards, towards the middle of the arch)
+    const ux = x1 - x0
+    const uz = z1 - z0
+    const len = Math.hypot(ux, uz) || 1
+    const g = Math.min(0.45 * len, gap / 2) / len
+    const p0 = [x0 + ux * g, z0 + uz * g]
+    const p1 = [x1 - ux * g, z1 - uz * g]
+    const nx = uz / len
+    const nz = -ux / len // into the mouth
+    const yA = upper ? top : top - h
+    const yB = upper ? top + h : top
+    const corners = [
+      [p0[0], yA, p0[1]], [p1[0], yA, p1[1]], [p1[0], yB, p1[1]], [p0[0], yB, p0[1]],
+      [p0[0] + nx * th, yA, p0[1] + nz * th], [p1[0] + nx * th, yA, p1[1] + nz * th],
+      [p1[0] + nx * th, yB, p1[1] + nz * th], [p0[0] + nx * th, yB, p0[1] + nz * th],
+    ]
+    // the front face points out of the mouth; the rest wrap round
+    const faces = [[0, 1, 2, 3], [5, 4, 7, 6], [4, 0, 3, 7], [1, 5, 6, 2], [3, 2, 6, 7], [4, 5, 1, 0]]
+    for (const f of faces) {
+      const base = pts.length / 3
+      for (const c of f) {
+        pts.push(...corners[c])
+        jaw.push(upper ? 0 : 1)
+      }
+      index.push(base, base + 1, base + 2, base, base + 2, base + 3)
+    }
+  }
+  return { points: new Float32Array(pts), index: new Uint32Array(index), jaw: new Float32Array(jaw), group: 24 }
+}
+
+// A flattened dome lying on the floor of the mouth, behind the lower teeth.
+function tonguePart(F, m) {
+  const R = 8
+  const S = 24
+  const rx = 0.36 * F.mouthW * m.size
+  const ry = 0.08 * F.U
+  const rz = 0.34 * F.U * m.depth
+  const c = [F.cx, F.mouthY - 0.11 * F.U, F.archFront - 0.06 * F.U - rz]
+  const pts = []
+  for (let k = 0; k <= R; k++) {
+    const phi = (k / R) * (Math.PI / 2) // 0 = top, π/2 = the rim
+    for (let j = 0; j < S; j++) {
+      const t = (j / S) * Math.PI * 2
+      const r = Math.sin(phi)
+      pts.push(c[0] + rx * r * Math.cos(t), c[1] + ry * Math.cos(phi), c[2] + rz * r * Math.sin(t))
+    }
+  }
+  const index = []
+  for (let k = 0; k < R; k++) {
+    for (let j = 0; j < S; j++) {
+      const a = k * S + j
+      const b = k * S + ((j + 1) % S)
+      index.push(a, b, a + S, b, b + S, a + S)
+    }
+  }
+  return { points: new Float32Array(pts), index: new Uint32Array(index), jaw: new Float32Array(pts.length / 3).fill(1) }
+}
+
+// ---- Keeping it inside the face ----
+// The face's front surface round the mouth as a grid of depths: for each cell, the frontmost face vertex in it.
+// facePoints: face-space positions of the face's own meshes (Float32Arrays).
+export function faceFrontField(facePoints, markers) {
+  const { U, cx, mouthY } = faceMeasures(markers)
+  const cell = 0.04 * U
+  const x0 = cx - 1.4 * U
+  const y0 = mouthY - 1.0 * U
+  const nx = Math.ceil((2.8 * U) / cell)
+  const ny = Math.ceil((1.8 * U) / cell)
+  const z = new Float32Array(nx * ny).fill(-Infinity)
+  // the face's lower edge in each column (its jaw line seen from the front): only the front half of the head counts
+  const bottom = new Float32Array(nx).fill(Infinity)
+  const frontHalf = markers.jaw[2]
+  for (const pts of facePoints) {
+    for (let i = 0; i < pts.length; i += 3) {
+      const bx = Math.floor((pts[i] - x0) / cell)
+      if (bx >= 0 && bx < nx && pts[i + 2] > frontHalf) bottom[bx] = Math.min(bottom[bx], pts[i + 1])
+    }
+  }
+  for (const pts of facePoints) {
+    for (let i = 0; i < pts.length; i += 3) {
+      const gx = Math.floor((pts[i] - x0) / cell)
+      const gy = Math.floor((pts[i + 1] - y0) / cell)
+      if (gx < 0 || gy < 0 || gx >= nx || gy >= ny) continue
+      const k = gy * nx + gx
+      if (pts[i + 2] > z[k]) z[k] = pts[i + 2]
+    }
+  }
+  // cells no vertex fell in (big triangles): the nearest filled neighbour's depth
+  for (let pass = 0; pass < 6; pass++) {
+    const next = z.slice()
+    let left = 0
+    for (let gy = 0; gy < ny; gy++) {
+      for (let gx = 0; gx < nx; gx++) {
+        const k = gy * nx + gx
+        if (z[k] > -Infinity) continue
+        let best = -Infinity
+        for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const ax = gx + dx
+          const ay = gy + dy
+          if (ax >= 0 && ay >= 0 && ax < nx && ay < ny) best = Math.max(best, z[ay * nx + ax])
+        }
+        next[k] = best
+        if (best === -Infinity) left++
+      }
+    }
+    z.set(next)
+    if (!left) break
+  }
+  // the shallowest skin depth within a cell's reach (a part must clear the skin a little to each side as well, and
+  // beside the lips the cheek falls away fast)
+  const front = (x, y) => {
+    const gx = Math.floor((x - x0) / cell)
+    const gy = Math.floor((y - y0) / cell)
+    let best = Infinity
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const ax = gx + dx
+        const ay = gy + dy
+        if (ax >= 0 && ay >= 0 && ax < nx && ay < ny && z[ay * nx + ax] > -Infinity) best = Math.min(best, z[ay * nx + ax])
+      }
+    }
+    return best === Infinity ? -Infinity : best
+  }
+  const floor = (x) => {
+    const gx = Math.floor((x - x0) / cell)
+    let best = -Infinity
+    for (let dx = -1; dx <= 1; dx++) {
+      const v = bottom[gx + dx]
+      if (v !== undefined && v < Infinity) best = Math.max(best, v)
+    }
+    return best
+  }
+  return { front, floor, U }
+}
+
+// Moves the parts back where they would come through the face's surface: each tooth and the tongue as a whole, the
+// cavity point by point (its rings kept in order front to back).
+function fitInside(part, field) {
+  const { points } = part
+  const n = points.length / 3
+  const margin = (part.part === 'cavity' ? 0.03 : 0.05) * field.U
+  const need = (i) => {
+    const f = field.front(points[i * 3], points[i * 3 + 1])
+    return f === -Infinity ? 0 : Math.max(0, points[i * 3 + 2] - (f - margin))
+  }
+  if (part.part === 'cavity') {
+    // its floor stays above the face's lower edge (else it hangs out under the jaw where nothing covers it)
+    for (let i = 0; i < n; i++) {
+      const f = field.floor(points[i * 3])
+      if (f > -Infinity) points[i * 3 + 1] = Math.max(points[i * 3 + 1], f + 0.12 * field.U)
+    }
+    for (let i = 0; i < n; i++) points[i * 3 + 2] -= need(i)
+    const S = part.ring
+    for (let i = S; i < n; i++) points[i * 3 + 2] = Math.min(points[i * 3 + 2], points[(i - S) * 3 + 2] - 0.005 * field.U)
+    return
+  }
+  const group = part.group || n
+  for (let g = 0; g < n; g += group) {
+    let back = 0
+    for (let i = g; i < Math.min(n, g + group); i++) back = Math.max(back, need(i))
+    if (back > 0) for (let i = g; i < Math.min(n, g + group); i++) points[i * 3 + 2] -= back
+  }
+}
+
+// The cavity's walls go with the jaw no more than the skin next to them does, or its sides would come out through
+// the cheeks as the mouth opens. skin: [{ points, index, jaw }] (face space, each vertex's jaw weight).
+function matchSkinJaw(part, skin, U) {
+  const cell = 0.08 * U
+  const grid = new Map()
+  const key = (x, y, z) => `${Math.floor(x / cell)},${Math.floor(y / cell)},${Math.floor(z / cell)}`
+  for (const { points, jaw } of skin) {
+    for (let i = 0; i < points.length / 3; i++) {
+      const k = key(points[i * 3], points[i * 3 + 1], points[i * 3 + 2])
+      let list = grid.get(k)
+      if (!list) grid.set(k, (list = []))
+      list.push(points[i * 3], points[i * 3 + 1], points[i * 3 + 2], jaw[i])
+    }
+  }
+  const reach = 3 // cells
+  const { points, jaw } = part
+  for (let i = 0; i < points.length / 3; i++) {
+    const x = points[i * 3]
+    const y = points[i * 3 + 1]
+    const z = points[i * 3 + 2]
+    const gx = Math.floor(x / cell)
+    const gy = Math.floor(y / cell)
+    const gz = Math.floor(z / cell)
+    let bd = Infinity
+    let bw = 1
+    for (let dx = -reach; dx <= reach; dx++) {
+      for (let dy = -reach; dy <= reach; dy++) {
+        for (let dz = -reach; dz <= reach; dz++) {
+          const list = grid.get(`${gx + dx},${gy + dy},${gz + dz}`)
+          if (!list) continue
+          for (let k = 0; k < list.length; k += 4) {
+            const d = (list[k] - x) ** 2 + (list[k + 1] - y) ** 2 + (list[k + 2] - z) ** 2
+            if (d < bd) {
+              bd = d
+              bw = list[k + 3]
+            }
+          }
+        }
+      }
+    }
+    if (bd < Infinity) jaw[i] = Math.min(jaw[i], bw)
+  }
+}
+
+// The parts, in face space: [{ part, points, index, jaw, colour }]. skin (optional): the face's own surface,
+// [{ points, index, jaw }] in face space with its triangles and each vertex's jaw weight, so the parts stay behind it
+// and the cavity covers its opening.
+export function generateMouthParts(markers, rawMouth, skin = null) {
+  const m = normalizeMouthSpec(rawMouth)
+  if (!mouthPartsWanted(m)) return []
+  const F = mouthFrame(markers, m, skin?.length ? skinMouthOpening(skin, markers) : null)
+  const out = []
+  if (m.parts.cavity) out.push({ part: 'cavity', ...cavityPart(F), colour: m.colours.cavity })
+  if (m.parts.teethUpper) out.push({ part: 'teethUpper', ...teethPart(F, m, true), colour: m.colours.teeth })
+  if (m.parts.teethLower) out.push({ part: 'teethLower', ...teethPart(F, m, false), colour: m.colours.teeth })
+  if (m.parts.tongue) out.push({ part: 'tongue', ...tonguePart(F, m), colour: m.colours.tongue })
+  if (skin?.length) {
+    const field = faceFrontField(skin.map((s) => s.points), markers)
+    for (const p of out) fitInside(p, field)
+    const cavity = out.find((p) => p.part === 'cavity')
+    if (cavity && skin.every((s) => s.jaw)) matchSkinJaw(cavity, skin, field.U)
+  }
+  return out
+}
+
+// ---- Opening joined lips ----
+// Lips modelled as one surface (no cut between them) can only stretch. This finds the run of mesh edges closest to the
+// lip line, from one mouth corner to the other, and gives the triangles below it their own copies of the vertices on
+// it (the corners stay joined), so the lower lip can drop away from the upper one.
+// points: face space; index: the triangle index. Returns { index (new), from: Int32Array (the vertex each new vertex
+// copies), count } or null when no run of edges along the lips can be found.
+export function cutLipLine(points, index, markers) {
+  const n = points.length / 3
+  const { U, cx, mouthY, mouthW } = faceMeasures(markers)
+  const lipFront = Math.max(markers.lip_top[2], markers.lip_bottom[2])
+  const L = markers.mouth_l
+  const R = markers.mouth_r
+  // the lip line: through both corners and the middle of the lips
+  const lineY = (x) => {
+    const [ax, ay] = x >= cx ? [L[0], L[1]] : [R[0], R[1]]
+    const t = Math.min(1, Math.abs(x - cx) / Math.max(1e-9, Math.abs(ax - cx)))
+    return mouthY + (ay - mouthY) * t * t
+  }
+  const inRegion = (i) => Math.abs(points[i * 3] - cx) <= mouthW / 2 + 0.15 * U &&
+    Math.abs(points[i * 3 + 1] - mouthY) <= 0.35 * U && points[i * 3 + 2] > lipFront - 0.35 * U
+  // vertices at the same spot are one node (UV seams)
+  const node = new Int32Array(n).fill(-1)
+  const weld = new Map()
+  const members = []
+  for (let i = 0; i < n; i++) {
+    if (!inRegion(i)) continue
+    const k = `${Math.round(points[i * 3] * 1e5)},${Math.round(points[i * 3 + 1] * 1e5)},${Math.round(points[i * 3 + 2] * 1e5)}`
+    let g = weld.get(k)
+    if (g === undefined) {
+      g = members.length
+      weld.set(k, g)
+      members.push([])
+    }
+    node[i] = g
+    members[g].push(i)
+  }
+  const count = members.length
+  if (count < 4) return null
+  const P = (g) => members[g][0]
+  const adj = Array.from({ length: count }, () => new Map())
+  for (let t = 0; t + 2 < index.length; t += 3) {
+    for (let e = 0; e < 3; e++) {
+      const A = node[index[t + e]]
+      const B = node[index[t + ((e + 1) % 3)]]
+      if (A < 0 || B < 0 || A === B) continue
+      const a = P(A)
+      const b = P(B)
+      const len = Math.hypot(points[a * 3] - points[b * 3], points[a * 3 + 1] - points[b * 3 + 1], points[a * 3 + 2] - points[b * 3 + 2])
+      const mx = (points[a * 3] + points[b * 3]) / 2
+      const my = (points[a * 3 + 1] + points[b * 3 + 1]) / 2
+      const mz = (points[a * 3 + 2] + points[b * 3 + 2]) / 2
+      // cheap along the lip line on the front of the face; dear off it
+      const cost = len * (1 + (60 * Math.abs(my - lineY(mx))) / U + (20 * Math.max(0, lipFront - mz)) / U)
+      adj[A].set(B, cost)
+      adj[B].set(A, cost)
+    }
+  }
+  const nearest = (p) => {
+    let best = -1
+    let bd = Infinity
+    for (let g = 0; g < count; g++) {
+      const i = P(g)
+      const d = (points[i * 3] - p[0]) ** 2 + (points[i * 3 + 1] - p[1]) ** 2 + (points[i * 3 + 2] - p[2]) ** 2
+      if (d < bd) {
+        bd = d
+        best = g
+      }
+    }
+    return best
+  }
+  const start = nearest(L)
+  const end = nearest(R)
+  if (start < 0 || end < 0 || start === end) return null
+  // Dijkstra (the region is small: a plain scan for the next node is fast enough)
+  const dist = new Float64Array(count).fill(Infinity)
+  const prev = new Int32Array(count).fill(-1)
+  const done = new Uint8Array(count)
+  dist[start] = 0
+  for (;;) {
+    let g = -1
+    let gd = Infinity
+    for (let k = 0; k < count; k++) {
+      if (!done[k] && dist[k] < gd) {
+        gd = dist[k]
+        g = k
+      }
+    }
+    if (g < 0 || g === end) break
+    done[g] = 1
+    for (const [h, c] of adj[g]) {
+      if (gd + c < dist[h]) {
+        dist[h] = gd + c
+        prev[h] = g
+      }
+    }
+  }
+  if (!Number.isFinite(dist[end])) return null
+  const path = []
+  for (let g = end; g >= 0; g = prev[g]) path.push(g)
+  path.reverse() // from the left corner to the right
+  if (path.length < 3) return null
+  const onPath = new Map() // node → its place along the path (the corners left out: they stay joined)
+  for (let k = 1; k < path.length - 1; k++) onPath.set(path[k], k)
+  const pos = (g) => [points[P(g) * 3], points[P(g) * 3 + 1]]
+  // which side of the path a triangle is on, from the path's direction at the vertex it touches
+  const lower = (t, g) => {
+    const k = onPath.get(g)
+    const a = pos(path[k - 1])
+    const b = pos(path[k + 1])
+    const v = pos(g)
+    let x = 0
+    let y = 0
+    for (let e = 0; e < 3; e++) {
+      x += points[index[t + e] * 3] / 3
+      y += points[index[t + e] * 3 + 1] / 3
+    }
+    const dx = b[0] - a[0]
+    const dy = b[1] - a[1]
+    return dx * (y - v[1]) - dy * (x - v[0]) > 0
+  }
+  const out = Uint32Array.from(index)
+  const copyOf = new Map() // old vertex → its copy for the lower lip
+  const from = []
+  for (let t = 0; t + 2 < index.length; t += 3) {
+    let touch = -1
+    for (let e = 0; e < 3; e++) {
+      const g = node[index[t + e]]
+      if (g >= 0 && onPath.has(g)) {
+        touch = g
+        break
+      }
+    }
+    if (touch < 0 || !lower(t, touch)) continue
+    for (let e = 0; e < 3; e++) {
+      const v = index[t + e]
+      const g = node[v]
+      if (g < 0 || !onPath.has(g)) continue
+      let c = copyOf.get(v)
+      if (c === undefined) {
+        c = n + from.length
+        copyOf.set(v, c)
+        from.push(v)
+      }
+      out[t + e] = c
+    }
+  }
+  if (!from.length) return null
+  return { index: out, from: Int32Array.from(from), count: from.length }
+}
+
+// A copy of `geometry` with the cut applied: every attribute (and shape key) gets the new vertices.
+export function geometryWithCut(geometry, cut) {
+  const n = geometry.attributes.position.count
+  const grow = (attr) => {
+    const size = attr.itemSize
+    const arr = new attr.array.constructor((n + cut.count) * size)
+    const src = attr.array
+    // interleaved or odd attributes: read through the accessor
+    if (attr.isInterleavedBufferAttribute || src.length < n * size) {
+      for (let i = 0; i < n; i++) for (let k = 0; k < size; k++) arr[i * size + k] = attr.getComponent(i, k)
+    } else arr.set(src.subarray(0, n * size))
+    for (let j = 0; j < cut.count; j++) {
+      const v = cut.from[j]
+      for (let k = 0; k < size; k++) arr[(n + j) * size + k] = arr[v * size + k]
+    }
+    const out = new THREE.BufferAttribute(arr, size, attr.normalized)
+    out.name = attr.name
+    return out
+  }
+  const g = new THREE.BufferGeometry()
+  g.name = geometry.name
+  for (const [name, attr] of Object.entries(geometry.attributes)) g.setAttribute(name, grow(attr))
+  for (const [name, list] of Object.entries(geometry.morphAttributes)) g.morphAttributes[name] = list.map(grow)
+  g.morphTargetsRelative = geometry.morphTargetsRelative
+  const big = n + cut.count > 65535
+  g.setIndex(new THREE.BufferAttribute(big ? cut.index : Uint16Array.from(cut.index), 1))
+  for (const grp of geometry.groups) g.addGroup(grp.start, grp.count, grp.materialIndex)
+  g.userData = { ...geometry.userData }
+  g.computeBoundingBox()
+  g.computeBoundingSphere()
+  return g
+}
+
+const PART_NAMES = { cavity: 'Mouth inside', teethUpper: 'Upper teeth', teethLower: 'Lower teeth', tongue: 'Tongue' }
+
+// Real meshes for the parts, skinned like the face mesh `face` (to `bone`, all of each vertex) so they follow the head,
+// and placed beside it. `toFace` = world → face space. Call at the rest pose.
+export function makeMouthMeshes(parts, { face, bone, toFace }) {
+  const fromFace = toFace.clone().invert()
+  const skinned = !!(face.isSkinnedMesh && face.skeleton && bone && face.skeleton.bones.includes(bone))
+  // face space → the face mesh's geometry space (at rest), so the new mesh can share its place and skeleton
+  face.updateMatrixWorld(true)
+  // drawn at W · g (plain), or W · BI · S · B · g (skinned to one bone, S = bone world × bone inverse)
+  let toGeo = face.matrixWorld.clone().invert().multiply(fromFace)
+  if (skinned) {
+    const bi = face.skeleton.bones.indexOf(bone)
+    const S = bone.matrixWorld.clone().multiply(face.skeleton.boneInverses[bi])
+    toGeo = face.bindMatrix.clone().invert().multiply(S.invert()).multiply(face.bindMatrixInverse.clone().invert()).multiply(toGeo)
+  }
+  const meshes = []
+  for (const p of parts) {
+    const n = p.points.length / 3
+    const geo = new THREE.BufferGeometry()
+    const pos = new Float32Array(n * 3)
+    const v = new THREE.Vector3()
+    for (let i = 0; i < n; i++) {
+      v.fromArray(p.points, i * 3).applyMatrix4(toGeo)
+      v.toArray(pos, i * 3)
+    }
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3))
+    geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(n * 2), 2))
+    geo.setIndex(new THREE.BufferAttribute(p.index, 1))
+    geo.computeVertexNormals()
+    const material = new THREE.MeshStandardMaterial({
+      name: `${PART_NAMES[p.part]} (Face Rigger)`,
+      color: new THREE.Color(p.colour),
+      roughness: p.part === 'teethUpper' || p.part === 'teethLower' ? 0.35 : 0.7,
+      side: p.part === 'cavity' ? THREE.DoubleSide : THREE.FrontSide,
+    })
+    let mesh
+    if (skinned) {
+      const bi = face.skeleton.bones.indexOf(bone)
+      geo.setAttribute('skinIndex', new THREE.BufferAttribute(new Uint16Array(n * 4).map((_, k) => (k % 4 === 0 ? bi : 0)), 4))
+      geo.setAttribute('skinWeight', new THREE.BufferAttribute(new Float32Array(n * 4).map((_, k) => (k % 4 === 0 ? 1 : 0)), 4))
+      mesh = new THREE.SkinnedMesh(geo, material)
+      mesh.bindMode = face.bindMode
+      mesh.bind(face.skeleton, face.bindMatrix.clone())
+    } else {
+      mesh = new THREE.Mesh(geo, material)
+    }
+    mesh.name = `${PART_NAMES[p.part]} (Face Rigger)`
+    mesh.position.copy(face.position)
+    mesh.quaternion.copy(face.quaternion)
+    mesh.scale.copy(face.scale)
+    mesh.castShadow = false
+    mesh.receiveShadow = true
+    mesh.frustumCulled = face.frustumCulled
+    mesh.__faceRiggerMouth = p.part // not in userData: that is written into exported files
+    mesh.__faceRiggerJaw = p.jaw
+    face.parent.add(mesh)
+    mesh.updateMatrixWorld(true)
+    meshes.push(mesh)
+  }
+  return meshes
+}

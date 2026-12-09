@@ -1,0 +1,296 @@
+import { describe, it, expect } from 'vitest'
+import * as THREE from 'three'
+import { faceMeasures, faceContext } from '../three/faceRigMath.js'
+import { normalizeMouthSpec, mouthWanted, generateMouthParts, cutLipLine, geometryWithCut, DEFAULT_MOUTH } from '../three/faceMouth.js'
+import { buildFaceRig, removeFaceRig, faceRigBoneQuats, faceMeshCandidates, getFaceRigData, restoreFaceRig } from '../three/faceRig.js'
+
+// The face of FaceRig.test.js / FaceBones.test.js: 1 unit between the eyes, looking down +Z, the mouth at y −0.3.
+const MARKERS = {
+  eye_l: [0.5, 1, 0.2], eye_r: [-0.5, 1, 0.2],
+  lid_l: [0.5, 1.2, 0.25], lid_r: [-0.5, 1.2, 0.25],
+  lidlow_l: [0.5, 0.85, 0.25], lidlow_r: [-0.5, 0.85, 0.25],
+  corner_l: [0.8, 1, 0.15], corner_r: [-0.8, 1, 0.15],
+  brow_l: [0.55, 1.55, 0.3], brow_r: [-0.55, 1.55, 0.3],
+  mouth_l: [0.4, -0.3, 0.3], mouth_r: [-0.4, -0.3, 0.3],
+  nose: [0, 0.3, 0.8], lip_top: [0, -0.22, 0.45], lip_bottom: [0, -0.38, 0.42],
+  chin: [0, -0.95, 0.35], jaw: [0, 0.2, -1.4],
+}
+const M = faceMeasures(MARKERS)
+const lipFront = Math.max(MARKERS.lip_top[2], MARKERS.lip_bottom[2])
+
+// A flat face at z 0.3: its lips are one joined surface (no cut).
+function sheet() {
+  const g = new THREE.PlaneGeometry(3.6, 4.4, 72, 88)
+  g.translate(0, 0.3, 0.3)
+  return g
+}
+const pointsOf = (g) => Float32Array.from(g.attributes.position.array)
+function skinOf(g) {
+  const points = pointsOf(g)
+  const index = g.index.array
+  const C = faceContext(points, MARKERS, { index })
+  const jaw = new Float32Array(points.length / 3).map((_, i) => C.jawWeight([points[i * 3], points[i * 3 + 1], points[i * 3 + 2]], i))
+  return { points, index, jaw }
+}
+const range = (arr, k) => {
+  let lo = Infinity
+  let hi = -Infinity
+  for (let i = k; i < arr.length; i += 3) {
+    lo = Math.min(lo, arr[i])
+    hi = Math.max(hi, arr[i])
+  }
+  return [lo, hi]
+}
+
+describe('The generated mouth: settings', () => {
+  it('fills in defaults and keeps values in range', () => {
+    const m = normalizeMouthSpec(undefined)
+    expect(m).toEqual(DEFAULT_MOUTH)
+    expect(mouthWanted(m)).toBe(false) // "keep" makes nothing
+    const n = normalizeMouthSpec({ mode: 'add', size: 9, depth: -3, colours: { teeth: 'red', tongue: '#AABBCC' }, parts: { tongue: false } })
+    expect(n.size).toBe(2)
+    expect(n.depth).toBe(0.5)
+    expect(n.colours.teeth).toBe(DEFAULT_MOUTH.colours.teeth)
+    expect(n.colours.tongue).toBe('#aabbcc')
+    expect(n.parts).toEqual({ cavity: true, teethUpper: true, teethLower: true, tongue: false })
+    expect(normalizeMouthSpec({ mode: 'nonsense' }).mode).toBe('keep')
+    expect(mouthWanted(n)).toBe(true)
+  })
+})
+
+describe('The generated mouth: parts', () => {
+  const parts = generateMouthParts(MARKERS, { mode: 'add' })
+  const by = Object.fromEntries(parts.map((p) => [p.part, p]))
+
+  it('makes the cavity, both rows of teeth and a tongue behind the lips', () => {
+    expect(parts.map((p) => p.part)).toEqual(['cavity', 'teethUpper', 'teethLower', 'tongue'])
+    for (const p of parts) {
+      expect(p.index.length % 3).toBe(0)
+      expect(p.jaw.length).toBe(p.points.length / 3)
+      expect(range(p.points, 2)[1]).toBeLessThan(lipFront)
+      const [x0, x1] = range(p.points, 0)
+      expect(x0).toBeLessThan(M.cx)
+      expect(x1).toBeGreaterThan(M.cx)
+    }
+  })
+
+  it('moves the lower teeth and tongue with the jaw, keeps the upper teeth, and stretches the cavity between', () => {
+    expect(by.teethLower.jaw.every((w) => w === 1)).toBe(true)
+    expect(by.tongue.jaw.every((w) => w === 1)).toBe(true)
+    expect(by.teethUpper.jaw.every((w) => w === 0)).toBe(true)
+    const { points, jaw } = by.cavity
+    let roof = 0
+    let floor = 0
+    for (let i = 0; i < jaw.length; i++) {
+      if (points[i * 3 + 1] > M.mouthY + 0.25 * M.U) roof = Math.max(roof, jaw[i])
+      if (points[i * 3 + 1] < M.mouthY - 0.3 * M.U) floor = Math.max(floor, 1 - jaw[i])
+    }
+    expect(roof).toBe(0)
+    expect(floor).toBe(0)
+  })
+
+  // the share of a part's vertex normals that point towards its middle
+  const inwardShare = (part) => {
+    const g = new THREE.BufferGeometry()
+    g.setAttribute('position', new THREE.BufferAttribute(part.points, 3))
+    g.setIndex(new THREE.BufferAttribute(part.index, 1))
+    g.computeVertexNormals()
+    const c = new THREE.Box3().setFromBufferAttribute(g.attributes.position).getCenter(new THREE.Vector3())
+    const nrm = g.attributes.normal
+    let inward = 0
+    const p = new THREE.Vector3()
+    const nv = new THREE.Vector3()
+    for (let i = 0; i < nrm.count; i++) {
+      p.fromBufferAttribute(g.attributes.position, i)
+      nv.fromBufferAttribute(nrm, i)
+      if (nv.dot(c.clone().sub(p)) > 0) inward++
+    }
+    return inward / nrm.count
+  }
+
+  it('makes the cavity face inwards (its inside is what shows) and the tongue face outwards', () => {
+    expect(inwardShare(by.cavity)).toBeGreaterThan(0.8)
+    expect(inwardShare(by.tongue)).toBeLessThan(0.2)
+  })
+
+  it('makes each tooth a closed box facing outwards', () => {
+    const t = by.teethUpper
+    const one = { points: t.points.slice(0, 24 * 3), index: Uint32Array.from(t.index.slice(0, 36)) }
+    expect(inwardShare(one)).toBeLessThan(0.2)
+  })
+
+  it('keeps every part behind the face it is given', () => {
+    const skin = skinOf(sheet())
+    for (const p of generateMouthParts(MARKERS, { mode: 'add' }, [skin])) {
+      expect(range(p.points, 2)[1]).toBeLessThan(0.3)
+    }
+  })
+
+  it('leaves out parts that are switched off, and makes none when kept as it is', () => {
+    expect(generateMouthParts(MARKERS, { mode: 'add', parts: { tongue: false, teethUpper: false } }).map((p) => p.part)).toEqual(['cavity', 'teethLower'])
+    expect(generateMouthParts(MARKERS, { mode: 'keep' })).toEqual([])
+  })
+})
+
+describe('Opening joined lips', () => {
+  it('cuts along the lip line between the corners, so the lips are no longer one surface', () => {
+    const g = sheet()
+    const points = pointsOf(g)
+    const index = g.index.array
+    expect(faceContext(points, MARKERS, { index }).sides.sealed).toBe(true)
+    const cut = cutLipLine(points, index, MARKERS)
+    expect(cut).not.toBeNull()
+    // the copied vertices lie on the lip line, between the corners (not at them)
+    for (const v of cut.from) {
+      expect(Math.abs(points[v * 3 + 1] - M.mouthY)).toBeLessThan(0.03)
+      expect(Math.abs(points[v * 3])).toBeLessThan(0.4)
+    }
+    expect(cut.count).toBeGreaterThan(8)
+    const opened = geometryWithCut(g, cut)
+    expect(opened.attributes.position.count).toBe(g.attributes.position.count + cut.count)
+    expect(opened.attributes.uv.count).toBe(opened.attributes.position.count)
+    const after = pointsOf(opened)
+    expect(faceContext(after, MARKERS, { index: opened.index.array }).sides.sealed).toBe(false)
+    // nothing moved: the new vertices sit where the ones they copy are
+    for (let j = 0; j < cut.count; j++) {
+      const v = cut.from[j]
+      const c = g.attributes.position.count + j
+      for (let k = 0; k < 3; k++) expect(after[c * 3 + k]).toBe(after[v * 3 + k])
+    }
+  })
+
+  it('finds nothing to cut far from any lips', () => {
+    const g = new THREE.PlaneGeometry(0.2, 0.2, 2, 2)
+    g.translate(5, 5, 0)
+    expect(cutLipLine(pointsOf(g), g.index.array, MARKERS)).toBeNull()
+  })
+})
+
+// A skinned head (bound turned, so bind ≠ rest), as in FaceBones.test.js, and optionally a teeth part of its own.
+function skinnedModel({ ownTeeth = false } = {}) {
+  const geo = sheet()
+  const n = geo.attributes.position.count
+  geo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(new Uint16Array(n * 4), 4))
+  const w = new Float32Array(n * 4)
+  for (let i = 0; i < n; i++) w[i * 4] = 1
+  geo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(w, 4))
+  const root = new THREE.Group()
+  root.position.set(2, 0, 1)
+  root.rotation.y = 0.3
+  const hip = new THREE.Bone()
+  hip.name = 'Hips'
+  const head = new THREE.Bone()
+  head.name = 'Head'
+  head.position.set(0, 0.5, 0)
+  hip.add(head)
+  root.add(hip)
+  head.rotation.set(0.15, -0.1, 0.05)
+  root.updateMatrixWorld(true)
+  const mesh = new THREE.SkinnedMesh(geo, new THREE.MeshStandardMaterial())
+  mesh.name = 'Head_Mesh'
+  root.add(mesh)
+  root.updateMatrixWorld(true)
+  const skeleton = new THREE.Skeleton([head, hip])
+  mesh.bind(skeleton)
+  const meshes = [mesh]
+  if (ownTeeth) {
+    const tg = new THREE.BoxGeometry(0.5, 0.1, 0.1)
+    tg.translate(0, -0.3, 0.1)
+    const tn = tg.attributes.position.count
+    tg.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(new Uint16Array(tn * 4), 4))
+    tg.setAttribute('skinWeight', new THREE.Float32BufferAttribute(new Float32Array(tn * 4).map((_, k) => (k % 4 ? 0 : 1)), 4))
+    const teeth = new THREE.SkinnedMesh(tg, new THREE.MeshStandardMaterial({ name: 'Teeth' }))
+    teeth.name = 'Teeth'
+    root.add(teeth)
+    root.updateMatrixWorld(true)
+    teeth.bind(skeleton)
+    meshes.push(teeth)
+  }
+  head.rotation.set(0, 0, 0)
+  root.updateMatrixWorld(true)
+  return { model: { root, meshes, bones: [hip, head], skinnedMeshes: [...meshes], info: { meshes: meshes.map((m) => ({ uuid: m.uuid, name: m.name })) } }, mesh, head }
+}
+// Where a vertex is drawn, in face space (root-local: this head looks down +Z and is level at rest).
+function shown(model, mesh, i) {
+  model.root.updateMatrixWorld(true)
+  const v = new THREE.Vector3()
+  mesh.getVertexPosition(i, v)
+  v.applyMatrix4(mesh.matrixWorld)
+  return v.applyMatrix4(new THREE.Matrix4().copy(model.root.matrixWorld).invert())
+}
+function centre(model, mesh) {
+  const box = new THREE.Box3()
+  for (let i = 0; i < mesh.geometry.attributes.position.count; i++) box.expandByPoint(shown(model, mesh, i))
+  return box.getCenter(new THREE.Vector3())
+}
+
+describe('Face Rigger with a generated mouth', () => {
+  for (const mode of ['shapes', 'bones']) {
+    it(`adds the mouth inside the face, opens it with the jaw, and takes it all away again (${mode})`, () => {
+      const { model, mesh } = skinnedModel()
+      const original = mesh.geometry
+      const verts = original.attributes.position.count
+      const res = buildFaceRig(model, { markers: MARKERS, meshIndices: [0], mode, strength: 1, mouth: { mode: 'add' } })
+      expect(res.mouthParts).toBe(4)
+      expect(res.lipsOpened).toBe(true) // the sheet's lips were joined
+      expect(mesh.geometry.attributes.position.count).toBeGreaterThan(verts)
+      expect(model.meshes.length).toBe(5)
+      expect(model.info.meshes.length).toBe(5)
+      const byPart = Object.fromEntries(model.__faceRig.mouth.meshes.map((m) => [m.__faceRiggerMouth, m]))
+      // placed where it was made: behind the face, round the mouth (the head's bind is turned, its rest is level)
+      const lower = byPart.teethLower
+      const upper = byPart.teethUpper
+      const restLower = centre(model, lower)
+      const restUpper = centre(model, upper)
+      expect(Math.abs(restLower.x)).toBeLessThan(0.05)
+      expect(restLower.y).toBeLessThan(M.mouthY)
+      expect(restUpper.y).toBeGreaterThan(restLower.y)
+      expect(restUpper.z).toBeLessThan(0.3)
+      // the generated meshes are not offered as face meshes
+      expect(faceMeshCandidates(model).filter((r) => r.generated).length).toBe(4)
+      expect(faceMeshCandidates(model).filter((r) => r.generated && r.likely).length).toBe(0)
+      // open the jaw: the lower teeth drop, the upper ones stay
+      if (mode === 'shapes') {
+        for (const m of model.meshes) {
+          const k = m.morphTargetDictionary?.jawOpen
+          if (k != null) m.morphTargetInfluences[k] = 1
+        }
+      } else {
+        const q = faceRigBoneQuats(model, { jawOpen: 1 })
+        for (const b of model.bones) if (q[b.name]) b.quaternion.fromArray(q[b.name])
+      }
+      expect(centre(model, lower).y).toBeLessThan(restLower.y - 0.05)
+      expect(centre(model, upper).distanceTo(restUpper)).toBeLessThan(1e-4)
+      removeFaceRig(model)
+      expect(model.meshes).toEqual([mesh])
+      expect(model.info.meshes.length).toBe(1)
+      expect(mesh.geometry).toBe(original)
+      expect(lower.parent).toBeNull()
+    })
+  }
+
+  it('hides the model’s own mouth parts while replacing them, and shows them again after', () => {
+    const { model } = skinnedModel({ ownTeeth: true })
+    const teeth = model.meshes[1]
+    const res = buildFaceRig(model, { markers: MARKERS, meshIndices: [0, 1], mode: 'shapes', strength: 1, mouth: { mode: 'replace', openLips: false } })
+    expect(res.mouthReplaced).toBe(1)
+    expect(res.lipsOpened).toBe(false)
+    expect(teeth.visible).toBe(false)
+    expect(teeth.morphTargetDictionary?.jawOpen).toBeUndefined() // a hidden part is not rigged
+    removeFaceRig(model)
+    expect(teeth.visible).toBe(true)
+  })
+
+  it('rebuilds the same mouth from a saved rig', () => {
+    const { model } = skinnedModel()
+    buildFaceRig(model, { markers: MARKERS, meshIndices: [0], mode: 'shapes', mouth: { mode: 'add', size: 1.3, colours: { teeth: '#ffeedd' } } })
+    const saved = getFaceRigData(model)
+    expect(saved.mouth.size).toBe(1.3)
+    const before = model.__faceRig.mouth.meshes.map((m) => Array.from(m.geometry.attributes.position.array))
+    removeFaceRig(model)
+    expect(restoreFaceRig(model, saved)).toBeNull()
+    const after = model.__faceRig.mouth.meshes.map((m) => Array.from(m.geometry.attributes.position.array))
+    expect(after).toEqual(before)
+    expect(model.__faceRig.mouth.meshes[1].material.color.getHexString()).toBe('ffeedd')
+  })
+})

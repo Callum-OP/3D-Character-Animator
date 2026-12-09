@@ -4,11 +4,13 @@ import { useStore } from '../store.js'
 import { getCurrentModel, requestRender } from '../three/scene.js'
 import {
   FACE_MARKERS, FACE_SHAPES, validateFaceMarkers, moveFaceMarker, enforceFaceMirror, computeFaceShapes, faceMeasures, shapeNamesForSet, faceEyePivots, resolvePartRole,
-  completeFaceMarkers, FACE_BONE_NAMES,
+  completeFaceMarkers, FACE_BONE_NAMES, faceContext,
 } from '../three/faceRigMath.js'
 import {
   FACINGS, FACE_RIG_MODES, faceRigMode, DEFAULT_FACE_STRENGTH, faceMeshCandidates, autoFindFace, samplePreview, getFaceRigSpec, buildFaceRigUndoable, removeFaceRigUndoable, faceRigShapeNames,
+  ownMouthMeshIndices,
 } from '../three/faceRig.js'
+import { MOUTH_MODES, MOUTH_PARTS, normalizeMouthSpec, mouthWanted, generateMouthParts, cutLipLine, lipsJoined } from '../three/faceMouth.js'
 import { FACE_PRESETS, resolveExpression } from '../three/faceExpressions.js'
 import { createHistory } from '../three/autoRigMath.js'
 import { listMarkerPresets, saveMarkerPreset, deleteMarkerPreset, markersFromPreset } from '../three/faceMarkerPresets.js'
@@ -62,6 +64,10 @@ function Dialog({ onClose }) {
   const [rigMode, setRigMode] = useState(() => (model ? faceRigMode(model) : null))
   const [expressions, setExpressions] = useState(existing ? existing.expressions !== false : true)
   const [strength, setStrength] = useState(existing?.strength || DEFAULT_FACE_STRENGTH)
+  const [mouth, setMouthState] = useState(() => normalizeMouthSpec(existing?.mouth))
+  const setMouth = (patch) => setMouthState((m) => normalizeMouthSpec({ ...m, ...patch, parts: { ...m.parts, ...patch.parts }, colours: { ...m.colours, ...patch.colours } }))
+  const [mouthVersion, setMouthVersion] = useState(0)
+  const [lipsCutPreview, setLipsCutPreview] = useState(false) // the preview's lips were joined and are shown cut
   const [test, setTest] = useState('')
   const [testValue, setTestValue] = useState(1)
   const [notes, setNotes] = useState([])
@@ -73,14 +79,17 @@ function Dialog({ onClose }) {
   const detectedRef = useRef(null)
   // The mesh list shows the head's meshes (and anything ticked); the body, clothes and shoes only on request.
   const [allMeshes, setAllMeshes] = useState(false)
-  const shownRows = allMeshes ? rows : rows.filter((r) => r.headVerts > 0 || meshIndices.includes(r.index))
-  const otherRows = rows.length - rows.filter((r) => r.headVerts > 0 || meshIndices.includes(r.index)).length
+  const pickable = rows.filter((r) => !r.generated)
+  const shownRows = allMeshes ? pickable : pickable.filter((r) => r.headVerts > 0 || meshIndices.includes(r.index))
+  const otherRows = pickable.length - pickable.filter((r) => r.headVerts > 0 || meshIndices.includes(r.index)).length
   const [presets, setPresets] = useState(() => listMarkerPresets())
   const [presetId, setPresetId] = useState('')
   const [naming, setNaming] = useState(null) // the name being typed while saving a layout
 
   const problems = useMemo(() => (markers ? validateFaceMarkers(markers) : []), [markers])
   const totalVerts = meshIndices.reduce((s, i) => s + (rows[i]?.verts || 0), 0)
+  // the model's own mouth-inside parts (what "Replace" hides)
+  const ownMouth = useMemo(() => (model ? ownMouthMeshIndices(model, meshIndices) : []), [model, meshIndices])
   const expressionCount = expressions ? FACE_PRESETS.filter((p) => Object.keys(p.values).length).length : 0
   const shapeCount = shapeNamesForSet(shapeSet).length + expressionCount
   const memoryMB = (totalVerts * shapeCount * 12) / (1024 * 1024)
@@ -164,6 +173,7 @@ function Dialog({ onClose }) {
     for (const p of t.previews) {
       t.group.remove(p.mesh)
       p.mesh.geometry.dispose()
+      p.uncut?.geometry.dispose()
       p.mesh.material.dispose()
     }
     t.previews = []
@@ -183,6 +193,83 @@ function Dialog({ onClose }) {
     }
     setPreviewVersion((v) => v + 1)
   }, [model, meshIndices, facing])
+
+  // ---- the generated mouth in the preview (rebuilt when it or the markers change; not while dragging) ----
+  const skinJawCache = useRef(null) // the face skin's jaw weights for the current markers (faceMouth.js needs them)
+  useEffect(() => {
+    const t = three.current
+    if (!t) return
+    for (const p of t.previews.filter((q) => q.generated)) {
+      t.group.remove(p.mesh)
+      p.mesh.geometry.dispose()
+      p.mesh.material.dispose()
+    }
+    t.previews = t.previews.filter((q) => !q.generated)
+    // put back a face whose lips were cut for the last preview
+    for (const p of t.previews) {
+      if (!p.uncut) continue
+      p.mesh.geometry.dispose()
+      p.mesh.geometry = p.uncut.geometry
+      p.base = p.uncut.base
+      delete p.uncut
+    }
+    const replacing = mouth.mode === 'replace'
+    for (const p of t.previews) p.mesh.visible = !(replacing && ownMouth.includes(p.index))
+    let lipsCut = false
+    if (markers && !dragging && !problems.length && mouthWanted(mouth)) {
+      try {
+        // joined lips: cut them apart in the preview as the build will (faceRig.js addGeneratedMouth)
+        const skinRows = t.previews.filter((p) => p.role === 'face' && !['mouth', 'teeth'].includes(p.kind))
+        const main = [...skinRows].sort((a, b) => b.base.length - a.base.length)[0]
+        if (mouth.openLips && main) {
+          const index = main.mesh.geometry.index?.array || null
+          if (lipsJoined(main.base, index, markers)) {
+            const c = cutLipLine(main.base, index, markers)
+            if (c) {
+              const n = main.base.length / 3
+              const base = new Float32Array((n + c.count) * 3)
+              base.set(main.base)
+              for (let j = 0; j < c.count; j++) base.set(main.base.subarray(c.from[j] * 3, c.from[j] * 3 + 3), (n + j) * 3)
+              const g = new THREE.BufferGeometry()
+              g.setAttribute('position', new THREE.Float32BufferAttribute(base.slice(), 3))
+              g.setIndex(new THREE.BufferAttribute(c.index, 1))
+              g.computeVertexNormals()
+              main.uncut = { base: main.base, geometry: main.mesh.geometry }
+              main.mesh.geometry = g
+              main.base = base
+              lipsCut = true
+            }
+          }
+        }
+        const key = `${JSON.stringify(markers)}|${previewVersion}|${lipsCut}`
+        if (skinJawCache.current?.key !== key) {
+          const skin = skinRows.map((p) => {
+            const index = p.mesh.geometry.index?.array || null
+            const C = faceContext(p.base, markers, { index })
+            const jaw = new Float32Array(p.base.length / 3)
+            for (let i = 0; i < jaw.length; i++) jaw[i] = C.jawWeight([p.base[i * 3], p.base[i * 3 + 1], p.base[i * 3 + 2]], i)
+            return { points: p.base, index, jaw }
+          })
+          skinJawCache.current = { key, skin }
+        }
+        for (const part of generateMouthParts(markers, mouth, skinJawCache.current.skin)) {
+          const g = new THREE.BufferGeometry()
+          g.setAttribute('position', new THREE.Float32BufferAttribute(part.points.slice(), 3))
+          g.setIndex(new THREE.BufferAttribute(part.index, 1))
+          g.computeVertexNormals()
+          const side = part.part === 'cavity' ? THREE.DoubleSide : THREE.FrontSide
+          const mesh = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: part.colour, roughness: 0.7, side }))
+          t.group.add(mesh)
+          t.previews.push({ index: `mouth:${part.part}`, base: part.points, mesh, role: 'inner', kind: null, jawShare: part.jaw, generated: true })
+        }
+      } catch (err) {
+        setError(err?.message || String(err))
+      }
+    }
+    setLipsCutPreview(lipsCut)
+    setMouthVersion((v) => v + 1)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [markers, mouth, dragging, previewVersion, problems.length, ownMouth])
 
   // ---- test deformation on the preview (not while dragging: it is recomputed when the drag ends) ----
   const testNames = useMemo(() => {
@@ -213,11 +300,11 @@ function Dialog({ onClose }) {
       arr.set(p.base)
       if (testNames && !dragging && !problems.length) {
         for (const [name, weight] of Object.entries(testNames)) {
-          const ck = `${markerKey}|${p.index}|${name}`
+          const ck = `${markerKey}|${p.index}|${p.base.length}|${name}|${p.generated ? JSON.stringify(mouth) : ''}`
           let d = shapeCache.current.get(ck)
           if (!d) {
             if (shapeCache.current.size > 80) shapeCache.current.clear()
-            d = computeFaceShapes(p.base, markers, { shapes: [name], strength, index: p.mesh.geometry.index?.array || null, role: roleOf(p), eyePivots })[name] || new Float32Array(0)
+            d = computeFaceShapes(p.base, markers, { shapes: [name], strength, index: p.mesh.geometry.index?.array || null, role: roleOf(p), eyePivots, jawShare: p.jawShare || null })[name] || new Float32Array(0)
             shapeCache.current.set(ck, d)
           }
           const w = weight * testValue
@@ -229,7 +316,7 @@ function Dialog({ onClose }) {
     }
     draw()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [testNames, testValue, markers, strength, dragging, previewVersion, problems.length])
+  }, [testNames, testValue, markers, strength, dragging, previewVersion, problems.length, mouthVersion])
 
   function viewBox() {
     const m = mkRef.current
@@ -268,6 +355,19 @@ function Dialog({ onClose }) {
     cam.updateMatrixWorld(true)
   }
 
+  // Writes line points into a geometry, reusing its buffer when the size is unchanged: a new attribute on every draw
+  // left the old one's GPU buffer behind, a little more on each drag step.
+  function setLinePoints(geometry, pts) {
+    const attr = geometry.getAttribute('position')
+    if (attr && attr.array.length === pts.length) {
+      attr.array.set(pts)
+      attr.needsUpdate = true
+      return
+    }
+    geometry.dispose() // frees the old buffers; the new attribute is uploaded on the next draw
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3))
+  }
+
   function draw() {
     const t = three.current
     const m = mkRef.current
@@ -295,7 +395,7 @@ function Dialog({ onClose }) {
         t.lines.frustumCulled = false
         t.scene.add(t.lines)
       }
-      t.lines.geometry.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3))
+      setLinePoints(t.lines.geometry, pts)
       // the eye openings the eyelid shapes will close: should match the eyes in the front view
       if (!problems.length) {
         const meas = faceMeasures(m)
@@ -318,7 +418,7 @@ function Dialog({ onClose }) {
           t.rings.frustumCulled = false
           t.scene.add(t.rings)
         }
-        t.rings.geometry.setAttribute('position', new THREE.Float32BufferAttribute(ring, 3))
+        setLinePoints(t.rings.geometry, ring)
         t.rings.visible = view === 'front'
       } else if (t.rings) t.rings.visible = false
     }
@@ -538,13 +638,16 @@ function Dialog({ onClose }) {
       return
     }
     try {
-      const res = buildFaceRigUndoable(model, { facing, markers, meshIndices, shapeSet, strength, expressions, mode }, afterChange)
+      const res = buildFaceRigUndoable(model, { facing, markers, meshIndices, shapeSet, strength, expressions, mode, mouth }, afterChange)
+      const mouthNote = (res.lipsOpened ? '\nThe lips were one joined surface, so they were cut apart along the lip line: the mouth can open now.' : '') + (res.mouthParts
+        ? `\nAdded a mouth inside (${res.mouthParts} part${res.mouthParts === 1 ? '' : 's'}): it opens with the jaw.${res.mouthReplaced ? ` The model's own mouth inside (${res.mouthReplaced} part${res.mouthReplaced === 1 ? '' : 's'}) is hidden while the face rig is on.` : ''}`
+        : '')
       const eyes = res.eyeParts ? '\nEyes were found: they turn to look (eyeLook… shapes).' : ''
       if (res.mode === 'bones') {
         const notSkinned = res.skippedMeshes?.length ? `\n${res.skippedMeshes.join(', ')} ${res.skippedMeshes.length === 1 ? 'is' : 'are'} not skinned, so face bones cannot move ${res.skippedMeshes.length === 1 ? 'it' : 'them'}.` : ''
         setDone(
           `Added ${res.bones} face bones (Face_Jaw, Face_Eye_L, Face_LidUpper_L …) under the head, skinned to ${res.meshes.join(', ')}.${eyes}${notSkinned}\n` +
-            'Pose them like any bone, or use Pose Library → Face: the expressions turn these bones. Key position keys them, and they export with the skeleton (BVH too). Ctrl+Z (in the app) undoes this.',
+            `Pose them like any bone, or use Pose Library → Face: the expressions turn these bones. Key position keys them, and they export with the skeleton (BVH too). Ctrl+Z (in the app) undoes this.${mouthNote}`,
         )
         return
       }
@@ -560,7 +663,7 @@ function Dialog({ onClose }) {
         : ''
       setDone(
         `Added ${res.added} face shape key${res.added === 1 ? '' : 's'} to ${res.meshes.join(', ') || 'the face'}.${exprs}${skipped}${sealed}${inner}${untickedNote}\n` +
-          'Try them in Pose Library → Face, or one by one with the shape-key sliders in Mesh. Key position in Animate keys the face. Ctrl+Z (in the app) undoes this.',
+          `Try them in Pose Library → Face, or one by one with the shape-key sliders in Mesh. Key position in Animate keys the face. Ctrl+Z (in the app) undoes this.${mouthNote}`,
       )
     } catch (err) {
       setError(err?.message || String(err))
@@ -780,6 +883,66 @@ function Dialog({ onClose }) {
                       </label>
                     </>
                   )}
+                </div>
+                <div className="face-mouth">
+                  <div className="face-build-grid">
+                    <label className="face-field" title="A mouth inside the face (the inside of the mouth, teeth, tongue), so an open mouth shows a mouth and not the back of the head. It is added with the face rig and goes when the face rig is removed.">
+                      <span className="face-field-label">Inside the mouth</span>
+                      <select value={mouth.mode} onChange={(e) => setMouth({ mode: e.target.value })} aria-label="Inside the mouth">
+                        {MOUTH_MODES.map(([k, l]) => (
+                          <option key={k} value={k} disabled={k === 'replace' && !ownMouth.length}>{l}{k === 'replace' && !ownMouth.length ? ' (none found)' : ''}</option>
+                        ))}
+                      </select>
+                    </label>
+                    {mouth.mode !== 'keep' && (
+                      <>
+                        <label className="face-field" title="How wide and tall the inside of the mouth is">
+                          <span className="face-field-label">Size <b>{Math.round(mouth.size * 100)}%</b></span>
+                          <input type="range" min="0.5" max="2" step="0.05" value={mouth.size} aria-label="Mouth size" onChange={(e) => setMouth({ size: Number(e.target.value) })} />
+                        </label>
+                        <label className="face-field" title="How far back the inside of the mouth and the tongue go">
+                          <span className="face-field-label">Depth <b>{Math.round(mouth.depth * 100)}%</b></span>
+                          <input type="range" min="0.5" max="2" step="0.05" value={mouth.depth} aria-label="Mouth depth" onChange={(e) => setMouth({ depth: Number(e.target.value) })} />
+                        </label>
+                        <label className="face-field">
+                          <span className="face-field-label">Teeth size <b>{Math.round(mouth.teethSize * 100)}%</b></span>
+                          <input type="range" min="0.5" max="1.8" step="0.05" value={mouth.teethSize} aria-label="Teeth size" onChange={(e) => setMouth({ teethSize: Number(e.target.value) })} />
+                        </label>
+                        <label className="face-field" title="Move the teeth back from the lips (or forward). They are always kept behind the skin.">
+                          <span className="face-field-label">Teeth set back <b>{mouth.teethBack > 0 ? '+' : ''}{Math.round(mouth.teethBack * 10) / 10}</b></span>
+                          <input type="range" min="-1" max="2" step="0.1" value={mouth.teethBack} aria-label="Teeth set back" onChange={(e) => setMouth({ teethBack: Number(e.target.value) })} />
+                        </label>
+                      </>
+                    )}
+                  </div>
+                  {mouth.mode !== 'keep' && (
+                    <div className="face-mouth-parts">
+                      {MOUTH_PARTS.map(([k, l]) => (
+                        <label key={k} className="face-check">
+                          <input type="checkbox" checked={mouth.parts[k]} onChange={(e) => setMouth({ parts: { [k]: e.target.checked } })} />
+                          <span>{l}</span>
+                        </label>
+                      ))}
+                      <label className="face-check" title="Lips modelled as one surface can only stretch. This cuts them apart along the lip line (only when they are joined), so the mouth can open. Removing the face rig puts them back.">
+                        <input type="checkbox" checked={mouth.openLips} onChange={(e) => setMouth({ openLips: e.target.checked })} />
+                        <span>Open joined lips</span>
+                      </label>
+                      <span className="face-mouth-colours">
+                        {[['cavity', 'Inside'], ['teeth', 'Teeth'], ['tongue', 'Tongue']].map(([k, l]) => (
+                          <label key={k} className="face-colour" title={`${l} colour`}>
+                            <input type="color" value={mouth.colours[k]} aria-label={`${l} colour`} onChange={(e) => setMouth({ colours: { [k]: e.target.value } })} />
+                            <span>{l}</span>
+                          </label>
+                        ))}
+                      </span>
+                    </div>
+                  )}
+                  <p className="face-mouth-note">
+                    {lipsCutPreview && 'The lips are one joined surface: they will be cut apart along the lip line so the mouth can open (try Jaw open in Preview). '}
+                    {ownMouth.length
+                      ? `This model has its own mouth inside (${ownMouth.map((i) => rows[i]?.name).join(', ')}). “Replace” hides it and puts a made one in its place while the face rig is on.`
+                      : 'No mouth inside was found: an open mouth may show through to the back of the head. “Add a mouth inside” makes one.'}
+                  </p>
                 </div>
                 {problems.length > 0 && <pre className="autorig-problems">{problems.join('\n')}</pre>}
                 {error && <pre className="autorig-error">{error}</pre>}

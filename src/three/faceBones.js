@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import { FACE_BONES, FACE_BONE_NAMES, computeFaceBoneWeights, faceBoneLayout, faceBonePoses, mixFaceBonePose } from './faceRigMath.js'
 import { ensureSkinAttributes, refreshSkeleton, reindexForRemovedBones, notifyBonesChanged } from './partRig.js'
+import { lipsJoined } from './faceMouth.js'
 
 // ---------------------------------------------------------------------------
 // The Face Rigger's bone version: real bones under the head bone, skinned to the face with the same weights the shape
@@ -33,8 +34,8 @@ export function addFaceBones(model, head, meshes, { markers, toFace, strength, e
   let eyePivots = sharedPivots
   const perMesh = meshes.map((row) => {
     const i = {}
-    const res = computeFaceBoneWeights(row.points, markers, { index: row.index, role: row.role || 'face', eyePivots: sharedPivots, info: i })
-    if (i.sealedMouth) info.sealedMouth.push(row.mesh.name || `Part ${row.meshIndex + 1}`)
+    const res = computeFaceBoneWeights(row.points, markers, { index: row.index, role: row.role || 'face', eyePivots: sharedPivots, info: i, jawShare: row.jawShare || null })
+    if (i.sealedMouth && lipsJoined(row.points, row.index, markers)) info.sealedMouth.push(row.mesh.name || `Part ${row.meshIndex + 1}`)
     info.innerParts += i.innerParts
     info.eyeParts += i.eyeParts
     if (i.eyeParts && !eyePivots) eyePivots = res.eyePivots
