@@ -43,9 +43,16 @@ describe('polished animation presets', () => {
     const clip = await retargetPreviewBVH(slide, root, 'Slide')
     const mixer = new THREE.AnimationMixer(root)
     mixer.clipAction(clip).play()
-    mixer.setTime(clip.duration - 0.00001)
-    root.updateMatrixWorld(true)
-    expect(root.getObjectByName('Head').getWorldPosition(new THREE.Vector3()).y).toBeGreaterThan(1.4)
+    const headAt = (t) => {
+      mixer.setTime(t)
+      root.updateMatrixWorld(true)
+      return root.getObjectByName('Head').getWorldPosition(new THREE.Vector3()).y
+    }
+    const start = headAt(0)
+    const low = Math.min(...[0.3, 0.4, 0.5, 0.6].map((f) => headAt(clip.duration * f)))
+    const end = headAt(clip.duration - 0.00001)
+    expect(low).toBeLessThan(start * 0.6) // it really goes down into the slide
+    expect(end).toBeGreaterThan(start * 0.9) // and comes back up, not still on the floor
   })
 
   it('leans the sneak forward while keeping the feet above the floor', () => {
