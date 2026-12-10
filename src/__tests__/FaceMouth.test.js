@@ -54,6 +54,9 @@ describe('The generated mouth: settings', () => {
     expect(n.colours.tongue).toBe('#aabbcc')
     expect(n.parts).toEqual({ cavity: true, teethUpper: true, teethLower: true, tongue: false })
     expect(normalizeMouthSpec({ mode: 'nonsense' }).mode).toBe('keep')
+    expect(n.teethStyle).toBe('realistic')
+    expect(normalizeMouthSpec({ teethStyle: 'fangs' }).teethStyle).toBe('fangs')
+    expect(normalizeMouthSpec({ teethStyle: 'nonsense' }).teethStyle).toBe('realistic')
     expect(mouthWanted(n)).toBe(true)
   })
 })
@@ -123,6 +126,52 @@ describe('The generated mouth: parts', () => {
     const skin = skinOf(sheet())
     for (const p of generateMouthParts(MARKERS, { mode: 'add' }, [skin])) {
       expect(range(p.points, 2)[1]).toBeLessThan(0.3)
+    }
+  })
+
+  // every vertex has its mirror across the middle of the face
+  const mirrored = (points) => {
+    const n = points.length / 3
+    for (let i = 0; i < n; i++) {
+      const x = 2 * M.cx - points[i * 3]
+      let found = false
+      for (let j = 0; j < n && !found; j++) {
+        found = Math.abs(points[j * 3] - x) < 1e-4 && Math.abs(points[j * 3 + 1] - points[i * 3 + 1]) < 1e-4 && Math.abs(points[j * 3 + 2] - points[i * 3 + 2]) < 1e-4
+      }
+      if (!found) return false
+    }
+    return true
+  }
+
+  it('fits the teeth to the face evenly, the same on both sides', () => {
+    const skin = skinOf(sheet())
+    for (const teethStyle of ['realistic', 'simple']) {
+      for (const p of generateMouthParts(MARKERS, { mode: 'add', teethStyle }, [skin])) {
+        if (p.part.startsWith('teeth')) expect(mirrored(p.points)).toBe(true)
+      }
+    }
+  })
+
+  it('makes each row one piece in the stylised styles, the canines a little pointed and fangs longer', () => {
+    const upper = (teethStyle) => generateMouthParts(MARKERS, { mode: 'add', teethStyle }).find((p) => p.part === 'teethUpper')
+    const lower = (teethStyle) => generateMouthParts(MARKERS, { mode: 'add', teethStyle }).find((p) => p.part === 'teethLower')
+    const simple = upper('simple')
+    expect(simple.points.length).not.toBe(upper('realistic').points.length)
+    expect(mirrored(simple.points)).toBe(true)
+    expect(inwardShare(simple)).toBeLessThan(0.5)
+    // the upper row's biting edge: level, then lower at the canines, then lower still with fangs
+    const edge = (p) => range(p.points, 1)[0]
+    const plain = edge(simple)
+    const canines = edge(upper('canines'))
+    const fangs = edge(upper('fangs'))
+    expect(canines).toBeLessThan(plain - 0.01 * M.U)
+    expect(canines).toBeGreaterThan(plain - 0.06 * M.U)
+    expect(fangs).toBeLessThan(canines - 0.01 * M.U)
+    // the lower row's canines rise a little
+    expect(range(lower('canines').points, 1)[1]).toBeGreaterThan(range(lower('simple').points, 1)[1])
+    for (const s of ['simple', 'canines', 'fangs']) {
+      expect(lower(s).jaw.every((w) => w === 1)).toBe(true)
+      expect(upper(s).jaw.every((w) => w === 0)).toBe(true)
     }
   })
 

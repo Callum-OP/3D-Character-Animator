@@ -10,7 +10,7 @@ import {
   FACINGS, FACE_RIG_MODES, faceRigMode, DEFAULT_FACE_STRENGTH, faceMeshCandidates, autoFindFace, samplePreview, getFaceRigSpec, buildFaceRigUndoable, removeFaceRigUndoable, faceRigShapeNames,
   ownMouthMeshIndices, partRoles,
 } from '../three/faceRig.js'
-import { MOUTH_MODES, MOUTH_PARTS, normalizeMouthSpec, mouthWanted, generateMouthParts, cutLipLine, lipsJoined } from '../three/faceMouth.js'
+import { MOUTH_MODES, MOUTH_PARTS, TEETH_STYLES, normalizeMouthSpec, mouthWanted, generateMouthParts, cutLipLine, lipsJoined } from '../three/faceMouth.js'
 import { FACE_PRESETS, resolveExpression } from '../three/faceExpressions.js'
 import { createHistory } from '../three/autoRigMath.js'
 import { listMarkerPresets, saveMarkerPreset, deleteMarkerPreset, markersFromPreset } from '../three/faceMarkerPresets.js'
@@ -1017,6 +1017,12 @@ function Dialog({ onClose }) {
                         <label className="face-field" title="How far back the inside of the mouth and the tongue go">
                           <span className="face-field-label">Depth <b>{Math.round(mouth.depth * 100)}%</b></span>
                           <input type="range" min="0.5" max="2" step="0.05" value={mouth.depth} aria-label="Mouth depth" onChange={(e) => setMouth({ depth: Number(e.target.value) })} />
+                        </label>
+                        <label className="face-field" title="Each tooth on its own, or each row as one piece (stylised), plain, with its canines a little pointed, or with fangs.">
+                          <span className="face-field-label">Teeth style</span>
+                          <select value={mouth.teethStyle} aria-label="Teeth style" onChange={(e) => setMouth({ teethStyle: e.target.value })}>
+                            {TEETH_STYLES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+                          </select>
                         </label>
                         <label className="face-field">
                           <span className="face-field-label">Teeth size <b>{Math.round(mouth.teethSize * 100)}%</b></span>

@@ -494,6 +494,27 @@ describe('Face Rigger: expressions as shape keys, teeth, wider blinks', () => {
     for (let i = n0; i < pts.length / 3; i++) expect(at(shapes.mouthSmileLeft, i)).toEqual([0, 0, 0])
   })
 
+  it('a mouth lump (the inside of the mouth as one closed piece) stays still, is not the tongue, and the lower teeth still drop', () => {
+    const g = lipGrid(true)
+    // a closed lump behind the lips about as tall as it is deep, straddling the lip line (y = -0.3), and a lower
+    // tooth row below the lip line
+    const lump = new THREE.SphereGeometry(0.3, 16, 12).scale(1.2, 0.75, 0.8).translate(0, -0.29, 0.05)
+    const teeth = new THREE.BoxGeometry(0.4, 0.1, 0.1, 2, 1, 1).translate(0, -0.37, 0.2)
+    const n0 = g.points.length / 3
+    const n1 = n0 + lump.attributes.position.count
+    const pts = new Float32Array([...g.points, ...lump.attributes.position.array, ...teeth.attributes.position.array])
+    const index = new Uint32Array([...g.index, ...lump.index.array.map((i) => i + n0), ...teeth.index.array.map((i) => i + n1)])
+    const markers = { ...MARKERS, lip_top: [0, -0.22, 0.4], lip_bottom: [0, -0.38, 0.4], mouth_l: [0.4, -0.3, 0.4], mouth_r: [-0.4, -0.3, 0.4] }
+    const parts = innerMouthParts(pts, index, markers)
+    const n = pts.length / 3
+    for (let i = n0; i < n1; i++) expect(parts[i]).toBe(0)
+    for (let i = n1; i < n; i++) expect(parts[i]).toBe(1)
+    const shapes = computeFaceShapes(pts, markers, { shapes: ['jawOpen', 'tongueOut'], index })
+    for (let i = n0; i < n1; i++) expect(at(shapes.jawOpen, i)).toEqual([0, 0, 0])
+    for (let i = n1; i < n; i++) expect(at(shapes.jawOpen, i)[1]).toBeLessThan(-0.05)
+    expect(shapes.tongueOut).toBeUndefined()
+  })
+
   it('a blink brings the lid down across the whole width of the eye', () => {
     const pts = faceSheet(0.025)
     const d = computeFaceShapes(pts, MARKERS, { shapes: ['eyeBlinkLeft'] }).eyeBlinkLeft

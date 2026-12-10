@@ -700,22 +700,37 @@ export function meshIslands(points, index) {
 // ---- Teeth, tongue and other pieces inside the mouth --------------------------------------------------------------
 // Separate pieces of mesh (islands) that sit wholly behind the lips, in the mouth area. Each one moves as ONE piece:
 // the lower ones (lower teeth, tongue) follow the jaw rigidly, the upper ones stay; no other shape bends them.
+// A mouth lump (the inside of the mouth modelled as one closed piece round the lip line, often a mesh called "Mouth")
+// stays with the head: taken for the tongue it dropped with the jaw, and stretched it was pulled across the open mouth;
+// both times it covered the lower teeth and the tongue.
 // Returns Int8Array per vertex: -1 = not an inner part, 0 = upper part, 1 = lower part (or null when there are none).
 export function innerMouthParts(points, index, markers, M = faceMeasures(markers), island = meshIslands(points, index)) {
   const n = points.length / 3
-  const { U, cx, mouthW } = M
+  const { U, cx, mouthW, mouthY } = M
   const reach = 0.9 * mouthW + 0.25 * U
   const front = Math.min(markers.lip_top[2], markers.lip_bottom[2]) - 0.01 * U
-  const islands = new Map() // id → { inside, y0, y1 }
+  const islands = new Map() // id → { inside, box, count }
   for (let i = 0; i < n; i++) {
     let isl = islands.get(island[i])
-    if (!isl) islands.set(island[i], (isl = { inside: true, y0: Infinity, y1: -Infinity }))
+    if (!isl) islands.set(island[i], (isl = { inside: true, x0: Infinity, x1: -Infinity, y0: Infinity, y1: -Infinity, z0: Infinity, z1: -Infinity, count: 0 }))
     const x = points[i * 3]
     const y = points[i * 3 + 1]
     const z = points[i * 3 + 2]
     if (isl.inside && (Math.abs(x - cx) > reach || y > markers.nose[1] || y < markers.chin[1] - 0.1 * U || z > front)) isl.inside = false
+    isl.x0 = Math.min(isl.x0, x)
+    isl.x1 = Math.max(isl.x1, x)
     isl.y0 = Math.min(isl.y0, y)
     isl.y1 = Math.max(isl.y1, y)
+    isl.z0 = Math.min(isl.z0, z)
+    isl.z1 = Math.max(isl.z1, z)
+    isl.count++
+  }
+  // A mouth lump: wide (most of the mouth's width) and, unlike a tooth row or a tongue, about as tall as it is wide or
+  // deep, round the lip line.
+  for (const isl of islands.values()) {
+    const h = isl.y1 - isl.y0
+    isl.lump = isl.inside && isl.count >= 8 && isl.x1 - isl.x0 > 0.4 * mouthW && h > 0.5 * Math.max(isl.x1 - isl.x0, isl.z1 - isl.z0) &&
+      isl.y0 < mouthY && isl.y1 > mouthY
   }
   let any = false
   const out = new Int8Array(n).fill(-1)
@@ -727,12 +742,13 @@ export function innerMouthParts(points, index, markers, M = faceMeasures(markers
   }
   if (!any) return null
   // Upper or lower: by the middle of the piece's height (closed teeth overlap, so a lower row can reach well above the
-  // lip line), and a tongue always goes with the jaw (at rest it can lie up against the roof of the mouth).
-  const tongue = findTongue(points, out.map((v) => (v >= 0 ? 1 : -1)), island, M)
+  // lip line), and a tongue always goes with the jaw (at rest it can lie up against the roof of the mouth). A mouth
+  // lump is never the tongue, nor lower.
+  const tongue = findTongue(points, out.map((v, i) => (v < 0 ? -1 : islands.get(island[i]).lump ? 0 : 1)), island, M)
   for (let i = 0; i < n; i++) {
     if (out[i] < 0) continue
     const isl = islands.get(island[i])
-    out[i] = (tongue && tongue[i] >= 0) || (isl.y0 + isl.y1) / 2 < M.mouthY ? 1 : 0
+    out[i] = !isl.lump && ((tongue && tongue[i] >= 0) || (isl.y0 + isl.y1) / 2 < mouthY) ? 1 : 0
   }
   return out
 }
