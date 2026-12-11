@@ -2110,8 +2110,9 @@ function cloneCharacterModel(source) {
         return c
       })
       const cut = rig.mouth.cut ? { ...rig.mouth.cut, mesh: nodeMap.get(rig.mouth.cut.mesh), original: rig.mouth.cut.original.clone() } : null
-      out.mouth = meshes.every(Boolean) && (!cut || cut.mesh)
-        ? { ...rig.mouth, meshes, hidden: rig.mouth.hidden.map(([m, v]) => [nodeMap.get(m), v]).filter(([m]) => m), cut }
+      const trims = (rig.mouth.trims || []).map((t) => ({ mesh: nodeMap.get(t.mesh), original: t.original.clone() }))
+      out.mouth = meshes.every(Boolean) && (!cut || cut.mesh) && trims.every((t) => t.mesh)
+        ? { ...rig.mouth, meshes, hidden: rig.mouth.hidden.map(([m, v]) => [nodeMap.get(m), v]).filter(([m]) => m), cut, trims }
         : null
     }
     if (!rig.bones) return out

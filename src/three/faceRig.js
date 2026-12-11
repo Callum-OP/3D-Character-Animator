@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import {
   detectFaceMarkers, boxOfPoints, weldGroups, vertexNormals, shapeNamesForSet, faceEyePivots, refineMarkersFromParts,
-  resolvePartRole, faceContext, computeFaceShapesMixed, refineMarkersFromSkin,
+  resolvePartRole, faceContext, computeFaceShapesMixed, refineMarkersFromSkin, innerMouthParts,
 } from './faceRigMath.js'
 import { pushSceneHistory } from './sceneHistory.js'
 import { addCharacterMeshToEdit, removeCharacterMeshFromEdit } from './meshedit.js'
@@ -521,8 +521,45 @@ function mouthBone(model, face, markers, facing) {
   return dominantBone(face, best)
 }
 
-// Adds the generated mouth (call at rest). Returns { meshes, hidden: [[mesh, wasVisible]], indices, cut } or null;
-// cut = { mesh, original } when the face's joined lips were cut apart (the mesh has a new geometry until removed).
+// The face mesh's own mouth inside (teeth, tongue, gums or a mouth bag modelled in the same mesh as the skin): left
+// out of its index, so Replace hides it as it hides separate mouth meshes. Kept, it hung in the new mouth as loose
+// pieces (rigged as lower mouth parts, it dropped with the jaw). Returns { mesh, original } or null when there is none.
+function trimOwnMouth(model, mesh, spec) {
+  const { points } = sampleMesh(model, mesh, spec.facing)
+  const index = triangleIndex(mesh.geometry)
+  const inner = innerMouthParts(points, index, spec.markers)
+  if (!inner) return null
+  return trimTriangles(mesh, index, (t) => inner[index[t]] >= 0 && inner[index[t + 1]] >= 0 && inner[index[t + 2]] >= 0)
+}
+
+// Gives the mesh a copy of its geometry without the triangles `drop(t)` picks (t: the triangle's place in `index`).
+// Returns { mesh, original } (put `original` back to undo), or null when nothing is dropped.
+function trimTriangles(mesh, index, drop) {
+  const inside = drop
+  const original = mesh.geometry
+  // material groups are ranges of the index: rebuilt over what is kept
+  const groups = original.groups.length ? original.groups : [{ start: 0, count: index.length, materialIndex: 0 }]
+  const keep = []
+  const kept = []
+  for (const grp of groups) {
+    const start = keep.length
+    for (let t = grp.start; t < Math.min(index.length, grp.start + grp.count); t += 3) {
+      if (!inside(t)) keep.push(index[t], index[t + 1], index[t + 2])
+    }
+    kept.push({ start, count: keep.length - start, materialIndex: grp.materialIndex })
+  }
+  if (keep.length === index.length) return null
+  const g = original.clone()
+  g.setIndex(keep)
+  g.clearGroups()
+  if (original.groups.length) for (const grp of kept) g.addGroup(grp.start, grp.count, grp.materialIndex)
+  mesh.geometry = g
+  return { mesh, original }
+}
+
+// Adds the generated mouth (call at rest). Returns { meshes, hidden: [[mesh, wasVisible]], indices, cut, trims } or
+// null; cut = { mesh, original } when the face's joined lips were cut apart, trims = [{ mesh, original }] for face
+// meshes whose own mouth inside is left out (see trimOwnMouth): those meshes have a new geometry until removed.
 function addGeneratedMouth(model, spec) {
   if (!mouthWanted(spec.mouth)) return null
   const chosen = spec.meshIndices.map((i) => model.meshes?.[i]).filter((m) => m?.geometry?.attributes?.position)
@@ -533,7 +570,11 @@ function addGeneratedMouth(model, spec) {
   const hidden = spec.mouth.mode === 'replace'
     ? ownMouthMeshIndices(model, spec.meshIndices).map((i) => model.meshes[i]).map((m) => [m, m.visible])
     : []
-  for (const [m] of hidden) m.visible = false
+  // marked too, so re-applying the material look (which sets each part's own visibility) keeps them hidden
+  for (const [m] of hidden) {
+    m.visible = false
+    m.userData.faceRigHidden = true
+  }
   // lips that are one surface are cut apart first, so everything after sees (and rigs) the opened mouth
   let cut = null
   if (spec.mouth.openLips) {
@@ -547,10 +588,18 @@ function addGeneratedMouth(model, spec) {
       }
     }
   }
+  const trims = []
+  if (spec.mouth.mode === 'replace') {
+    for (const m of chosen.filter((c) => meshRole(c) === 'face' && !['mouth', 'teeth'].includes(partKind(c)))) {
+      const t = trimOwnMouth(model, m, spec)
+      if (t) trims.push(t)
+    }
+  }
   const toFace = facingMatrix(spec.facing).multiply(new THREE.Matrix4().copy(model.root.matrixWorld).invert())
   const bone = mouthBone(model, face, spec.markers, spec.facing)
   // the face's own surface (not its mouth parts), so the generated parts stay behind it
-  const skin = chosen.filter((m) => meshRole(m) === 'face' && !['mouth', 'teeth'].includes(partKind(m))).map((m) => {
+  const skinMeshes = chosen.filter((m) => meshRole(m) === 'face' && !['mouth', 'teeth'].includes(partKind(m)))
+  const skin = skinMeshes.map((m) => {
     const { points } = sampleMesh(model, m, spec.facing)
     const index = triangleIndex(m.geometry)
     const C = faceContext(points, spec.markers, { index })
@@ -558,7 +607,8 @@ function addGeneratedMouth(model, spec) {
     for (let i = 0; i < jaw.length; i++) jaw[i] = C.jawWeight([points[i * 3], points[i * 3 + 1], points[i * 3 + 2]], i)
     return { points, index, jaw }
   })
-  const meshes = makeMouthMeshes(generateMouthParts(spec.markers, spec.mouth, skin), { face, bone, toFace })
+  const parts = generateMouthParts(spec.markers, spec.mouth, skin)
+  const meshes = makeMouthMeshes(parts, { face, bone, toFace })
   const indices = []
   for (const mesh of meshes) {
     indices.push(model.meshes.length)
@@ -568,7 +618,7 @@ function addGeneratedMouth(model, spec) {
     model.materials?.originals?.set?.(mesh, mesh.material)
     addCharacterMeshToEdit(model, mesh)
   }
-  return { meshes, hidden, indices, cut }
+  return { meshes, hidden, indices, cut, trims }
 }
 
 function removeGeneratedMouth(model, rec) {
@@ -587,7 +637,16 @@ function removeGeneratedMouth(model, rec) {
     mesh.geometry.dispose()
     mesh.material.dispose()
   }
-  for (const [mesh, visible] of rec.hidden) mesh.visible = visible
+  for (const [mesh, visible] of rec.hidden) {
+    delete mesh.userData.faceRigHidden
+    mesh.visible = visible
+  }
+  // undone in the reverse order they were made (a trim can be of a cut geometry)
+  for (const t of [...(rec.trims || [])].reverse()) {
+    const trimmed = t.mesh.geometry
+    t.mesh.geometry = t.original
+    if (trimmed !== t.original) trimmed.dispose()
+  }
   if (rec.cut) {
     const opened = rec.cut.mesh.geometry
     rec.cut.mesh.geometry = rec.cut.original
@@ -732,7 +791,7 @@ export function buildFaceRig(model, rawSpec) {
   return {
     mode: 'shapes', added: added.reduce((s, a) => s + a.names.length, 0), meshes: meshNames, skipped: [...skipped],
     sealedMouth: sealed, innerParts, eyeParts, expressions: expressionCount, mouthParts: mouth?.meshes.length || 0,
-    mouthReplaced: mouth?.hidden.length || 0, lipsOpened: !!mouth?.cut,
+    mouthReplaced: (mouth?.hidden.length || 0) + (mouth?.trims?.length || 0), lipsOpened: !!mouth?.cut,
   }
 }
 
@@ -771,7 +830,7 @@ function buildFaceBoneRig(model, spec) {
   return {
     mode: 'bones', added: result.record.created.length, bones: result.record.created.length, meshes: result.meshNames,
     skipped: [], skippedMeshes, sealedMouth: result.info.sealedMouth, innerParts: result.info.innerParts,
-    eyeParts: result.info.eyeParts, expressions: 0, mouthParts: mouth?.meshes.length || 0, mouthReplaced: mouth?.hidden.length || 0,
+    eyeParts: result.info.eyeParts, expressions: 0, mouthParts: mouth?.meshes.length || 0, mouthReplaced: (mouth?.hidden.length || 0) + (mouth?.trims?.length || 0),
     lipsOpened: !!mouth?.cut,
   }
 }

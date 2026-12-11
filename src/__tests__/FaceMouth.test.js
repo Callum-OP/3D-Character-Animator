@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest'
+import { applyMaterials, recordOriginalMaterials } from '../three/materials.js'
 import * as THREE from 'three'
 import { faceMeasures, faceContext } from '../three/faceRigMath.js'
 import { normalizeMouthSpec, mouthWanted, generateMouthParts, cutLipLine, geometryWithCut, DEFAULT_MOUTH } from '../three/faceMouth.js'
@@ -380,12 +381,18 @@ describe('Face Rigger with a generated mouth', () => {
   it('hides the model’s own mouth parts while replacing them, and shows them again after', () => {
     const { model } = skinnedModel({ ownTeeth: true })
     const teeth = model.meshes[1]
+    recordOriginalMaterials(model)
     const res = buildFaceRig(model, { markers: MARKERS, meshIndices: [0, 1], mode: 'shapes', strength: 1, mouth: { mode: 'replace', openLips: false } })
     expect(res.mouthReplaced).toBe(1)
     expect(res.lipsOpened).toBe(false)
     expect(teeth.visible).toBe(false)
     expect(teeth.morphTargetDictionary?.jawOpen).toBeUndefined() // a hidden part is not rigged
+    // re-applying the material look (project load, deleting a character) sets each part's visibility: still hidden
+    applyMaterials(model, { mode: 'original' })
+    expect(teeth.visible).toBe(false)
     removeFaceRig(model)
+    expect(teeth.visible).toBe(true)
+    applyMaterials(model, { mode: 'original' })
     expect(teeth.visible).toBe(true)
   })
 
@@ -435,4 +442,31 @@ describe('Face Rigger with a generated mouth', () => {
       clearMeshEditModel()
     })
   }
+
+  it("hides the face mesh's own mouth inside (modelled in the same mesh as the skin) when replacing, and puts it back", () => {
+    const skinG = sheet()
+    const teethG = new THREE.BoxGeometry(0.4, 0.1, 0.1, 2, 1, 1).translate(0, -0.36, 0.15)
+    const n0 = skinG.attributes.position.count
+    const g = new THREE.BufferGeometry()
+    g.setAttribute('position', new THREE.Float32BufferAttribute([...skinG.attributes.position.array, ...teethG.attributes.position.array], 3))
+    g.setIndex([...skinG.index.array, ...teethG.index.array.map((i) => i + n0)])
+    const skinTris = skinG.index.count / 3
+    const mesh = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ name: 'Skin' }))
+    mesh.name = 'Face'
+    const root = new THREE.Group()
+    root.add(mesh)
+    root.updateMatrixWorld(true)
+    const model = { root, meshes: [mesh], bones: [], skinnedMeshes: [], info: { meshes: [{ uuid: mesh.uuid, name: mesh.name }] } }
+    // added: the model's own teeth stay
+    buildFaceRig(model, { markers: MARKERS, meshIndices: [0], mode: 'shapes', mouth: { mode: 'add', openLips: false } })
+    expect(mesh.geometry.index.count / 3).toBe(g.index.count / 3)
+    // replaced: they are left out of the face mesh, the skin is all still there
+    buildFaceRig(model, { markers: MARKERS, meshIndices: [0], mode: 'shapes', mouth: { mode: 'replace', openLips: false } })
+    expect(mesh.geometry).not.toBe(g)
+    expect(mesh.geometry.index.count / 3).toBe(skinTris)
+    expect(mesh.geometry.attributes.position.count).toBe(g.attributes.position.count) // the shape keys still line up
+    // taken away: the mesh's own geometry again
+    removeFaceRig(model)
+    expect(mesh.geometry).toBe(g)
+  })
 })
