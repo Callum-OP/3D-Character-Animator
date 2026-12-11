@@ -11,8 +11,8 @@ import {
   removeCharacter,
   getProjectData,
   applyProjectData,
-  clearProjectScene,
 } from '../three/scene.js'
+import { startNewProject } from '../three/defaultCharacter.js'
 import {
   hasFileSystemAccess,
   requestPersistentStorage,
@@ -252,19 +252,21 @@ export default function ProjectPanel() {
   }
 
   // ---- New Project ----
-  // Same end state as the app just having been (re)launched — every
-  // character, prop/image, camera and light gone, no file "open" any more —
-  // without actually reloading the window. Handy as a manual reset when you
-  // want a blank scene, and it doubles as a quick memory-pressure release
-  // valve since it runs the exact same Three.js disposal path as opening a
-  // different project (geometries/textures/materials freed, not just
-  // detached).
+  // Clears the existing scene and starts a fresh project with the bundled
+  // character, using the same disposal path as opening a different project.
   async function onNewProject() {
     if (busy) return
     if (!(await confirmDiscardUnsaved('start a new project'))) return
-    clearProjectScene()
-    setCurrent(null)
-    setMsg('Starting a new, empty project.')
+    setBusy(true)
+    setMsg(null)
+    try {
+      const character = await startNewProject()
+      setMsg(character ? 'Started a new project with the built-in character.' : 'Started a new, empty project.')
+    } catch (e) {
+      setMsg(e?.message || String(e))
+    } finally {
+      setBusy(false)
+    }
   }
 
   return (
@@ -369,7 +371,7 @@ export default function ProjectPanel() {
 
         <div className="proj-save" style={{ display: 'grid', gap: 8 }}>
           <div style={{ display: 'flex', gap: 8 }}>
-            <button className="btn secondary" onClick={onNewProject} disabled={busy} title="Start a new, blank project">
+            <button className="btn secondary" onClick={onNewProject} disabled={busy} title="Start a new project with the built-in character">
               New Project
             </button>
             <button className="btn secondary" onClick={onOpen} disabled={busy}>

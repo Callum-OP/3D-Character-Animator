@@ -78,8 +78,10 @@ export function markProjectRecovered() {
 
 // A project is being rebuilt (open / recover): its half-built state must not be snapshotted.
 let loading = 0
+let loadGeneration = 0
 export function beginProjectLoad() {
   loading++
+  loadGeneration++
   let ended = false
   return () => {
     if (!ended) loading--
@@ -88,6 +90,10 @@ export function beginProjectLoad() {
 }
 export function isProjectLoading() {
   return loading > 0
+}
+
+export function getProjectLoadGeneration() {
+  return loadGeneration
 }
 
 export function isProjectDirty() {

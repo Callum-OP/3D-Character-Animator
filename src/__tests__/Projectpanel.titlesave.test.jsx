@@ -57,6 +57,12 @@ afterEach(() => {
 })
 
 describe('title-bar project saves', () => {
+  it('renders a visible model-loading error', () => {
+    useStore.setState({ loadError: 'Could not load the built-in default character. You can still use the app.' })
+    render(<ProjectPanel />)
+    expect(screen.getByText(/Could not load the built-in default character/)).toBeTruthy()
+  })
+
   it('shows the saved status and refreshes the Project panel timestamp', async () => {
     const oldSavedAt = 1_700_000_000_000
     const savedAt = oldSavedAt + 60_000

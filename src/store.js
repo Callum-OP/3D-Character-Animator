@@ -12,6 +12,7 @@ import { keyBone, keyRoot, keyTransform, replaceFlags } from './three/carryEdits
 // user's preferred viewport and look defaults.
 const APP_SETTINGS_FIELDS = [
   'undoLimit', 'cameraIgnoresUndo', 'settingsVersion',
+  'startWithSampleBaseModel',
   'exportScale', 'exportImageResolution', 'exportVideoResolution', 'exportAspect',
   'exportVideoFps', 'exportVideoQuality', 'exportVideoFormat', 'showTargetFrameRateInPreview', 'exportBvhApplySpeed',
   'showGrid', 'showGround', 'solidBackground', 'backgroundColor', 'shadows', 'showStats', 'showTimelineBar',
@@ -435,6 +436,8 @@ export const useStore = create((set) => ({
   // project; deliberately NOT an app-wide setting, so the app never opens in the dark.
   night: { ...DEFAULT_NIGHT },
   settingsVersion: 3, // bump when a default changes in a way saved settings should pick up
+  startWithSampleBaseModel: true,
+  setStartWithSampleBaseModel: (startWithSampleBaseModel) => set({ startWithSampleBaseModel: !!startWithSampleBaseModel }),
   showStats: false, // FPS / memory readout overlay
   showTimelineBar: true, // play / scrub strip under the viewport
   windEnabled: false,

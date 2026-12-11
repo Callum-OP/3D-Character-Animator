@@ -1340,7 +1340,7 @@ let characterClipboard = null
 //     single-character behaviour — used by "load a different character").
 //   addNew=true: keeps every existing character in the scene and adds this
 //     one alongside them as a new, separately-posable character.
-export async function loadModelFile(file, { addNew = false } = {}) {
+export async function loadModelFile(file, { addNew = false, shouldAbort = null } = {}) {
   const store = useStore.getState()
   const shouldFrameInitialCharacter = state.characters.size === 0 && store.sceneObjects.length === 0
   const isAddition = !state.currentModel || (addNew && !!state.currentModel)
@@ -1348,6 +1348,11 @@ export async function loadModelFile(file, { addNew = false } = {}) {
   store.setLoading(true)
   try {
     const parsed = await loadModel(file, { autoDecimate: store.autoDecimate, textureMax: effectiveTextureMax(store.qualityPreset, store.importTextureLimit), meshMax: getQualityPreset(store.qualityPreset).meshBudget })
+    if (shouldAbort?.()) {
+      disposeObject(parsed.root)
+      store.setLoading(false)
+      return null
+    }
     parsed.file = parsed.persistFile || file // retain the source blob so the model can be saved to a project (a .blend's converted .glb)
     prepareModelTextures(parsed)
 

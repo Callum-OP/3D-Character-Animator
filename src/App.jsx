@@ -85,6 +85,8 @@ function AppInner() {
   const sceneObjects = useStore((s) => s.sceneObjects)
   const sceneCameras = useStore((s) => s.sceneCameras)
   const sceneLights = useStore((s) => s.sceneLights)
+  const loading = useStore((s) => s.loading)
+  const startWithSampleBaseModel = useStore((s) => s.startWithSampleBaseModel)
 
   const closeSettings = useCallback(() => setSettingsOpen(false), [])
   const sidebarHidden = useStore((s) => s.sidebarHidden)
@@ -137,7 +139,13 @@ function AppInner() {
         <div className="sidebar-intro">
           <span className="eyebrow">{modelInfo || sceneObjects.length ? 'Scene workspace' : 'Start here'}</span>
           <span className="intro-copy">
-            {modelInfo || sceneObjects.length ? 'Pose, animate, and arrange your scene.' : 'Load any 3D model to get started.'}
+            {modelInfo || sceneObjects.length
+              ? 'Pose, animate, and arrange your scene.'
+              : loading
+                ? 'Loading the built-in character…'
+                : startWithSampleBaseModel
+                  ? 'Load a model to continue, or create a new project for the built-in character.'
+                  : 'Load a model to get started.'}
           </span>
         </div>
 

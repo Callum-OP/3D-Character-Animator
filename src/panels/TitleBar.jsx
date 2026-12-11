@@ -11,7 +11,6 @@ import { useStore } from '../store.js'
 import {
   getProjectData,
   applyProjectData,
-  clearProjectScene,
   importModelAuto,
   importBVHAuto,
   setObjectVisibleById,
@@ -21,6 +20,11 @@ import {
   startGlobalClock,
   getAllTimelineDuration,
 } from '../three/scene.js'
+import {
+  beginStartupProjectCheck,
+  finishStartupProjectCheck,
+  startNewProject,
+} from '../three/defaultCharacter.js'
 import {
   hasFileSystemAccess,
   listRecentProjects,
@@ -281,10 +285,17 @@ export default function TitleBar({ onOpenSettings, onOpenPoseFinder, onOpenMotio
   useEffect(() => {
     const native = typeof window !== 'undefined' ? window.animare : null
     if (!native?.isElectron || !native.takePendingOpenFile) return
+    beginStartupProjectCheck()
     let cancelled = false
     const openPath = async (filePath) => {
-      if (!filePath || cancelled) return
-      if (!(await confirmDiscardUnsaved('open another project'))) return
+      if (!filePath || cancelled) {
+        finishStartupProjectCheck(false)
+        return
+      }
+      if (!(await confirmDiscardUnsaved('open another project'))) {
+        finishStartupProjectCheck(false)
+        return
+      }
       setBusy(true)
       setMsg(null)
       try {
@@ -292,14 +303,16 @@ export default function TitleBar({ onOpenSettings, onOpenPoseFinder, onOpenMotio
         if (cancelled) return
         await applyProjectData(opened.record)
         setCurrent({ name: opened.name, handle: opened.handle })
+        finishStartupProjectCheck(true)
       } catch (e) {
         setMsg(e?.message || String(e))
+        finishStartupProjectCheck(false)
       } finally {
         setBusy(false)
       }
     }
     const off = native.onOpenFile?.(openPath)
-    native.takePendingOpenFile().then(openPath).catch(() => {})
+    native.takePendingOpenFile().then(openPath).catch(() => finishStartupProjectCheck(false))
     return () => {
       cancelled = true
       off?.()
@@ -482,8 +495,7 @@ export default function TitleBar({ onOpenSettings, onOpenPoseFinder, onOpenMotio
   const onNewProject = () =>
     withMenuClosed(async () => {
       if (!(await confirmDiscardUnsaved('start a new project'))) return
-      clearProjectScene()
-      setCurrent(null)
+      await startNewProject()
     })
 
   function onPlay() {
@@ -864,7 +876,7 @@ export default function TitleBar({ onOpenSettings, onOpenPoseFinder, onOpenMotio
                 <span className="mi-project-name">{current?.name || 'Untitled project'}</span>
                 {projectDirty && <span className="mi-project-dirty">unsaved changes</span>}
               </div>
-              <MenuItem label="New Project" hint={nativeApp ? 'Ctrl+N' : undefined} onClick={onNewProject} disabled={!hasSceneContent && !current} />
+              <MenuItem label="New Project" hint={nativeApp ? 'Ctrl+N' : undefined} onClick={onNewProject} disabled={busy} />
               <MenuItem label="Open Project…" hint="Ctrl+O" onClick={onOpen} />
               <SubMenu label="Open Recent" scroll disabled={recents.length === 0} title={recents.length ? undefined : 'Projects you open or save show up here'}>
                 {recents.map((r) => (

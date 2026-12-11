@@ -142,6 +142,8 @@ export function resetViewportSettings() {
 }
 
 function ViewportPane() {
+  const startWithSampleBaseModel = useStore((s) => s.startWithSampleBaseModel)
+  const setStartWithSampleBaseModel = useStore((s) => s.setStartWithSampleBaseModel)
   function onReset() {
     const s = useStore.getState()
     const clearsHistory = s.cameraIgnoresUndo !== APP_SETTING_DEFAULTS.cameraIgnoresUndo && hasUndoHistory()
@@ -156,6 +158,15 @@ function ViewportPane() {
         How the 3D view looks and performs. These also affect exports.
       </PaneHead>
       <ViewPanel />
+      <section className="settings-group" aria-labelledby="startup-settings">
+        <h4 id="startup-settings">Startup</h4>
+        <Check
+          checked={startWithSampleBaseModel}
+          onChange={setStartWithSampleBaseModel}
+          title="Start with the sample base model"
+          hint="Add the built-in character when Animare opens or you create a new project. Turn this off to begin with an empty scene."
+        />
+      </section>
     </>
   )
 }

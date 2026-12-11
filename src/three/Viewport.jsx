@@ -41,6 +41,7 @@ import RadialScale from '../panels/RadialScale.jsx'
 import { getSelectedUniformScale, setSelectedUniformScale, commitUniformScale, snapshotObject } from './objects.js'
 import { useStore } from '../store.js'
 import { modelFileFromDrop, modelFileFromInput, MODEL_ACCEPT } from './modelBundle.js'
+import { ensureDefaultCharacterForFreshSession, waitForStartupProjectCheck } from './defaultCharacter.js'
 import {
   selectBones,
   setTransformSpace,
@@ -258,6 +259,17 @@ function Viewport() {
   useEffect(() => {
     const container = containerRef.current
     initScene(container)
+    let cancelled = false
+
+    void (async () => {
+      const projectWasOpened = await waitForStartupProjectCheck()
+      if (cancelled || projectWasOpened || useStore.getState().characterOrder.length) return
+      try {
+        await ensureDefaultCharacterForFreshSession({ projectWasOpened })
+      } catch {
+        // loadDefaultCharacter records a visible error; the app remains usable.
+      }
+    })()
 
     // Handle WebGL context loss gracefully — without this Chromium shows its
     // own "Aw, Snap" style crash surface and the app never recovers on its
@@ -284,6 +296,7 @@ function Viewport() {
     }
 
     return () => {
+      cancelled = true
       if (canvas) {
         canvas.removeEventListener('webglcontextlost', handleContextLost)
         canvas.removeEventListener('webglcontextrestored', handleContextRestored)

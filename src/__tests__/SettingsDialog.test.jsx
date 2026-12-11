@@ -11,6 +11,7 @@ import SettingsDialog, { resetViewportSettings } from '../panels/SettingsDialog.
 beforeEach(() => {
   resetAccessibility()
   useStore.getState().setUiColors({})
+  useStore.setState({ startWithSampleBaseModel: true })
 })
 afterEach(cleanup)
 
@@ -56,6 +57,17 @@ describe('Settings dialog', () => {
     for (const k of ['showGrid', 'solidBackground', 'backgroundColor', 'performanceMode', 'qualityPreset']) {
       expect(s[k]).toEqual(APP_SETTING_DEFAULTS[k])
     }
+  })
+
+  it('offers the enabled-by-default sample base model startup preference', () => {
+    expect(APP_SETTING_DEFAULTS.startWithSampleBaseModel).toBe(true)
+    useStore.setState({ startWithSampleBaseModel: true })
+    render(<SettingsDialog onClose={() => {}} />)
+
+    const toggle = screen.getByRole('checkbox', { name: /Start with the sample base model/ })
+    expect(toggle.checked).toBe(true)
+    fireEvent.click(toggle)
+    expect(useStore.getState().startWithSampleBaseModel).toBe(false)
   })
 
   it('Esc closes it and the tabs move with the arrow keys', () => {
