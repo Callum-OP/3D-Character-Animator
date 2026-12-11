@@ -1416,6 +1416,13 @@ export function computeFaceShapes(points, markers, { shapes = FACE_SHAPE_NAMES, 
 // role of its part; each role is worked out over the whole mesh (so the joins and islands are the same) and every
 // vertex takes its own role's result. mix null: the mesh is one part (opts.role).
 export function computeFaceShapesMixed(points, markers, opts = {}, mix = null) {
+  const out = faceShapesByRole(points, markers, opts, mix)
+  const lead = seamLeaders(points, opts.index)
+  if (lead) for (const d of Object.values(out)) followSeams(d, lead, 3)
+  return out
+}
+
+function faceShapesByRole(points, markers, opts, mix) {
   if (!mix || mix.list.length < 2) return computeFaceShapes(points, markers, mix ? { ...opts, role: mix.list[0] } : opts)
   const n = points.length / 3
   const out = {}
@@ -1632,6 +1639,13 @@ function tongueBoneShare(t) {
 
 // The bone weights of a mesh holding several parts (see computeFaceShapesMixed).
 export function computeFaceBoneWeightsMixed(points, markers, opts = {}, mix = null) {
+  const res = faceBoneWeightsByRole(points, markers, opts, mix)
+  const lead = seamLeaders(points, opts.index)
+  if (lead) followSeams(res.weights, lead, FACE_BONES.length)
+  return res
+}
+
+function faceBoneWeightsByRole(points, markers, opts, mix) {
   if (!mix || mix.list.length < 2) return computeFaceBoneWeights(points, markers, mix ? { ...opts, role: mix.list[0] } : opts)
   const n = points.length / 3
   const K = FACE_BONES.length
@@ -1811,6 +1825,79 @@ export function mixFaceBonePose(poses, values) {
 
 // ---- Normals for a moved shape ----------------------------------------------------------------------------------
 // Vertices at the same spot (split UV seams) share one normal, so the seams don't turn into hard edges.
+// Pieces of one mesh that meet at a seam of their own copies of the same vertices (an inner lip surface modelled as its
+// own piece, butted against the face skin) must move together there, or the face tears along the seam. Each piece's
+// movement is worked out on its own, so a copy can be given another movement from the copy beside it.
+// Returns, for each vertex, the vertex whose movement it takes: the copy at the same spot in the biggest piece there
+// (itself when it has none in a bigger piece), or null when no pieces meet like that. Copies within one piece (lips
+// split on purpose, texture seams) are left alone. index: triangle vertex indices; tol: how near counts as the same spot
+// (only the same spot by default: where the lips nearly touch at the corners, anything wider glues them shut).
+export function seamLeaders(points, index, tol = 0) {
+  if (!index?.length) return null
+  const n = points.length / 3
+  const parent = new Int32Array(n).map((_, i) => i)
+  const find = (x) => {
+    while (parent[x] !== x) x = parent[x] = parent[parent[x]]
+    return x
+  }
+  for (let t = 0; t + 2 < index.length; t += 3) {
+    const a = find(index[t]), b = find(index[t + 1]), c = find(index[t + 2])
+    parent[b] = a
+    parent[find(c)] = a
+  }
+  const piece = new Int32Array(n)
+  const size = new Int32Array(n)
+  for (let i = 0; i < n; i++) size[(piece[i] = find(i))]++
+  // spots: vertices at the same place, or within `tol` of each other (seams that were not snapped exactly)
+  const spot = new Int32Array(n).map((_, i) => i)
+  const root = (x) => {
+    while (spot[x] !== x) x = spot[x] = spot[spot[x]]
+    return x
+  }
+  const cell = tol > 0 ? tol : 1e-5
+  const grid = new Map()
+  const at = (i) => [Math.floor(points[i * 3] / cell), Math.floor(points[i * 3 + 1] / cell), Math.floor(points[i * 3 + 2] / cell)]
+  for (let i = 0; i < n; i++) {
+    const [x, y, z] = at(i)
+    const k = `${x},${y},${z}`
+    if (!grid.has(k)) grid.set(k, [])
+    grid.get(k).push(i)
+  }
+  const near2 = Math.max(tol, 1e-5) ** 2
+  for (let i = 0; i < n; i++) {
+    const [x, y, z] = at(i)
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
+      for (const j of grid.get(`${x + dx},${y + dy},${z + dz}`) || []) {
+        if (j <= i || piece[j] === piece[i]) continue
+        const ex = points[i * 3] - points[j * 3], ey = points[i * 3 + 1] - points[j * 3 + 1], ez = points[i * 3 + 2] - points[j * 3 + 2]
+        if (ex * ex + ey * ey + ez * ez <= near2) spot[root(j)] = root(i)
+      }
+    }
+  }
+  const best = new Map()
+  for (let i = 0; i < n; i++) {
+    const r = root(i), b = best.get(r)
+    if (b === undefined || size[piece[i]] > size[piece[b]]) best.set(r, i)
+  }
+  const lead = new Int32Array(n)
+  let any = false
+  for (let i = 0; i < n; i++) {
+    const b = best.get(root(i))
+    lead[i] = piece[b] === piece[i] ? i : b
+    if (lead[i] !== i) any = true
+  }
+  return any ? lead : null
+}
+
+// Copies each vertex's `stride` values from its seamLeaders vertex.
+export function followSeams(values, lead, stride) {
+  for (let i = 0; i < lead.length; i++) {
+    const b = lead[i]
+    if (b === i) continue
+    for (let k = 0; k < stride; k++) values[i * stride + k] = values[b * stride + k]
+  }
+}
+
 export function weldGroups(positions) {
   const n = positions.length / 3
   const key = new Int32Array(n)

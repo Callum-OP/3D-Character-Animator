@@ -529,3 +529,32 @@ describe('Face Rigger: expressions as shape keys, teeth, wider blinks', () => {
     }
   })
 })
+
+import { seamLeaders, followSeams } from '../three/faceRigMath.js'
+describe('pieces of a mesh that meet at a seam', () => {
+  // a big piece (two triangles) and a small one (one triangle) sharing the spot of two vertices, by copies of their own
+  const points = new Float32Array([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0, /* small piece: */ 1, 0, 0, 1, 1, 0, 2, 0.5, 0])
+  const index = [0, 1, 2, 0, 2, 3, 4, 5, 6]
+
+  it('the small piece takes the big piece’s movement where they meet, and keeps its own elsewhere', () => {
+    const lead = seamLeaders(points, index)
+    expect([...lead]).toEqual([0, 1, 2, 3, 1, 2, 6])
+    const d = new Float32Array(7 * 3).map((_, i) => i)
+    followSeams(d, lead, 3)
+    expect([...d.slice(12, 15)]).toEqual([3, 4, 5])
+    expect([...d.slice(15, 18)]).toEqual([6, 7, 8])
+    expect([...d.slice(18, 21)]).toEqual([18, 19, 20])
+  })
+
+  it('leaves copies within one piece alone (lips split on purpose), and pieces that only come near', () => {
+    // the same spot twice in one piece
+    const one = new Float32Array([0, 0, 0, 1, 0, 0, 1, 1, 0, 1, 0, 0, 2, 0, 0, 2, 1, 0])
+    expect(seamLeaders(one, [0, 1, 2, 2, 3, 4, 3, 4, 5])).toBeNull()
+    // nearly but not quite at the same spot
+    const near = points.slice()
+    near[12] += 0.001
+    near[15] += 0.001
+    expect(seamLeaders(near, index)).toBeNull()
+  })
+})
+
