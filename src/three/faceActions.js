@@ -4,7 +4,7 @@ import { resolveExpression, indexShapeKeys, isFaceShapeName, captureCanonical, c
 import { pushSceneHistory } from './sceneHistory.js'
 import { useStore } from '../store.js'
 import { cleanTypeName, putEntry } from './poseLibraryStore.js'
-import { faceRigMode, faceRigBoneQuats, faceRigBoneNames, readFaceRigBoneValues } from './faceRig.js'
+import { faceRigMode, faceRigBoneQuats, faceRigBoneNames, readFaceRigBoneValues, ownFaceBones, mayHaveOwnFaceBones, ownFaceBonePose, readOwnFaceBoneValues } from './faceRig.js'
 import { FACE_SHAPE_NAMES } from './faceRigMath.js'
 import { setBonesLive, beginBonesAdjust, endBonesAdjust } from './posing.js'
 
@@ -14,7 +14,9 @@ import { setBonesLive, beginBonesAdjust, endBonesAdjust } from './posing.js'
 // the same way the shape-key picker does. One apply = one undo step. "Key position" in Animate then keys the face.
 //
 // A character rigged with the Face Rigger's BONES has no face shape keys: there the same expressions turn its face
-// bones instead (see faceRig.js faceRigBoneQuats). `target` picks which, when a character has both:
+// bones instead (see faceRig.js faceRigBoneQuats). So does a character with face bones of its own (a game face rig,
+// eye / teeth / tongue bones), whatever they are called (faceRig.js ownFaceBones); with face shape keys as well, its
+// bones do the parts of an expression the shape keys have nothing for (where the eyes look, say). `target` picks which, when a character has both:
 //   'auto'    shape keys when it has face shape keys (the usual, ARKit way), otherwise face bones
 //   'shapes' / 'bones'
 // ---------------------------------------------------------------------------
@@ -29,7 +31,7 @@ export function describeFaceKeys(model = getCurrentModel()) {
   const keys = keysOf(model)
   const index = indexShapeKeys(keys.map((k) => k.name))
   const face = keys.filter((k) => isFaceShapeName(k.name)).length
-  const bones = faceRigMode(model) === 'bones'
+  const bones = faceRigMode(model) === 'bones' || mayHaveOwnFaceBones(model)
   return { total: keys.length, face, canonical: new Set(index.keys()), bones, hasFace: face > 0 || bones }
 }
 
@@ -42,7 +44,9 @@ export function faceTargetFor(target = 'auto', model = getCurrentModel()) {
 }
 
 // ---- Bone faces ----
-function applyFaceBones(model, entry, { strength, mode, onChange }) {
+function applyFaceBones(model, entry, opts) {
+  if (faceRigMode(model) !== 'bones') return applyOwnFaceBones(model, entry, opts)
+  const { strength, mode, onChange } = opts
   const data = entry?.data || {}
   const { values, matched, missing } = resolveExpression(data.values || {}, FACE_SHAPE_NAMES)
   const isNeutral = !Object.keys(data.values || {}).length
@@ -59,6 +63,39 @@ function applyFaceBones(model, entry, { strength, mode, onChange }) {
   requestRender()
   onChange?.()
   return { matched, applied: values.size, missing }
+}
+
+// The character's own face bones (see ownFaceBones).
+function applyOwnFaceBones(model, entry, { strength, mode, onChange }) {
+  const fit = ownFaceBones(model)
+  if (!fit) throw new Error(NO_FACE_MESSAGE)
+  const data = entry?.data || {}
+  const { values, matched, missing } = resolveExpression(data.values || {}, fit.shapes)
+  const isNeutral = !Object.keys(data.values || {}).length
+  if (!values.size && !isNeutral) {
+    throw new Error(`“${entry?.name || 'This expression'}” has nothing this character's face bones can do.`)
+  }
+  const s = Math.max(0, Math.min(1.5, Number(strength)))
+  const mix = mode === 'add' ? { ...readOwnFaceBoneValues(model, fit) } : {}
+  for (const [name, v] of values) mix[name] = (mix[name] || 0) + v * s
+  beginBonesAdjust(fit.used)
+  setBonesLive(ownFaceBonePose(fit, mix))
+  endBonesAdjust()
+  requestRender()
+  onChange?.()
+  return { matched, applied: values.size, missing }
+}
+
+// Own face bones' pose, for an undo step taken with the shape keys': [[bone, quaternion, position]].
+function boneSnapshot(model, names) {
+  const set = new Set(names)
+  return model.bones.filter((b) => set.has(b.name)).map((b) => [b, b.quaternion.clone(), b.position.clone()])
+}
+function restoreBones(snap) {
+  for (const [b, q, p] of snap) {
+    b.quaternion.copy(q)
+    b.position.copy(p)
+  }
 }
 
 function snapshot(keys) {
@@ -83,10 +120,15 @@ export function applyFaceEntry(entry, { strength = 1, mode = 'replace', target =
   const keys = keysOf(model)
   const byName = new Map(keys.map((k) => [k.name, k]))
   const data = entry?.data || {}
-  const { values, matched, missing } = resolveExpression(data.values || {}, keys.map((k) => k.name), { whole: data.whole })
+  const resolved = resolveExpression(data.values || {}, keys.map((k) => k.name), { whole: data.whole })
+  const { values } = resolved
+  let { matched, missing } = resolved
   for (const [name, v] of Object.entries(data.raw || {})) if (byName.has(name)) values.set(name, Math.max(values.get(name) ?? 0, v))
   const isNeutral = !Object.keys(data.values || {}).length && !Object.keys(data.raw || {}).length
-  if (!values.size && !isNeutral) {
+  // the parts the shape keys have nothing for, on the character's own face bones (eye bones for where it looks …)
+  const fit = mayHaveOwnFaceBones(model) ? ownFaceBones(model) : null
+  const onBones = fit ? resolveExpression(Object.fromEntries(Object.entries(data.values || {}).filter(([k]) => missing.includes(k))), fit.shapes) : null
+  if (!values.size && !onBones?.values.size && !isNeutral) {
     throw new Error(`None of “${entry?.name || 'this expression'}”’s face shapes are on this character. Use Tools → Face Rigger to add them.`)
   }
   const before = snapshot(keys)
@@ -102,8 +144,26 @@ export function applyFaceEntry(entry, { strength = 1, mode = 'replace', target =
       writeShapeKey(k, 0)
     }
   }
+  let bonesBefore = null
+  let bonesAfter = null
+  if (fit) {
+    const r = onBones
+    if (r.values.size || mode === 'replace') {
+      bonesBefore = boneSnapshot(model, fit.used)
+      const mix = mode === 'add' ? { ...readOwnFaceBoneValues(model, fit) } : {}
+      for (const [name, v] of r.values) mix[name] = (mix[name] || 0) + v * s
+      setBonesLive(ownFaceBonePose(fit, mix))
+      bonesAfter = boneSnapshot(model, fit.used)
+      applied += r.values.size
+      matched += r.matched
+      missing = missing.filter((k) => !r.values.has(k))
+    }
+  }
   const after = snapshot(keys)
-  pushSceneHistory(() => { restore(before); onChange?.() }, () => { restore(after); onChange?.() })
+  pushSceneHistory(
+    () => { restore(before); if (bonesBefore) restoreBones(bonesBefore); onChange?.() },
+    () => { restore(after); if (bonesAfter) restoreBones(bonesAfter); onChange?.() },
+  )
   requestRender()
   onChange?.()
   return { matched, applied, missing }
@@ -118,13 +178,24 @@ export function resetFace(onChange, target = 'auto') {
 
 // The character's face values right now, canonical where the name is known: { values, raw }.
 export function captureFace(model = getCurrentModel(), target = 'auto') {
-  if (faceTargetFor(target, model) === 'bones') return { values: readFaceRigBoneValues(model) || {}, raw: {} }
+  if (faceTargetFor(target, model) === 'bones') {
+    if (faceRigMode(model) === 'bones') return { values: readFaceRigBoneValues(model) || {}, raw: {} }
+    const fit = ownFaceBones(model)
+    return { values: fit ? readOwnFaceBoneValues(model, fit) : {}, raw: {} }
+  }
   const current = new Map()
   for (const k of keysOf(model)) {
     const c = canonicalShapeName(k.name)
     if (c || readShapeKey(k) > 0.001) current.set(k.name, readShapeKey(k))
   }
-  return captureCanonical(current)
+  const out = captureCanonical(current)
+  // what the character's own face bones add (where the eyes look …), for the parts its shape keys do not have
+  const fit = mayHaveOwnFaceBones(model) ? ownFaceBones(model) : null
+  if (fit) {
+    const have = new Set([...current.keys()].map((n) => canonicalShapeName(n)).filter(Boolean))
+    for (const [k, v] of Object.entries(readOwnFaceBoneValues(model, fit))) if (!have.has(k) && !(k in out.values)) out.values[k] = v
+  }
+  return out
 }
 
 export async function saveCurrentFace(name, category, target = 'auto') {

@@ -1,9 +1,11 @@
 import * as THREE from 'three'
 import {
   detectFaceMarkers, boxOfPoints, weldGroups, vertexNormals, shapeNamesForSet, faceEyePivots, refineMarkersFromParts,
-  resolvePartRole, faceContext, computeFaceShapesMixed, refineMarkersFromSkin, innerMouthParts,
+  resolvePartRole, faceContext, computeFaceShapesMixed, refineMarkersFromSkin, innerMouthParts, FACE_SHAPE_NAMES, faceMeasures,
 } from './faceRigMath.js'
+import { fitFaceBoneMotions, chainWeights, readFaceBoneMotion } from './faceBoneFit.js'
 import { pushSceneHistory } from './sceneHistory.js'
+import { detectFacingYaw, classifyBone } from './bvh.js'
 import { addCharacterMeshToEdit, removeCharacterMeshFromEdit } from './meshedit.js'
 import { FACE_PRESETS, resolveExpression, expressionKeyName } from './faceExpressions.js'
 import { addFaceBones, removeFaceBones, faceBoneQuats, readFaceBoneValues } from './faceBones.js'
@@ -153,18 +155,73 @@ export function partRoles(parts, points, markers) {
 
 export function findHeadBone(model) {
   const bones = model?.bones || []
+  // exporters add a number to keep names unique ("mixamorigHead_042")
+  const plain = (b) => bare(b.name).replace(/[_.]\d+$/, '')
   return (
-    bones.find((b) => /^head$/i.test(bare(b.name))) ||
-    bones.find((b) => /head$/i.test(bare(b.name)) && !/(fore|top|end|front|tip)head$|^head_?(top|end)/i.test(bare(b.name))) ||
-    null
+    bones.find((b) => /^head$/i.test(plain(b))) ||
+    bones.find((b) => /head$/i.test(plain(b)) && !/(fore|top|end|front|tip)head$|^head_?(top|end)/i.test(plain(b))) ||
+    headByShape(model)
   )
 }
 
+// A head bone for a skeleton whose names say nothing (bone_007D …): the bones that hold the skin at the very top of
+// the character, and the one they all hang from. Null when there is no skin to go by.
+function headByShape(model) {
+  const meshes = (model?.meshes || []).filter((m) => m.isSkinnedMesh && m.skeleton && m.geometry?.attributes?.skinIndex)
+  if (!meshes.length) return null
+  model.root.updateMatrixWorld(true)
+  const box = new THREE.Box3().setFromObject(model.root)
+  const H = box.max.y - box.min.y
+  if (!(H > 0)) return null
+  const top = box.max.y - 0.08 * H
+  const count = new Map()
+  const v = new THREE.Vector3()
+  let total = 0
+  for (const mesh of meshes) {
+    const pos = mesh.geometry.attributes.position
+    const step = Math.max(1, Math.floor(pos.count / 6000))
+    for (let i = 0; i < pos.count; i += step) {
+      mesh.getVertexPosition(i, v)
+      mesh.localToWorld(v)
+      if (v.y < top) continue
+      const b = dominantBone(mesh, i)
+      if (!b) continue
+      count.set(b, (count.get(b) || 0) + 1)
+      total++
+    }
+  }
+  if (total < 20) return null
+  // the bones holding most of it (stray ones, a raised hand say, left out), then the bone they all hang from
+  const ranked = [...count.entries()].sort((a, b) => b[1] - a[1])
+  const keep = []
+  let covered = 0
+  for (const [b, c] of ranked) {
+    keep.push(b)
+    covered += c
+    if (covered >= 0.9 * total) break
+  }
+  const chain = (b) => {
+    const out = []
+    for (let o = b; o?.isBone; o = o.parent) out.push(o)
+    return out
+  }
+  let common = chain(keep[0])
+  for (const b of keep.slice(1)) {
+    const set = new Set(chain(b))
+    common = common.filter((o) => set.has(o))
+  }
+  return common[0] || null
+}
+
+// The head bone and the bones under it that are the head itself: not hair, a hat or the like, which can hang far below
+// the face (long hair down to the knees would stretch the head's box over the whole body).
 function headBoneSet(head) {
   const set = new Set()
-  head?.traverse((o) => {
-    if (o.isBone) set.add(o)
-  })
+  const visit = (o) => {
+    set.add(o)
+    for (const c of o.children) if (c.isBone && !NOT_FACE_BONE.test(c.name)) visit(c)
+  }
+  if (head) visit(head)
   return set
 }
 
@@ -337,12 +394,20 @@ export function autoFindFace(model, facing = '+z', meshIndices = null) {
     const { points } = sampleMesh(model, mesh, facing)
     const n = points.length / 3
     let headBox = null
+    let headPoints = points
     const notes = []
     if (head && mesh.isSkinnedMesh && mesh.geometry.attributes.skinIndex) {
       const mask = new Uint8Array(n)
       let count = 0
       for (let i = 0; i < n; i++) if (headSet.has(dominantBone(mesh, i))) { mask[i] = 1; count++ }
-      if (count > 30) headBox = boxOfPoints(points, (i) => mask[i] === 1)
+      if (count > 30) {
+        headBox = boxOfPoints(points, (i) => mask[i] === 1)
+        // and only that skin is read for the face: a fringe or a hat brim in front of it is not the nose
+        if (count < n) {
+          headPoints = new Float32Array(count * 3)
+          for (let i = 0, k = 0; i < n; i++) if (mask[i]) headPoints.set(points.subarray(i * 3, i * 3 + 3), 3 * k++)
+        }
+      }
     }
     if (!headBox) {
       const all = boxOfPoints(points)
@@ -354,7 +419,18 @@ export function autoFindFace(model, facing = '+z', meshIndices = null) {
         notes.push('used the top of the mesh as the head')
       }
     }
-    const det = detectFaceMarkers(points, { headBox })
+    // eyeballs held by eye bones inside one big mesh (an MMD or game body with the face in it): a left and right pair
+    // of balls, each the skin of one bone under the head. They say where the face is in a head with a hat, a skull
+    // cap of hair or a fringe: the face is read from just above the eyes down.
+    const eyePair = headBox && mesh.isSkinnedMesh ? eyeBallPair(mesh, points, headSet, head, headBox) : null
+    let faceBox = headBox
+    if (eyePair) {
+      const [y, gap] = eyePair.line
+      faceBox = { min: [...headBox.min], max: [...headBox.max] }
+      faceBox.max[1] = Math.min(headBox.max[1], y + 0.8 * gap)
+      faceBox.min[1] = Math.max(headBox.min[1], y - 3.5 * gap)
+    }
+    const det = detectFaceMarkers(headPoints, { headBox: faceBox })
     // Separate eye, brow and mouth parts say exactly where those are (a flat anime face has no shape to find them by).
     const parts = chosen.filter((i) => i !== main.index).map((i) => model.meshes[i]).filter((m) => m?.geometry?.attributes?.position)
       .map((m) => ({ points: sampleMesh(model, m, facing).points, kind: partKind(m) })).filter((p) => p.kind)
@@ -368,6 +444,26 @@ export function autoFindFace(model, facing = '+z', meshIndices = null) {
         parts.push({ points: new Float32Array(sub), kind: slot.kind })
       })
     }
+    if (eyePair && !parts.some((p) => p.kind === 'eye')) {
+      parts.push({ points: eyePair.points, kind: 'eye' })
+      notes.push('eyes from the eye bones')
+    }
+    // eyeballs in a mesh whose name says nothing (Object_369 …): a mesh in the head that makes a ball round where the
+    // eyes were found places them, as an eye part would
+    if (!parts.some((p) => p.kind === 'eye')) {
+      const M0 = faceMeasures(det.markers)
+      for (const r of rows) {
+        if (chosen.includes(r.index) || r.excluded || !(r.headVerts > 0)) continue
+        const m = model.meshes[r.index]
+        if (!m?.geometry?.attributes?.position) continue
+        const pts = sampleMesh(model, m, facing).points
+        if (nearEyes(pts, M0, 1)) {
+          parts.push({ points: pts, kind: 'eye' })
+          notes.push('eyes from the eyeballs')
+          break
+        }
+      }
+    }
     const refined = refineMarkersFromParts(det.markers, parts, det.axisX)
     // The holes in the skin for the eyes and the mouth are where the lids and lips really are (an eye's white part
     // can run on under the skin, and a mouth part sits behind the lips).
@@ -375,6 +471,78 @@ export function autoFindFace(model, facing = '+z', meshIndices = null) {
     const skin = refineMarkersFromSkin(refined.markers, [{ points, index: triangleIndex(mesh.geometry), keep: skinOnly }], det.axisX)
     return { meshIndices: chosen, markers: skin.markers, axisX: det.axisX, notes: [...notes, ...det.notes, ...refined.notes, ...skin.notes] }
   })
+}
+
+// The groups of vertices ({ list }) that are pieces of their own: hardly a triangle joins them to the rest of the mesh.
+// An eyeball is one; a lid or cheek bone's skin is joined all round.
+function looseGroups(index, groups) {
+  const groupOf = new Map()
+  const count = new Map()
+  for (const g of groups) {
+    for (const i of g.list) groupOf.set(i, g)
+    count.set(g, { tris: 0, joined: 0 })
+  }
+  for (let t = 0; t + 2 < (index?.length || 0); t += 3) {
+    const ga = groupOf.get(index[t])
+    const gb = groupOf.get(index[t + 1])
+    const gc = groupOf.get(index[t + 2])
+    for (const g of new Set([ga, gb, gc])) {
+      if (!g) continue
+      const c = count.get(g)
+      c.tris++
+      if (ga !== gb || gb !== gc) c.joined++
+    }
+  }
+  return new Set([...count].filter(([, c]) => c.tris && c.joined <= 0.05 * c.tris).map(([g]) => g))
+}
+
+// The vertices of two eyeballs in a mesh: the skin of two bones under the head (not the head itself) that each make a
+// small ball, mirror images of each other across the head. Returns { points, line: [eye height, gap between them] }
+// or null.
+function eyeBallPair(mesh, points, headSet, head, headBox) {
+  const n = points.length / 3
+  const groups = new Map()
+  for (let i = 0; i < n; i++) {
+    const b = dominantBone(mesh, i)
+    if (!b || b === head || !headSet.has(b)) continue
+    let g = groups.get(b)
+    if (!g) groups.set(b, (g = { list: [], lo: [Infinity, Infinity, Infinity], hi: [-Infinity, -Infinity, -Infinity] }))
+    g.list.push(i)
+    for (let k = 0; k < 3; k++) {
+      g.lo[k] = Math.min(g.lo[k], points[i * 3 + k])
+      g.hi[k] = Math.max(g.hi[k], points[i * 3 + k])
+    }
+  }
+  const width = headBox.max[0] - headBox.min[0]
+  const axis = (headBox.max[0] + headBox.min[0]) / 2
+  const loose = looseGroups(triangleIndex(mesh.geometry), groups.values())
+  const balls = []
+  for (const g of groups.values()) {
+    if (g.list.length < 8 || !loose.has(g)) continue
+    const ext = [0, 1, 2].map((k) => g.hi[k] - g.lo[k])
+    const big = Math.max(...ext)
+    if (big > 0.3 * width || Math.min(...ext) < 0.45 * big) continue
+    const members = new Set(g.list)
+    if (!roundish(points, (i) => members.has(i), g.lo, g.hi)) continue
+    balls.push({ ...g, c: [0, 1, 2].map((k) => (g.lo[k] + g.hi[k]) / 2), size: big })
+  }
+  let best = null
+  for (let a = 0; a < balls.length; a++) {
+    for (let b = a + 1; b < balls.length; b++) {
+      const A = balls[a]
+      const B = balls[b]
+      const size = Math.max(A.size, B.size)
+      if (Math.abs(A.size - B.size) > 0.3 * size) continue
+      if (Math.abs(A.c[0] - axis + (B.c[0] - axis)) > 0.5 * size || Math.abs(A.c[0] - B.c[0]) < size) continue
+      if (Math.abs(A.c[1] - B.c[1]) > 0.5 * size || Math.abs(A.c[2] - B.c[2]) > 0.5 * size) continue
+      // the pair furthest forward (eyes, not ear studs or a hair clip pair)
+      if (!best || A.c[2] + B.c[2] > best.z) best = { z: A.c[2] + B.c[2], list: [...A.list, ...B.list], line: [(A.c[1] + B.c[1]) / 2, Math.abs(A.c[0] - B.c[0])] }
+    }
+  }
+  if (!best) return null
+  const out = new Float32Array(best.list.length * 3)
+  best.list.forEach((i, k) => out.set(points.subarray(i * 3, i * 3 + 3), k * 3))
+  return { points: out, line: best.line }
 }
 
 function withCharacterHeight(model, facing) {
@@ -904,6 +1072,320 @@ export function faceRigBoneQuats(model, values) {
 export function readFaceRigBoneValues(model) {
   const rec = model?.__faceRig?.bones
   return rec ? readFaceBoneValues(model, rec) : null
+}
+
+// ---- The character's own face bones (not made here) -----------------------------------------------------------
+// A face rig from elsewhere (a game character's face bones, eye / teeth / tongue bones), whatever its bones are called:
+// each bone under the head gets the move and turn that best makes its skin follow each ARKit shape (faceBoneFit.js).
+// Worked out once, at rest, and kept with the character: { names, rest: { name: { q, p } }, motions, toLocal, U }, or
+// null when there is no face to fit to (no head bone, no face found, no face bones that move it).
+export function ownFaceBones(model) {
+  if (!model) return null
+  if (model.__ownFaceBones !== undefined) return model.__ownFaceBones
+  let fit = null
+  try {
+    fit = fitOwnFaceBones(model)
+  } catch {
+    fit = null
+  }
+  model.__ownFaceBones = fit
+  return fit
+}
+
+// Cheap: could this character have face bones of its own? (A head bone with bones under it that hold skin.)
+export function mayHaveOwnFaceBones(model) {
+  if (!model || model.__faceRig?.bones) return false
+  if (model.__ownFaceBones !== undefined) return !!model.__ownFaceBones
+  const head = findHeadBone(model)
+  if (!head) return false
+  const under = new Set()
+  const visit = (o) => {
+    for (const c of o.children) {
+      if (!c.isBone || NOT_FACE_BONE.test(c.name)) continue
+      under.add(c)
+      visit(c)
+    }
+  }
+  visit(head)
+  if (!under.size) return false
+  for (const mesh of model.meshes || []) {
+    const sk = mesh.skeleton
+    if (!mesh.isSkinnedMesh || !sk) continue
+    if (sk.bones.some((b) => under.has(b))) return true
+  }
+  return false
+}
+
+// Bones under the head that are not the face, in English and as Japanese / Chinese rigs name them (hair 髪 髮 发, fringe
+// 前髪 劉海 刘海, hat 帽 …), and VRM spring bones (J_Sec_*: hair, ears, ribbons) and colliders.
+const NOT_FACE_BONE = /hair|髪|髮|发|劉海|刘海|帽|hat|hood|cap|ahoge|アホ毛|bang|fringe|ponytail|braid|twintail|tail|ribbon|ear(?!lier)|耳|horn|角|j_sec_|_sec_|secondary|spring|collider|phys|dyn/i
+
+// Which way a character with no Face Rigger rig faces, in its own space, from its skeleton's left and right limbs (a VRM
+// 0.x character faces -Z). Only limbs named left and right count: guessing which side a bone is on from the skeleton's
+// shape assumes the facing it is meant to find. '+z' when that can't be told.
+export function guessFacing(model) {
+  const limbs = (model?.bones || []).filter((b) => /^(upperLeg|upperArm|shoulder|foot|hand)\.[LR]$/.test(classifyBone(b.name) || ''))
+  if (limbs.length < 2) return '+z'
+  return withRestPose(model, () => {
+    model.root.updateMatrixWorld(true)
+    const inv = new THREE.Matrix4().copy(model.root.matrixWorld).invert()
+    const restP = new Map(limbs.map((b) => [b, b.getWorldPosition(new THREE.Vector3()).applyMatrix4(inv)]))
+    const yaw = detectFacingYaw(limbs, restP)
+    const quarter = Math.round(yaw / (Math.PI / 2))
+    return { 0: '+z', 1: '+x', [-1]: '-x', 2: '-z', [-2]: '-z' }[quarter] || '+z'
+  })
+}
+
+function fitOwnFaceBones(model, facing = model.__faceRig?.spec?.facing || guessFacing(model)) {
+  const head = findHeadBone(model)
+  if (!head) return null
+  // hair, hats, ears and spring bones hang off the head too, and a fringe does hold skin near the brows, but none of
+  // them make an expression (and a bone under one is not a face bone either)
+  const faceBones = []
+  const visit = (o) => {
+    for (const c of o.children) {
+      if (!c.isBone || NOT_FACE_BONE.test(c.name)) continue
+      faceBones.push(c)
+      visit(c)
+    }
+  }
+  visit(head)
+  if (!faceBones.length) return null
+  return withRestPose(model, () => {
+    const found = autoFindFace(model, facing)
+    const markers = found.markers
+    const M = faceMeasures(markers)
+    const U = M.U
+    const toFace = facingMatrix(facing).multiply(new THREE.Matrix4().copy(model.root.matrixWorld).invert())
+    // the meshes: the face, and anything else held by the face bones that sits in the face (eyes, teeth, tongue)
+    const faceSet = new Set(faceBones)
+    const inFace = (x, y, z) =>
+      x > M.cx - 2 * U && x < M.cx + 2 * U && y > markers.chin[1] - 0.6 * U && y < (markers.brow_l[1] + markers.brow_r[1]) / 2 + 0.8 * U && z > markers.jaw[2] - 0.8 * U
+    const rows = []
+    model.meshes.forEach((mesh, meshIndex) => {
+      const geo = mesh.geometry
+      if (!mesh.isSkinnedMesh || !mesh.skeleton || !geo?.attributes?.skinIndex || !geo.attributes.skinWeight) return
+      const chosen = found.meshIndices.includes(meshIndex)
+      if (!chosen && !mesh.skeleton.bones.some((b) => faceSet.has(b))) return
+      const { points } = sampleMesh(model, mesh, facing)
+      const n = points.length / 3
+      if (!chosen) {
+        let inside = 0
+        for (let i = 0; i < n; i++) if (inFace(points[i * 3], points[i * 3 + 1], points[i * 3 + 2])) inside++
+        if (inside < 0.9 * n) return
+      }
+      let role = rigRole(mesh, points, markers)
+      // eyeballs a mesh name says nothing about (Object_373 …): a separate small mesh all round the eye markers
+      if (role === 'face' && meshIndex !== found.meshIndices[0] && nearEyes(points, M)) role = 'eye'
+      const index = triangleIndex(geo)
+      // eyeballs inside the face's (or the whole body's) mesh, each held by its own eye bone (MMD's 目, Eye_L …)
+      const eyes = role === 'face' ? eyeballsInMesh(mesh, points, index, faceSet, M) : null
+      rows.push({ mesh, meshIndex, points, index, role, skip: eyes?.verts, parts: role === 'eye' ? null : rigParts(mesh, points, markers) })
+      if (eyes) rows.push({ mesh, meshIndex, points: eyes.points, index: eyes.index, sub: eyes.sub, role: 'eye', parts: null })
+    })
+    if (!rows.length) return null
+    const eyePivots = faceEyePivots(rows, markers)
+    const index = new Map(faceBones.map((b, k) => [b, k]))
+    const pivots = faceBones.map((b) => b.getWorldPosition(new THREE.Vector3()).applyMatrix4(toFace).toArray())
+    const fitRows = []
+    const shapes = {}
+    rows.forEach((row, r) => {
+      const { mesh, points } = row
+      const si = mesh.geometry.attributes.skinIndex
+      const sw = mesh.geometry.attributes.skinWeight
+      const n = points.length / 3
+      const weightsOf = (j) => {
+        const out = []
+        if (row.skip?.has(j)) return out // fitted in its eye's row
+        const i = row.sub ? row.sub[j] : j
+        for (let k = 0; k < si.itemSize; k++) {
+          const w = sw.getComponent(i, k)
+          const b = w > 0 ? mesh.skeleton.bones[si.getComponent(i, k)] : null
+          if (b) out.push([b, w])
+        }
+        return out
+      }
+      const links = chainWeights(n, weightsOf, index, (o) => (o.parent?.isBone ? o.parent : null))
+      fitRows.push({ points, links })
+      const d = computeFaceShapesMixed(points, markers, { shapes: FACE_SHAPE_NAMES, strength: DEFAULT_FACE_STRENGTH, index: row.index, role: row.role, eyePivots }, row.parts)
+      for (const [name, v] of Object.entries(d)) (shapes[name] ||= [])[r] = v
+    })
+    if (!fitRows.some((row) => row.links.length)) return null
+    const quality = {}
+    const fitted = fitFaceBoneMotions(fitRows, faceBones.map((b, k) => ({ pivot: pivots[k] })), shapes, U, quality)
+    // face space → each bone's own frame: a move goes into its parent's frame, a turn into its own
+    const fromFace = new THREE.Matrix4().copy(toFace).invert()
+    const fromFace3 = new THREE.Matrix3().setFromMatrix4(fromFace)
+    const toLocal = faceBones.map((b) => {
+      const parentInv = new THREE.Matrix3().setFromMatrix4(new THREE.Matrix4().copy(b.parent.matrixWorld).invert())
+      const move = parentInv.clone().multiply(fromFace3)
+      const q = b.getWorldQuaternion(new THREE.Quaternion())
+      const rootQ = model.root.getWorldQuaternion(new THREE.Quaternion())
+      const faceQ = new THREE.Quaternion().setFromRotationMatrix(facingMatrix(facing))
+      // a face-space turn axis → world (root, then undo the facing turn) → the bone's own frame
+      const turn = q.clone().invert().multiply(rootQ).multiply(faceQ.clone().invert())
+      return { move: move.elements.slice(), turn: turn.toArray() }
+    })
+    // only shapes that move something, and only bones that some shape moves
+    const motions = {}
+    const used = new Set()
+    for (const [name, m] of Object.entries(fitted)) {
+      let big = 0
+      for (let b = 0; b < faceBones.length; b++) {
+        const t = Math.hypot(m[b * 6], m[b * 6 + 1], m[b * 6 + 2]) / U
+        const w = Math.hypot(m[b * 6 + 3], m[b * 6 + 4], m[b * 6 + 5])
+        if (t > 0.002 || w > 0.003) used.add(b)
+        big = Math.max(big, t, w)
+      }
+      if (big > 0.002) motions[name] = m
+    }
+    if (!used.size || !Object.keys(motions).length) return null
+    const rest = {}
+    for (const b of faceBones) rest[b.name] = { q: b.quaternion.toArray(), p: b.position.toArray() }
+    const result = { bones: faceBones.map((b) => b.name), used: [...used].map((k) => faceBones[k].name), rest, motions, toLocal, U, shapes: Object.keys(motions), quality, meshes: rows.map((r) => `${r.mesh.name}:${r.role}:${r.points.length / 3}${r.parts ? '+parts' : ''}`), eyePivots }
+    return result
+  })
+}
+
+// The eyeballs inside one mesh: the vertices held mostly by one face bone that make a ball round an eye. Returns
+// { verts: Set of the mesh's vertices, points, index, sub (each point's vertex in the mesh) } or null.
+function eyeballsInMesh(mesh, points, index, faceSet, M) {
+  const n = points.length / 3
+  const byBone = new Map()
+  for (let i = 0; i < n; i++) {
+    const b = dominantBone(mesh, i)
+    if (!faceSet.has(b)) continue
+    let list = byBone.get(b)
+    if (!list) byBone.set(b, (list = []))
+    list.push(i)
+  }
+  const loose = looseGroups(index, [...byBone.values()].map((list) => ({ list })))
+  const verts = new Set()
+  for (const { list } of loose) {
+    if (list.length < 8) continue
+    const pts = new Float32Array(list.length * 3)
+    list.forEach((i, k) => pts.set(points.subarray(i * 3, i * 3 + 3), k * 3))
+    if (nearEyes(pts, M)) for (const i of list) verts.add(i)
+  }
+  if (!verts.size) return null
+  const sub = [...verts].sort((a, b) => a - b)
+  const at = new Map(sub.map((i, k) => [i, k]))
+  const pts = new Float32Array(sub.length * 3)
+  sub.forEach((i, k) => pts.set(points.subarray(i * 3, i * 3 + 3), k * 3))
+  const tris = []
+  for (let t = 0; t + 2 < (index?.length || 0); t += 3) {
+    const a = at.get(index[t])
+    const b = at.get(index[t + 1])
+    const c = at.get(index[t + 2])
+    if (a !== undefined && b !== undefined && c !== undefined) tris.push(a, b, c)
+  }
+  return { verts, points: pts, index: new Uint32Array(tris), sub }
+}
+
+// True when the points (those `keep` passes, inside the box lo…hi) lie about evenly round the box's middle, as a ball's
+// do (an eyeball scores about 0.17). A curved brow or eyeliner that fills a box as big is much less even (0.29 on Jun).
+function roundish(points, keep, lo, hi) {
+  const c = [0, 1, 2].map((k) => (lo[k] + hi[k]) / 2)
+  let sum = 0
+  let sum2 = 0
+  let count = 0
+  for (let i = 0; i < points.length / 3; i++) {
+    if (!keep(i)) continue
+    const d = Math.hypot(points[i * 3] - c[0], points[i * 3 + 1] - c[1], points[i * 3 + 2] - c[2])
+    sum += d
+    sum2 += d * d
+    count++
+  }
+  if (!count || !(sum > 0)) return false
+  const mean = sum / count
+  return Math.sqrt(Math.max(0, sum2 / count - mean * mean)) / mean < 0.23
+}
+
+// True for an eyeball mesh (one eye or both): on each side of the face its vertices make a ball (about as deep as it is
+// wide and tall) round that eye. Flat parts (lashes, highlights, an iris disc) are not.
+function nearEyes(points, M, reach = 0.5) {
+  const n = points.length / 3
+  if (n < 8) return false
+  let balls = 0
+  for (const s of ['l', 'r']) {
+    const e = M.eyes[s]
+    const lo = [Infinity, Infinity, Infinity]
+    const hi = [-Infinity, -Infinity, -Infinity]
+    let count = 0
+    for (let i = 0; i < n; i++) {
+      if ((points[i * 3] > M.cx) !== (s === 'l')) continue
+      count++
+      for (let k = 0; k < 3; k++) {
+        lo[k] = Math.min(lo[k], points[i * 3 + k])
+        hi[k] = Math.max(hi[k], points[i * 3 + k])
+      }
+    }
+    if (!count) continue
+    if (count < 8) return false
+    const ext = [0, 1, 2].map((k) => hi[k] - lo[k])
+    const mid = [0, 1].map((k) => (lo[k] + hi[k]) / 2)
+    const big = Math.max(...ext)
+    if (big > 3.5 * e.r || big < 1.2 * e.r || Math.min(...ext) < 0.45 * big) return false
+    if (!roundish(points, (i) => (points[i * 3] > M.cx) === (s === 'l'), lo, hi)) return false
+    if (Math.hypot(mid[0] - e.centre[0], mid[1] - e.centre[1]) > reach * M.U) return false
+    balls++
+  }
+  return balls > 0
+}
+
+// Bone transforms for ARKit values (canonical name → 0…1): { boneName: { q: [x, y, z, w], p: [x, y, z] } }.
+export function ownFaceBonePose(fit, values) {
+  const B = fit.bones.length
+  const sum = new Float64Array(B * 6)
+  for (const [name, v] of Object.entries(values || {})) {
+    const m = fit.motions[name]
+    if (!m || !v) continue
+    for (let k = 0; k < B * 6; k++) sum[k] += m[k] * v
+  }
+  const out = {}
+  const used = new Set(fit.used)
+  const t = new THREE.Vector3()
+  const w = new THREE.Vector3()
+  const q = new THREE.Quaternion()
+  const turnQ = new THREE.Quaternion()
+  fit.bones.forEach((name, b) => {
+    if (!used.has(name)) return
+    const rest = fit.rest[name]
+    const L = fit.toLocal[b]
+    t.set(sum[b * 6], sum[b * 6 + 1], sum[b * 6 + 2]).applyMatrix3(new THREE.Matrix3().fromArray(L.move))
+    w.set(sum[b * 6 + 3], sum[b * 6 + 4], sum[b * 6 + 5]).applyQuaternion(turnQ.fromArray(L.turn))
+    const angle = w.length()
+    q.fromArray(rest.q)
+    if (angle > 1e-9) q.multiply(new THREE.Quaternion().setFromAxisAngle(w.divideScalar(angle), angle))
+    out[name] = { q: q.toArray(), p: [rest.p[0] + t.x, rest.p[1] + t.y, rest.p[2] + t.z] }
+  })
+  return out
+}
+
+// The character's face bones read back as ARKit values (best fit), for saving the face.
+export function readOwnFaceBoneValues(model, fit) {
+  const byName = new Map(model.bones.map((b) => [b.name, b]))
+  const B = fit.bones.length
+  const cur = new Float32Array(B * 6)
+  const d = new THREE.Quaternion()
+  const t = new THREE.Vector3()
+  fit.bones.forEach((name, b) => {
+    const bone = byName.get(name)
+    const rest = fit.rest[name]
+    if (!bone || !rest) return
+    const L = fit.toLocal[b]
+    // back to face space: the inverse of what ownFaceBonePose does
+    t.set(bone.position.x - rest.p[0], bone.position.y - rest.p[1], bone.position.z - rest.p[2])
+    t.applyMatrix3(new THREE.Matrix3().fromArray(L.move).invert())
+    d.fromArray(rest.q).invert().multiply(bone.quaternion)
+    if (d.w < 0) d.set(-d.x, -d.y, -d.z, -d.w)
+    const s = Math.sqrt(Math.max(0, 1 - d.w * d.w))
+    const a = 2 * Math.acos(Math.min(1, d.w))
+    const w = s < 1e-9 ? new THREE.Vector3() : new THREE.Vector3(d.x / s, d.y / s, d.z / s).multiplyScalar(a)
+    w.applyQuaternion(new THREE.Quaternion().fromArray(L.turn).invert())
+    cur.set([t.x, t.y, t.z, w.x, w.y, w.z], b * 6)
+  })
+  return readFaceBoneMotion(fit.motions, cur, fit.U)
 }
 
 // ---- Undoable versions (what the dialog uses) ----------------------------------------------------------------------

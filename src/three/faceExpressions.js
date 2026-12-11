@@ -4,34 +4,34 @@
 // A preset is a set of ARKit-style shape-key values ({ mouthSmileLeft: 0.8, … }). Characters name their face shape
 // keys in many ways (ARKit "eyeBlinkLeft", Character Creator "Eye_Blink_L", Blender "eyeBlink.L", VRM "blinkLeft",
 // VRoid "Fcl_EYE_Close_L" …), so every name is read into a CANONICAL form first: the ARKit name, or one of the
-// whole-expression names VRM models carry instead ("happy", "aa" …). Pure: no scene, no DOM.
+// whole-expression names VRM models carry instead ("happy", "aa" …). MMD models' Japanese names are read too (MMD_NAMES). Pure: no scene, no DOM.
 // ---------------------------------------------------------------------------
 
 // ARKit shape → other base names it goes by (normalised: lower case, letters and digits only, side removed).
 const ALIASES = {
   eyeBlink: ['eyeblink', 'blink', 'eyeclose', 'eyesclose', 'eyeclosed', 'eyesclosed', 'fcleyeclose', 'eyelidclose'],
   eyeWide: ['eyewide', 'eyeswide', 'eyewiden', 'eyeopen', 'eyesopen', 'eyelidwide', 'fcleyesurprised'],
-  eyeSquint: ['eyesquint', 'eyessquint', 'squint'],
+  eyeSquint: ['eyesquint', 'eyessquint', 'squint', 'fcleyejoy'],
   eyeLookUp: ['eyelookup'],
   eyeLookDown: ['eyelookdown'],
   eyeLookIn: ['eyelookin'],
   eyeLookOut: ['eyelookout'],
-  browInnerUp: ['browinnerup', 'browsinnerup', 'browraiseinner', 'innerbrowraise', 'browinnerraise', 'browup', 'browsup'],
-  browOuterUp: ['browouterup', 'browsouterup', 'browraiseouter', 'outerbrowraise', 'browouterraise'],
-  browDown: ['browdown', 'browsdown', 'browdrop', 'browlower', 'browslower', 'browfrown'],
+  browInnerUp: ['fclbrwsorrow', 'browinnerup', 'browsinnerup', 'browraiseinner', 'innerbrowraise', 'browinnerraise', 'browup', 'browsup'],
+  browOuterUp: ['fclbrwsurprised', 'browouterup', 'browsouterup', 'browraiseouter', 'outerbrowraise', 'browouterraise'],
+  browDown: ['fclbrwangry', 'browdown', 'browsdown', 'browdrop', 'browlower', 'browslower', 'browfrown'],
   cheekPuff: ['cheekpuff', 'cheekspuff', 'cheekblow', 'cheeksblow', 'puff'],
   cheekSquint: ['cheeksquint', 'cheekraise', 'cheeksraise'],
   noseSneer: ['nosesneer', 'sneer', 'nosewrinkle', 'nosescrunch'],
-  jawOpen: ['jawopen', 'mouthopen', 'openmouth', 'jawdrop', 'mouthwide'],
+  jawOpen: ['fclmthlarge', 'jawopen', 'mouthopen', 'openmouth', 'jawdrop', 'mouthwide'],
   jawForward: ['jawforward', 'jawfwd', 'jawthrust'],
   jawLeft: ['jawleft'],
   jawRight: ['jawright'],
-  mouthClose: ['mouthclose'],
-  mouthSmile: ['mouthsmile', 'smile', 'lipcornerpuller'],
-  mouthFrown: ['mouthfrown', 'frown', 'lipcornerdepressor'],
+  mouthClose: ['mouthclose', 'fclmthclose'],
+  mouthSmile: ['fclmthfun', 'mouthsmile', 'smile', 'lipcornerpuller'],
+  mouthFrown: ['fclmthsorrow', 'mouthfrown', 'frown', 'lipcornerdepressor'],
   mouthStretch: ['mouthstretch', 'lipstretch', 'lipstretcher'],
   mouthDimple: ['mouthdimple', 'dimple'],
-  mouthPucker: ['mouthpucker', 'pucker', 'lippucker', 'mouthkiss', 'kiss'],
+  mouthPucker: ['fclmthsmall', 'mouthpucker', 'pucker', 'lippucker', 'mouthkiss', 'kiss'],
   mouthFunnel: ['mouthfunnel', 'funnel', 'lipfunnel', 'lipfunneler'],
   mouthLeft: ['mouthleft'],
   mouthRight: ['mouthright'],
@@ -62,6 +62,30 @@ export const WHOLE_EXPRESSIONS = {
   ee: ['ee', 'vrcvee', 'fclmthe', 'mthe', 'visemee', 'visemeee'],
   oh: ['oh', 'vrcvoh', 'fclmtho', 'mtho', 'visemeo', 'visemeoh'],
 }
+
+// MMD (PMX) models name their shape keys ("morphs") in Japanese, the same few names on nearly every model. Matched on the
+// whole name (no letters to normalise); where a model has two names for one shape only the closer one is listed, so a
+// preset does not play both on top of each other. The value: a canonical name as canonicalShapeName returns it.
+const MMD_NAMES = {
+  まばたき: 'eyeBlink:both', // blink
+  ウィンク: 'eyeBlinkLeft', // wink (the model's left eye)
+  ウィンク右: 'eyeBlinkRight', // wink right
+  笑い: 'eyeSquint:both', // laughing eyes (closed in an arc)
+  びっくり: 'eyeWide:both', // surprised eyes
+  怒り: 'browDown:both', // angry brows
+  困る: 'browInnerUp', // troubled brows
+  上: 'browOuterUp:both', // brows up
+  あ: 'jawOpen', // "a" (the mouth open wide)
+  い: 'expr:ih',
+  う: 'mouthPucker',
+  え: 'expr:ee',
+  お: 'mouthFunnel',
+  ん: 'mouthClose',
+  口角上げ: 'mouthSmile:both', // mouth corners up
+  口角下げ: 'mouthFrown:both', // mouth corners down
+  口横広げ: 'mouthStretch:both', // mouth wider
+}
+const MMD_LOOKUP = new Map(Object.entries(MMD_NAMES).map(([k, v]) => [k.normalize('NFKC'), v]))
 
 const BASE_LOOKUP = new Map()
 for (const [base, names] of Object.entries(ALIASES)) for (const n of names) BASE_LOOKUP.set(n, base)
@@ -105,6 +129,8 @@ export function expressionKeyName(presetName) {
 export function canonicalShapeName(raw) {
   // Face Rigger preset keys: a face shape (so Replace resets them), matched only by their own name.
   if (String(raw || '').startsWith(EXPRESSION_KEY_PREFIX)) return `preset:${String(raw).slice(EXPRESSION_KEY_PREFIX.length)}`
+  const mmd = MMD_LOOKUP.get(String(raw || '').split(/[.:|]/).pop().normalize('NFKC').trim())
+  if (mmd) return mmd
   // Whole names first: "mouthLeft" / "jawRight" are shapes of their own, not "mouth" on the left side.
   const last = String(raw || '').split(/[.:|]/).pop()
   const full = BASE_LOOKUP.get(last.toLowerCase().replace(/[^a-z0-9]/g, ''))

@@ -949,10 +949,14 @@ export function getBoneRestQuaternion(bone) {
 
 // Set several bones' local rotations without touching undo: { boneName: [x, y, z, w] }.
 // Call beginBonesAdjust(names) before the first change and endBonesAdjust() when the drag ends.
+// map: { boneName: [x, y, z, w] } turns, or { boneName: { q: [x, y, z, w], p: [x, y, z] } } turns and positions.
 export function setBonesLive(map) {
-  for (const [name, q] of Object.entries(map)) {
+  for (const [name, v] of Object.entries(map)) {
     const bone = p.boneMap.get(name)
-    if (bone) bone.quaternion.set(q[0], q[1], q[2], q[3])
+    if (!bone) continue
+    const q = Array.isArray(v) ? v : v.q
+    if (q) bone.quaternion.set(q[0], q[1], q[2], q[3])
+    if (!Array.isArray(v) && v.p) bone.position.set(v.p[0], v.p[1], v.p[2])
   }
   updateBoneHelpers()
   notifyPoseChange()
@@ -963,7 +967,7 @@ export function beginBonesAdjust(names) {
   const before = []
   for (const name of names) {
     const bone = p.boneMap.get(name)
-    if (bone) before.push({ bone, quat: bone.quaternion.clone() })
+    if (bone) before.push({ bone, quat: bone.quaternion.clone(), pos: bone.position.clone() })
   }
   p.adjustBatchBefore = before
 }
@@ -973,8 +977,9 @@ export function endBonesAdjust() {
   p.adjustBatchBefore = null
   if (!before) return 0
   const changes = []
-  for (const { bone, quat } of before) {
+  for (const { bone, quat, pos } of before) {
     if (!bone.quaternion.equals(quat)) changes.push({ bone, before: quat, after: bone.quaternion.clone() })
+    if (pos && !bone.position.equals(pos)) changes.push({ bone, property: 'position', before: pos, after: bone.position.clone() })
   }
   if (changes.length) pushUndo(changes)
   return changes.length
