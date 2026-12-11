@@ -1028,9 +1028,15 @@ function Dialog({ onClose }) {
                           <span className="face-field-label">Teeth size <b>{Math.round(mouth.teethSize * 100)}%</b></span>
                           <input type="range" min="0.5" max="1.8" step="0.05" value={mouth.teethSize} aria-label="Teeth size" onChange={(e) => setMouth({ teethSize: Number(e.target.value) })} />
                         </label>
-                        <label className="face-field" title="Move the teeth back from the lips (or forward). They are always kept behind the skin.">
-                          <span className="face-field-label">Teeth set back <b>{mouth.teethBack > 0 ? '+' : ''}{Math.round(mouth.teethBack * 10) / 10}</b></span>
-                          <input type="range" min="-1" max="2" step="0.1" value={mouth.teethBack} aria-label="Teeth set back" onChange={(e) => setMouth({ teethBack: Number(e.target.value) })} />
+                        {(mouth.teethStyle === 'canines' || mouth.teethStyle === 'fangs') && (
+                          <label className="face-field" title="How far the pointed canines or fangs reach: shorter or longer.">
+                            <span className="face-field-label">Canine length <b>{Math.round(mouth.canineLength * 100)}%</b></span>
+                            <input type="range" min="0" max="3" step="0.05" value={mouth.canineLength} aria-label="Canine length" onChange={(e) => setMouth({ canineLength: Number(e.target.value) })} />
+                          </label>
+                        )}
+                        <label className="face-field" title="Move the teeth forward or back from where they fit behind the lips (far forward, they can come through the lips).">
+                          <span className="face-field-label">Teeth position <b>{mouth.teethBack === 0 ? 'as fitted' : `${Math.round(Math.abs(mouth.teethBack) * 10) / 10} ${mouth.teethBack < 0 ? 'forward' : 'back'}`}</b></span>
+                          <input type="range" min="-3" max="3" step="0.1" value={-mouth.teethBack} aria-label="Teeth position (forward or back)" onChange={(e) => setMouth({ teethBack: -Number(e.target.value) || 0 })} />
                         </label>
                       </>
                     )}

@@ -175,6 +175,22 @@ describe('The generated mouth: parts', () => {
     }
   })
 
+  it('makes canines and fangs shorter or longer with their length, and none at nothing', () => {
+    const edge = (spec) => range(generateMouthParts(MARKERS, { mode: 'add', ...spec }).find((p) => p.part === 'teethUpper').points, 1)[0]
+    for (const teethStyle of ['canines', 'fangs']) {
+      expect(edge({ teethStyle, canineLength: 0 })).toBeCloseTo(edge({ teethStyle: 'simple' }), 6)
+      expect(edge({ teethStyle, canineLength: 2 })).toBeLessThan(edge({ teethStyle }) - 0.01 * M.U)
+    }
+    expect(normalizeMouthSpec({ canineLength: 9 }).canineLength).toBe(3)
+  })
+
+  it('moves the teeth from where they fit by the set-back, either way', () => {
+    const skin = skinOf(sheet())
+    const front = (teethBack) => range(generateMouthParts(MARKERS, { mode: 'add', teethBack }, [skin]).find((p) => p.part === 'teethUpper').points, 2)[1]
+    expect(front(-1) - front(0)).toBeCloseTo(0.1 * M.U, 5)
+    expect(front(0) - front(1)).toBeCloseTo(0.1 * M.U, 5)
+  })
+
   it('leaves out parts that are switched off, and makes none when kept as it is', () => {
     expect(generateMouthParts(MARKERS, { mode: 'add', parts: { tongue: false, teethUpper: false } }).map((p) => p.part)).toEqual(['cavity', 'teethLower'])
     expect(generateMouthParts(MARKERS, { mode: 'keep' })).toEqual([])
