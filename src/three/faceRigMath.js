@@ -1828,8 +1828,8 @@ export function mixFaceBonePose(poses, values) {
 // Pieces of one mesh that meet at a seam of their own copies of the same vertices (an inner lip surface modelled as its
 // own piece, butted against the face skin) must move together there, or the face tears along the seam. Each piece's
 // movement is worked out on its own, so a copy can be given another movement from the copy beside it.
-// Returns, for each vertex, the vertex whose movement it takes: the copy at the same spot in the biggest piece there
-// (itself when it has none in a bigger piece), or null when no pieces meet like that. Copies within one piece (lips
+// Returns, for each vertex, the vertex whose movement it takes: the copy at the same spot in the biggest piece there,
+// for a vertex of a fragment (a few triangles; itself otherwise), or null when no pieces meet like that. Copies within one piece (lips
 // split on purpose, texture seams) are left alone. index: triangle vertex indices; tol: how near counts as the same spot
 // (only the same spot by default: where the lips nearly touch at the corners, anything wider glues them shut).
 export function seamLeaders(points, index, tol = 0) {
@@ -1847,7 +1847,10 @@ export function seamLeaders(points, index, tol = 0) {
   }
   const piece = new Int32Array(n)
   const size = new Int32Array(n)
-  for (let i = 0; i < n; i++) size[(piece[i] = find(i))]++
+  const used = new Uint8Array(n)
+  for (const i of index) used[i] = 1
+  for (let i = 0; i < n; i++) if (used[i]) size[(piece[i] = find(i))]++
+  for (let i = 0; i < n; i++) if (!used[i]) piece[i] = find(i)
   // spots: vertices at the same place, or within `tol` of each other (seams that were not snapped exactly)
   const spot = new Int32Array(n).map((_, i) => i)
   const root = (x) => {
@@ -1874,20 +1877,66 @@ export function seamLeaders(points, index, tol = 0) {
       }
     }
   }
-  const best = new Map()
+  // the vertices at each spot
+  const members = new Map()
   for (let i = 0; i < n; i++) {
-    const r = root(i), b = best.get(r)
-    if (b === undefined || size[piece[i]] > size[piece[b]]) best.set(r, i)
+    if (!used[i]) continue
+    const r = root(i)
+    if (!members.has(r)) members.set(r, [])
+    members.get(r).push(i)
   }
-  const lead = new Int32Array(n)
+  // each fragment goes with ONE bigger piece: the one it shares the most spots with (a part before another fragment, a
+  // bigger one among equals). Glued to two (the upper lip at one corner, the lower at another) it would stretch.
+  const shares = new Map() // fragment piece → Map(other piece → spots shared)
+  for (const list of members.values()) {
+    for (const i of list) {
+      if (size[piece[i]] > FRAGMENT) continue
+      let m = shares.get(piece[i])
+      if (!m) shares.set(piece[i], (m = new Map()))
+      for (const j of new Set(list.map((x) => piece[x]))) if (j !== piece[i]) m.set(j, (m.get(j) || 0) + 1)
+    }
+  }
+  const withPiece = new Map()
+  for (const [p, m] of shares) {
+    let best = -1
+    const rank = (q) => [size[q] > FRAGMENT ? 1 : 0, m.get(q), size[q]]
+    for (const q of m.keys()) {
+      if (size[q] < size[p] || (size[q] === size[p] && q > p)) continue // only ever towards the bigger piece
+      if (best < 0) { best = q; continue }
+      const A = rank(q), B = rank(best)
+      if (A[0] > B[0] || (A[0] === B[0] && (A[1] > B[1] || (A[1] === B[1] && A[2] > B[2])))) best = q
+    }
+    if (best >= 0) withPiece.set(p, best)
+  }
+  const lead = new Int32Array(n).map((_, i) => i)
+  for (let i = 0; i < n; i++) {
+    const q = used[i] ? withPiece.get(piece[i]) : undefined
+    if (q === undefined) continue
+    const b = members.get(root(i)).find((j) => piece[j] === q)
+    if (b !== undefined) lead[i] = b
+  }
+  // the rest of a fragment (corners it shares with nothing, or only with another piece) moves with it as one
+  const anchor = new Map()
+  for (let i = 0; i < n; i++) if (lead[i] !== i && withPiece.has(piece[i]) && !anchor.has(piece[i])) anchor.set(piece[i], lead[i])
+  for (let i = 0; i < n; i++) {
+    if (!used[i] || lead[i] !== i) continue
+    const a = anchor.get(piece[i])
+    if (a !== undefined) lead[i] = a
+  }
+  // a fragment that goes with another fragment ends up with what that one goes with
   let any = false
   for (let i = 0; i < n; i++) {
-    const b = best.get(root(i))
-    lead[i] = piece[b] === piece[i] ? i : b
-    if (lead[i] !== i) any = true
+    let j = lead[i]
+    for (let k = 0; k < 16 && lead[j] !== j; k++) j = lead[j]
+    lead[i] = j
+    if (j !== i) any = true
   }
   return any ? lead : null
 }
+
+// A piece this small (vertices) is a fragment of the surface around it, not a part with a movement of its own. Bigger
+// pieces meeting at a seam keep their own: a lower lip modelled apart from the upper lip must still part from it.
+const FRAGMENT = 12
 
 // Copies each vertex's `stride` values from its seamLeaders vertex.
 export function followSeams(values, lead, stride) {

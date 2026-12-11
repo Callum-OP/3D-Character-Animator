@@ -536,14 +536,29 @@ describe('pieces of a mesh that meet at a seam', () => {
   const points = new Float32Array([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0, /* small piece: */ 1, 0, 0, 1, 1, 0, 2, 0.5, 0])
   const index = [0, 1, 2, 0, 2, 3, 4, 5, 6]
 
-  it('the small piece takes the big piece’s movement where they meet, and keeps its own elsewhere', () => {
+  it('a small piece (a fragment) moves as one with the big piece it meets', () => {
     const lead = seamLeaders(points, index)
-    expect([...lead]).toEqual([0, 1, 2, 3, 1, 2, 6])
+    expect([...lead]).toEqual([0, 1, 2, 3, 1, 2, 1])
     const d = new Float32Array(7 * 3).map((_, i) => i)
     followSeams(d, lead, 3)
     expect([...d.slice(12, 15)]).toEqual([3, 4, 5])
     expect([...d.slice(15, 18)]).toEqual([6, 7, 8])
-    expect([...d.slice(18, 21)]).toEqual([18, 19, 20])
+    expect([...d.slice(18, 21)]).toEqual([3, 4, 5]) // its free corner too, so it does not stretch
+  })
+
+  it('a fragment touching two parts (upper lip at one corner, lower lip at two) goes with the one it shares most', () => {
+    // upper: a big piece; lower: another big piece below it; a one-triangle fragment with one corner on the upper
+    // and two on the lower
+    const grid = (y0) => { const p = []; for (let j = 0; j < 4; j++) for (let i = 0; i < 4; i++) p.push(i, y0 + j * 0.25, 0); return p }
+    const quads = (o) => { const ix = []; for (let j = 0; j < 3; j++) for (let i = 0; i < 3; i++) { const a = o + j * 4 + i; ix.push(a, a + 1, a + 5, a, a + 5, a + 4) } return ix }
+    const pts = new Float32Array([...grid(1), ...grid(-1), /* fragment: */ 0, 1, 0, 1, 0, 0, 2, -0.25 + 0.5, 0])
+    // fragment corners: (0,1) = upper vertex 0; (1,0)… sits on nothing; put the other two on the lower piece's top row
+    pts[32 * 3] = 0; pts[32 * 3 + 1] = 1
+    pts[33 * 3] = 1; pts[33 * 3 + 1] = -0.25 // lower vertex 16+13 = 29: (1, -1+0.75)
+    pts[34 * 3] = 2; pts[34 * 3 + 1] = -0.25 // lower vertex 30
+    const index = [...quads(0), ...quads(16), 32, 33, 34]
+    const lead = seamLeaders(pts, index)
+    expect([lead[32], lead[33], lead[34]]).toEqual([29, 29, 30])
   })
 
   it('leaves copies within one piece alone (lips split on purpose), and pieces that only come near', () => {
