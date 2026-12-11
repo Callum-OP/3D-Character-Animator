@@ -940,8 +940,21 @@ export function eyeballParts(points, index, markers, M = faceMeasures(markers), 
     const c = [0, 1, 2].map((k) => (min[k] + max[k]) / 2)
     const w = Math.max(max[0] - min[0], max[1] - min[1])
     // A whole ball: its middle. Only the front of one (an iris, a pupil, a flat anime eye): the ball from the markers,
-    // so every part of the eye turns about the SAME point and the iris stays on the white.
-    wholeBall[key] = max[2] - min[2] > 0.6 * w
+    // so every part of the eye turns about the SAME point and the iris stays on the white. A whole ball is about as deep
+    // as it is wide (not a long tube: a pupil made as a deep cone), eyeball-sized and round; flat eyes (a disc, a dome,
+    // a painted iris) slide instead of turning (see computeFaceShapes).
+    const depth = max[2] - min[2]
+    let s1 = 0
+    let s2 = 0
+    for (let i = 0; i < n; i++) {
+      if (part[i] !== side) continue
+      const d = Math.hypot(points[i * 3] - c[0], points[i * 3 + 1] - c[1], points[i * 3 + 2] - c[2])
+      s1 += d
+      s2 += d * d
+    }
+    const mean = s1 / count
+    const round = mean > 0 && Math.sqrt(Math.max(0, s2 / count - mean * mean)) / mean < 0.25
+    wholeBall[key] = depth > 0.6 * w && depth < 1.6 * w && w > 0.9 * e.r && round
     pivots[key] = wholeBall[key] ? c : [...e.ball]
     if (wholeBall[key]) {
       const half = [0, 1, 2].map((k) => (max[k] - min[k]) / 2)
@@ -1006,6 +1019,7 @@ export function faceContext(points, markers, { index = null, eyeMesh = false, ro
     const c = eyes.pivots[s]
     if (R && c[2] + R > e.ball[2] + e.r) M.eyes[s] = { ...e, ball: [...c], r: Math.max(e.r, R) }
   }
+  eyes.stay = flatEyeWhites(points, index, eyes, M, island)
   const inner = index && faceRole ? innerMouthParts(points, index, markers, M, island) : null
   const tongue = inner ? findTongue(points, inner, island, M) : null
   const sides = index && faceRole ? mouthSideField(points, index, markers, M) : null
@@ -1169,6 +1183,44 @@ const LID_PAST = 0.15 // how far past the other lid's edge a closing lid may go,
 const LID_OVERLAP = 0.04 // the upper lid closes a touch past the meeting point, so no sliver of eye is left showing
 const LOOK_UP_DOWN = 0.35 // ≈ 20°
 const LOOK_SIDE = 0.45 // ≈ 26°
+
+// On a flat eye (no real eyeball on that side: eyes.radius unset), the pieces about as wide as the whole eye opening are
+// its white: they stay put when the eye looks, and only the smaller pieces (iris, pupil, highlight) slide over them. Slid,
+// the white poked out past the lids. Per vertex: 1 = stays. null when nothing stays.
+export function flatEyeWhites(points, index, eyes, M, island = null) {
+  if (!eyes.part || !index) return null
+  const sides = [0, 1].filter((side) => !eyes.radius?.[side ? 'r' : 'l'])
+  if (!sides.length) return null
+  const isl = island || meshIslands(points, index)
+  const n = points.length / 3
+  const span = new Map() // island → [side, minX, maxX]
+  for (let i = 0; i < n; i++) {
+    const side = eyes.part[i]
+    if (side < 0 || !sides.includes(side)) continue
+    const x = points[i * 3]
+    const o = span.get(isl[i])
+    if (!o) span.set(isl[i], [side, x, x])
+    else {
+      o[1] = Math.min(o[1], x)
+      o[2] = Math.max(o[2], x)
+    }
+  }
+  let stay = null
+  for (let i = 0; i < n; i++) {
+    const o = span.get(isl[i])
+    if (!o || eyes.part[i] !== o[0]) continue
+    if (o[2] - o[1] >= 1.5 * M.eyes[o[0] ? 'r' : 'l'].rx) (stay ||= new Uint8Array(n))[i] = 1
+  }
+  return stay
+}
+
+// How far the front of an eye moves when it turns by [about X, about Y] (see eyeLookAngles): what a flat eye slides by.
+// Across and up only: a flat eye keeps its depth.
+function eyeSlide(e, ax, ay) {
+  const front = [e.ball[0], e.ball[1], e.ball[2] + e.r]
+  const t = ax ? rotateAboutX(front, e.ball, ax) : rotateAboutY(front, e.ball, ay)
+  return [t[0] - front[0], t[1] - front[1], 0]
+}
 
 function rotateAboutY(p, pivot, angle) {
   const x = p[0] - pivot[0]
@@ -1493,7 +1545,12 @@ export function computeFaceShapes(points, markers, { shapes = FACE_SHAPE_NAMES, 
     const side = s === 'l' ? 0 : 1
     const pivot = eyes.pivots[s]
     const a = eyes.axes?.[s] // a squashed ball turns within its own shape: made round, turned, squashed back
+    // No real eyeball on this side (flat or dome eyes, a painted iris): every eye part slides across behind the lids, as
+    // the front of the eye would move, keeping its depth. Turned about the ball behind them, flat parts swung their edges
+    // out through the face.
+    const flat = !eyes.radius?.[s]
     const turn = (p, ax, ay) => {
+      if (flat) return add(p, eyeSlide(e, ax, ay))
       if (!a) return ax ? rotateAboutX(p, pivot, ax) : rotateAboutY(p, pivot, ay)
       const q = [0, 1, 2].map((k) => (p[k] - pivot[k]) / a[k])
       const t = ax ? rotateAboutX(q, [0, 0, 0], ax) : rotateAboutY(q, [0, 0, 0], ay)
@@ -1504,7 +1561,7 @@ export function computeFaceShapes(points, markers, { shapes = FACE_SHAPE_NAMES, 
       const [ax, ay] = eyeLookAngles(name)
       build(name, (p, i) => {
         if (eyePart && eyePart[i] >= 0) {
-          if (eyePart[i] !== side) return null
+          if (eyePart[i] !== side || eyes.stay?.[i]) return null
           return sub(turn(p, ax, ay), p)
         }
         if (eyeMesh) return null
@@ -1678,7 +1735,7 @@ export function computeFaceBoneWeights(points, markers, { index = null, eyeMesh 
     }
     const eyeSide = eyes.part ? eyes.part[i] : -1
     if (eyeSide >= 0) {
-      take(eyeSide === 0 ? 'Face_Eye_L' : 'Face_Eye_R', 1)
+      if (!eyes.stay?.[i]) take(eyeSide === 0 ? 'Face_Eye_L' : 'Face_Eye_R', 1) // a flat eye's white stays with the head
       continue
     }
     if (eyeMesh) continue

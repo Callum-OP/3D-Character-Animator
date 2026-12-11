@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import * as THREE from 'three'
-import { eyeballParts, eyeballIslands, computeFaceShapes, faceMeasures } from '../three/faceRigMath.js'
+import { eyeballParts, eyeballIslands, computeFaceShapes, computeFaceBoneWeights, faceMeasures, FACE_BONES } from '../three/faceRigMath.js'
 import { faceMeshCandidates } from '../three/faceRig.js'
 
 // A face 1 unit between the eyes, looking down +Z. The eye opening: 0.3 out to the corner, 0.2 up, 0.15 down, so the
@@ -112,5 +112,35 @@ describe('choosing the face mesh', () => {
     for (const m of [face, hair, brows]) m.bind(new THREE.Skeleton([head]))
     const rows = faceMeshCandidates({ root, meshes: [face, hair, brows], bones: [head] })
     expect(rows.map((r) => r.likely)).toEqual([true, false, true])
+  })
+})
+
+describe('flat eyes (no eyeball behind them)', () => {
+  // the left eye as flat pieces: a white as wide as the eye opening, and an iris over it
+  const disc = (r, z) => new THREE.CircleGeometry(r, 24).translate(0.5, 1, z)
+  const m = mesh(disc(0.3, 0.18), disc(0.12, 0.19))
+  const white = range(m.pieces[0])
+  const iris = range(m.pieces[1])
+
+  it('slide the iris across, keeping its depth, and leave the white where it is', () => {
+    const d = computeFaceShapes(m.points, MARKERS, { index: m.index, role: 'eye', shapes: ['eyeLookOutLeft', 'eyeLookUpLeft'] })
+    for (const i of white) expect(Math.hypot(d.eyeLookOutLeft[i * 3], d.eyeLookOutLeft[i * 3 + 1], d.eyeLookOutLeft[i * 3 + 2])).toBe(0)
+    const out = d.eyeLookOutLeft
+    const up = d.eyeLookUpLeft
+    for (const i of iris) {
+      expect(out[i * 3]).toBeGreaterThan(0.03) // out to the left, all by the same amount …
+      expect(out[i * 3]).toBeCloseTo(out[iris[0] * 3], 6)
+      expect(out[i * 3 + 2]).toBe(0) // … without swinging its edges out of the face
+      expect(up[i * 3 + 1]).toBeGreaterThan(0.03)
+      expect(up[i * 3 + 2]).toBe(0)
+    }
+  })
+
+  it('weight the iris to the eye bone and leave the white with the head', () => {
+    const { weights } = computeFaceBoneWeights(m.points, MARKERS, { index: m.index, role: 'eye' })
+    const K = FACE_BONES.length
+    const eye = FACE_BONES.findIndex((b) => b.name === 'Face_Eye_L')
+    for (const i of white) expect(weights[i * K + eye]).toBe(0)
+    for (const i of iris) expect(weights[i * K + eye]).toBe(1)
   })
 })
