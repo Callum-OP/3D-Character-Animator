@@ -73,30 +73,30 @@ const _nm = new THREE.Matrix3()
 
 // Replace `out`'s geometry with the source mesh's CURRENT skinned shape in
 // world space, and re-base its skeleton so the skin resolves to identity.
+// Shape keys stay: the base shape is baked with them all at 0, and each key's
+// offsets are turned by the same skinning as the vertex they belong to, so a
+// key still moves the posed mesh the way it moved the rest one. Their current
+// values go with them.
 function bakePosedSkin(src, out) {
   src.skeleton.update() // boneMatrices from the live bones (the pose on screen)
   const geom = src.geometry.clone()
   const count = geom.attributes.position.count
+  const morphPos = src.geometry.morphAttributes?.position || []
+  const morphNrm = src.geometry.morphAttributes?.normal || []
+  const relative = !!src.geometry.morphTargetsRelative
+  const influences = src.morphTargetInfluences ? [...src.morphTargetInfluences] : null
 
-  const pos = new Float32Array(count * 3)
-  for (let i = 0; i < count; i++) {
-    src.getVertexPosition(i, _v) // mesh-local, skinned + morphed, exactly as drawn
-    _v.applyMatrix4(src.matrixWorld)
-    pos[i * 3] = _v.x
-    pos[i * 3 + 1] = _v.y
-    pos[i * 3 + 2] = _v.z
-  }
-
-  const normalAttr = geom.attributes.normal
+  // each vertex's skinning (linear part) with the mesh's world transform: what turns an offset
+  const lin = new Float32Array(count * 9)
   const skinIndex = geom.attributes.skinIndex
   const skinWeight = geom.attributes.skinWeight
-  if (normalAttr && skinIndex && skinWeight) {
-    const nrm = new Float32Array(count * 3)
-    const bm = src.skeleton.boneMatrices
-    _nm.getNormalMatrix(src.matrixWorld)
-    for (let i = 0; i < count; i++) {
+  const bm = src.skeleton.boneMatrices
+  _m3.setFromMatrix4(src.matrixWorld)
+  const world3 = _m3.clone()
+  for (let i = 0; i < count; i++) {
+    let total = 0
+    if (skinIndex && skinWeight) {
       _acc.set(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
-      let total = 0
       for (let k = 0; k < 4; k++) {
         const w = skinWeight.getComponent(i, k)
         if (!w) continue
@@ -104,13 +104,33 @@ function bakePosedSkin(src, out) {
         for (let e = 0; e < 16; e++) _acc.elements[e] += w * bm[j + e]
         total += w
       }
+    }
+    if (total > 0) {
+      _full.multiplyMatrices(src.bindMatrixInverse, _acc).multiply(src.bindMatrix)
+      _nm.setFromMatrix4(_full).premultiply(world3)
+    } else _nm.copy(world3)
+    lin.set(_nm.elements, i * 9)
+  }
+
+  // the base shape: skinned, with every shape key at 0 (they come back as keys below)
+  if (influences && morphPos.length) src.morphTargetInfluences.fill(0)
+  const pos = new Float32Array(count * 3)
+  for (let i = 0; i < count; i++) {
+    src.getVertexPosition(i, _v) // mesh-local, skinned (+ morphed when the keys are kept off)
+    _v.applyMatrix4(src.matrixWorld)
+    pos[i * 3] = _v.x
+    pos[i * 3 + 1] = _v.y
+    pos[i * 3 + 2] = _v.z
+  }
+  if (influences && morphPos.length) src.morphTargetInfluences.splice(0, influences.length, ...influences)
+
+  const normalAttr = geom.attributes.normal
+  if (normalAttr) {
+    const nrm = new Float32Array(count * 3)
+    for (let i = 0; i < count; i++) {
       _n.fromBufferAttribute(normalAttr, i)
-      if (total > 0) {
-        _full.multiplyMatrices(src.bindMatrixInverse, _acc).multiply(src.bindMatrix)
-        _m3.setFromMatrix4(_full)
-        _n.applyMatrix3(_m3)
-      }
-      _n.applyMatrix3(_nm).normalize()
+      _nm.fromArray(lin, i * 9)
+      _n.applyMatrix3(_nm.invert().transpose()).normalize()
       nrm[i * 3] = _n.x
       nrm[i * 3 + 1] = _n.y
       nrm[i * 3 + 2] = _n.z
@@ -120,10 +140,36 @@ function bakePosedSkin(src, out) {
 
   geom.setAttribute('position', new THREE.BufferAttribute(pos, 3))
   geom.deleteAttribute('tangent') // would be stale after posing
-  // The morphs are already baked into `pos`; leaving them would apply twice.
+
+  // shape keys: each offset turned by its vertex's skinning, stored as offsets
+  const turnAll = (targets, base, isNormal) =>
+    targets.map((t) => {
+      const d = new Float32Array(count * 3)
+      for (let i = 0; i < count; i++) {
+        _v.fromBufferAttribute(t, i)
+        if (!relative && base) _v.sub(_n.fromBufferAttribute(base, i))
+        _nm.fromArray(lin, i * 9)
+        if (isNormal) _nm.invert().transpose()
+        _v.applyMatrix3(_nm)
+        d[i * 3] = _v.x
+        d[i * 3 + 1] = _v.y
+        d[i * 3 + 2] = _v.z
+      }
+      const attr = new THREE.BufferAttribute(d, 3)
+      attr.name = t.name
+      return attr
+    })
   geom.morphAttributes = {}
-  out.morphTargetInfluences = []
-  out.morphTargetDictionary = undefined
+  if (morphPos.length) {
+    geom.morphAttributes.position = turnAll(morphPos, src.geometry.attributes.position, false)
+    if (morphNrm.length === morphPos.length) geom.morphAttributes.normal = turnAll(morphNrm, src.geometry.attributes.normal, true)
+    geom.morphTargetsRelative = true
+    out.morphTargetInfluences = influences ? [...influences] : new Array(morphPos.length).fill(0)
+    out.morphTargetDictionary = src.morphTargetDictionary ? { ...src.morphTargetDictionary } : undefined
+  } else {
+    out.morphTargetInfluences = []
+    out.morphTargetDictionary = undefined
+  }
   geom.boundingBox = null
   geom.boundingSphere = null
   out.geometry = geom
