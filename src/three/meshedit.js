@@ -165,6 +165,26 @@ export function setMeshEditModel(model) {
   }
 }
 
+// A part added to the active character after it was set up (the Face Rigger's generated mouth): wrapped like the
+// rest, so it can be edited and, above all, so clearMeshEditModel/setMeshEditModel (every character switch or
+// refresh) handle it. Left unwrapped inside another part's pivot, it was taken out of the scene with that pivot.
+// Expects the mesh already in model.meshes, next to (not inside) the other parts' pivots.
+export function addCharacterMeshToEdit(model, mesh) {
+  if (m.model !== model || m.rest.has(mesh) || !mesh.parent) return
+  wrapMeshForEdit(mesh)
+  m.meshByUuid.set(mesh.uuid, mesh)
+}
+
+// Undoes addCharacterMeshToEdit before the part is removed (its pivot goes with it).
+export function removeCharacterMeshFromEdit(mesh) {
+  if (!m.rest.has(mesh)) return
+  dropFromSelection(new Set([mesh]))
+  m.posedProxies.delete(mesh)
+  unwrapMeshForEdit(mesh)
+  m.meshByUuid.delete(mesh.uuid)
+  m.rest.delete(mesh)
+}
+
 // Give a scene object's (prop's) parts the same pivot-wrapped, gizmo-editable
 // treatment as a character's parts (see the header comment for why the pivot
 // indirection exists). Unlike the character — which is single-active and

@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import * as THREE from 'three'
 import { faceMeasures, faceContext } from '../three/faceRigMath.js'
 import { normalizeMouthSpec, mouthWanted, generateMouthParts, cutLipLine, geometryWithCut, DEFAULT_MOUTH } from '../three/faceMouth.js'
+import { setMeshEditModel, clearMeshEditModel } from '../three/meshedit.js'
 import { buildFaceRig, removeFaceRig, faceRigBoneQuats, faceMeshCandidates, getFaceRigData, restoreFaceRig } from '../three/faceRig.js'
 
 // The face of FaceRig.test.js / FaceBones.test.js: 1 unit between the eyes, looking down +Z, the mouth at y −0.3.
@@ -400,4 +401,38 @@ describe('Face Rigger with a generated mouth', () => {
     expect(after).toEqual(before)
     expect(model.__faceRig.mouth.meshes[1].material.color.getHexString()).toBe('ffeedd')
   })
+
+  for (const mode of ['shapes', 'bones']) {
+    it(`keeps the generated mouth in the character when Mesh mode wraps and unwraps its parts (${mode})`, () => {
+      const { model, mesh } = skinnedModel()
+      setMeshEditModel(model) // the parts wrapped in their pivots, as in the app
+      buildFaceRig(model, { markers: MARKERS, meshIndices: [0], mode, strength: 1, mouth: { mode: 'add' } })
+      const generated = model.__faceRig.mouth.meshes
+      const inModel = (o) => {
+        for (let p = o.parent; p; p = p.parent) if (p === model.root) return true
+        return false
+      }
+      // where they show: the face's place
+      const at = (m) => { m.updateWorldMatrix(true, false); return m.matrixWorld.clone() }
+      mesh.updateWorldMatrix(true, false)
+      for (const m of generated) {
+        const e = at(m).elements
+        mesh.matrixWorld.elements.forEach((v, k) => expect(e[k]).toBeCloseTo(v, 5))
+      }
+      // a character switch (or refresh): unwrapped, then wrapped again
+      setMeshEditModel(model)
+      clearMeshEditModel()
+      setMeshEditModel(model)
+      for (const m of generated) {
+        expect(inModel(m)).toBe(true)
+        expect(m.frustumCulled).toBe(false)
+      }
+      // taken away cleanly: no pivots left behind
+      removeFaceRig(model)
+      let left = 0
+      model.root.traverse((o) => { if (/Face Rigger/.test(o.name)) left++ })
+      expect(left).toBe(0)
+      clearMeshEditModel()
+    })
+  }
 })

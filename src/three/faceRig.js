@@ -4,6 +4,7 @@ import {
   resolvePartRole, faceContext, computeFaceShapesMixed, refineMarkersFromSkin,
 } from './faceRigMath.js'
 import { pushSceneHistory } from './sceneHistory.js'
+import { addCharacterMeshToEdit, removeCharacterMeshFromEdit } from './meshedit.js'
 import { FACE_PRESETS, resolveExpression, expressionKeyName } from './faceExpressions.js'
 import { addFaceBones, removeFaceBones, faceBoneQuats, readFaceBoneValues } from './faceBones.js'
 import { normalizeMouthSpec, mouthWanted, generateMouthParts, makeMouthMeshes, cutLipLine, geometryWithCut, lipsJoined } from './faceMouth.js'
@@ -565,6 +566,7 @@ function addGeneratedMouth(model, spec) {
     if (model.info?.meshes) model.info.meshes.push({ uuid: mesh.uuid, name: mesh.name })
     if (mesh.isSkinnedMesh && model.skinnedMeshes) model.skinnedMeshes.push(mesh)
     model.materials?.originals?.set?.(mesh, mesh.material)
+    addCharacterMeshToEdit(model, mesh)
   }
   return { meshes, hidden, indices, cut }
 }
@@ -580,6 +582,7 @@ function removeGeneratedMouth(model, rec) {
     const k = model.skinnedMeshes?.indexOf(mesh) ?? -1
     if (k >= 0) model.skinnedMeshes.splice(k, 1)
     model.materials?.originals?.delete?.(mesh)
+    removeCharacterMeshFromEdit(mesh)
     mesh.removeFromParent()
     mesh.geometry.dispose()
     mesh.material.dispose()

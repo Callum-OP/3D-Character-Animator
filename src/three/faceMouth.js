@@ -919,6 +919,11 @@ export function makeMouthMeshes(parts, { face, bone, toFace }) {
     const S = bone.matrixWorld.clone().multiply(face.skeleton.boneInverses[bi])
     toGeo = face.bindMatrix.clone().invert().multiply(S.invert()).multiply(face.bindMatrixInverse.clone().invert()).multiply(toGeo)
   }
+  // the face's place among the parts: under its parent, or (wrapped for Mesh mode, see meshedit.js) its pivot's
+  const wrapped = !!face.parent?.userData?.meshEditPivot && !!face.parent.parent
+  const host = wrapped ? face.parent.parent : face.parent
+  face.updateMatrix()
+  const hostLocal = wrapped ? (face.parent.updateMatrix(), face.parent.matrix.clone().multiply(face.matrix)) : face.matrix.clone()
   const meshes = []
   for (const p of parts) {
     const n = p.points.length / 3
@@ -951,15 +956,17 @@ export function makeMouthMeshes(parts, { face, bone, toFace }) {
       mesh = new THREE.Mesh(geo, material)
     }
     mesh.name = `${PART_NAMES[p.part]} (Face Rigger)`
-    mesh.position.copy(face.position)
-    mesh.quaternion.copy(face.quaternion)
-    mesh.scale.copy(face.scale)
+    // where the face is (so it shares its place and skeleton), next to the parts rather than inside the face's own
+    // Mesh-mode pivot: in there it was taken out of the scene whenever the parts were unwrapped (a character switch)
+    host.add(mesh)
+    hostLocal.decompose(mesh.position, mesh.quaternion, mesh.scale)
     mesh.castShadow = false
     mesh.receiveShadow = true
-    mesh.frustumCulled = face.frustumCulled
+    // never culled: a skinned mesh's bounds are worked out once, in whatever pose it is first drawn, and these parts
+    // are small and move with the jaw (and the character): close up, stale bounds could hide them
+    mesh.frustumCulled = false
     mesh.__faceRiggerMouth = p.part // not in userData: that is written into exported files
     mesh.__faceRiggerJaw = p.jaw
-    face.parent.add(mesh)
     mesh.updateMatrixWorld(true)
     meshes.push(mesh)
   }
