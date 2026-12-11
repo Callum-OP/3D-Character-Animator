@@ -45,6 +45,11 @@ export const DEFAULT_MOUTH = {
   canineLength: 1, // how far pointed canines and fangs reach (× their usual length)
   lowerTeethBack: 0, // as teethBack, for the lower teeth (teethBack: the upper)
   lowerTilt: 0, // degrees the lower teeth lean: positive, their biting edge forward
+  teethWidth: 1, // × the width the rows are fitted to (wider can come through the cheeks: the user's to judge)
+  teethHeight: 1, // × how tall the teeth are (on top of teethSize)
+  tongueWidth: 1,
+  tongueLength: 1,
+  tongueHeight: 1, // how thick the tongue is
   openLips: true, // lips that are one joined surface are cut apart along the lip line, so they can open
 }
 
@@ -70,6 +75,11 @@ export function normalizeMouthSpec(m) {
     // rigs saved before the rows had their own settings moved both by teethBack
     lowerTeethBack: clampNum(m?.lowerTeethBack, -3, 3, clampNum(m?.teethBack, -3, 3, d.lowerTeethBack)),
     lowerTilt: clampNum(m?.lowerTilt, -40, 40, d.lowerTilt),
+    teethWidth: clampNum(m?.teethWidth, 0.5, 1.5, d.teethWidth),
+    teethHeight: clampNum(m?.teethHeight, 0.4, 2, d.teethHeight),
+    tongueWidth: clampNum(m?.tongueWidth, 0.5, 1.5, d.tongueWidth),
+    tongueLength: clampNum(m?.tongueLength, 0.5, 1.5, d.tongueLength),
+    tongueHeight: clampNum(m?.tongueHeight, 0.4, 2.5, d.tongueHeight),
     openLips: m?.openLips !== undefined ? !!m.openLips : d.openLips,
   }
 }
@@ -184,32 +194,39 @@ function mouthFrame(markers, m, opening = null) {
 }
 
 // A bag behind the lips: rings shrinking and moving back from an opening that follows the mouth's curve. Faces point
-// into the bag. Its floor goes with the jaw and its roof stays, so it stretches as the mouth opens.
+// into the bag. Its floor goes with the jaw and its roof stays, so it stretches as the mouth opens. The rings are spaced
+// evenly round the bag's curve (not evenly in depth, which left one wide cone at the back) and it closes on a single
+// vertex at the back, so the back is smooth: closed on a ring of vertices all in one place, each had its own normal and
+// the light (and outlines) showed a point there.
 function cavityPart(F) {
-  const R = 10
+  const R = 12
   const S = 36
   const pts = []
   const jaw = []
-  for (let k = 0; k <= R; k++) {
-    const s = k / R
-    const f = Math.sqrt(Math.max(0, 1 - s * s))
+  const put = (x, y, s) => {
+    const z = F.rimZ - F.bendX * (x / F.W0) ** 2 - F.bendY * (y / F.H0) ** 2 - s * F.D
+    pts.push(F.cx + x, F.yc + y, z)
+    jaw.push(smoothstep(0.15 * F.U, -0.12 * F.U, y))
+  }
+  for (let k = 0; k < R; k++) {
+    const q = ((k / R) * Math.PI) / 2
+    const s = Math.sin(q)
+    const f = Math.cos(q)
     for (let j = 0; j < S; j++) {
       const t = (j / S) * Math.PI * 2
-      const x = F.W0 * f * Math.cos(t)
-      const y = F.H0 * f * Math.sin(t)
-      const z = F.rimZ - F.bendX * (x / F.W0) ** 2 - F.bendY * (y / F.H0) ** 2 - s * F.D
-      pts.push(F.cx + x, F.yc + y, z)
-      jaw.push(smoothstep(0.15 * F.U, -0.12 * F.U, y))
+      put(F.W0 * f * Math.cos(t), F.H0 * f * Math.sin(t), s)
     }
   }
+  put(0, 0, 1) // the back
+  const back = R * S
   const index = []
   for (let k = 0; k < R; k++) {
     for (let j = 0; j < S; j++) {
       const a = k * S + j
       const b = k * S + ((j + 1) % S)
-      const c = a + S
-      const d = b + S
-      index.push(a, b, c, b, d, c) // wound so the faces look into the bag
+      // wound so the faces look into the bag
+      if (k < R - 1) index.push(a, b, a + S, b, b + S, a + S)
+      else index.push(a, b, back)
     }
   }
   return { points: new Float32Array(pts), index: new Uint32Array(index), jaw: new Float32Array(jaw), ring: S }
@@ -232,7 +249,7 @@ function teethArch(F, m, upper, narrow = 1) {
   }
   const top = F.mouthY + (upper ? -0.015 : -0.035) * F.U // the upper teeth show under the upper lip as it opens
   // a tooth's height at a: the front teeth are the biggest
-  const height = (a) => (upper ? 0.12 : 0.09) * F.U * m.teethSize * (1 - 0.4 * (Math.abs(a) / ARCH_MAX))
+  const height = (a) => (upper ? 0.12 : 0.09) * F.U * m.teethSize * m.teethHeight * (1 - 0.4 * (Math.abs(a) / ARCH_MAX))
   const th = 0.07 * F.U * m.teethSize
   // The point of a tooth `t` in from its front at height y, on the arch at (x, z) with inward normal (nx, nz), of
   // height h. The lower row leans by m.lowerTilt (degrees; positive: the biting edge forward, the root back), each tooth
@@ -384,9 +401,9 @@ const makeTeeth = (F, m, upper, narrow) => (m.teethStyle === 'realistic' ? teeth
 function tonguePart(F, m) {
   const R = 8
   const S = 24
-  const rx = 0.36 * F.mouthW * m.size
-  const ry = 0.08 * F.U
-  const rz = 0.34 * F.U * m.depth
+  const rx = 0.36 * F.mouthW * m.size * m.tongueWidth
+  const ry = 0.08 * F.U * m.tongueHeight
+  const rz = 0.34 * F.U * m.depth * m.tongueLength
   // its top a little under the lower teeth's biting edge (level with it, it came through them)
   const c = [F.cx, F.mouthY - 0.13 * F.U, F.archFront - 0.06 * F.U - rz]
   const pts = []
@@ -549,8 +566,15 @@ function fitInside(part, field, cx) {
       if (f > -Infinity) points[i * 3 + 1] = Math.max(points[i * 3 + 1], f + 0.12 * field.U)
     }
     for (let i = 0; i < n; i++) points[i * 3 + 2] -= need(i)
+    // each ring behind the one before it, and the back behind the last ring
     const S = part.ring
-    for (let i = S; i < n; i++) points[i * 3 + 2] = Math.min(points[i * 3 + 2], points[(i - S) * 3 + 2] - 0.005 * field.U)
+    const rings = Math.floor(n / S)
+    for (let i = S; i < rings * S; i++) points[i * 3 + 2] = Math.min(points[i * 3 + 2], points[(i - S) * 3 + 2] - 0.005 * field.U)
+    for (let i = rings * S; i < n; i++) {
+      let z = Infinity
+      for (let j = (rings - 1) * S; j < rings * S; j++) z = Math.min(z, points[j * 3 + 2])
+      points[i * 3 + 2] = Math.min(points[i * 3 + 2], z - 0.005 * field.U)
+    }
     return
   }
   if (part.part.startsWith('teeth')) return pushBackEvenly(part, need, cx, field.U)
@@ -688,7 +712,8 @@ export function generateMouthParts(markers, rawMouth, skin = null) {
   const field = skin?.length ? faceFrontField(skin.map((s) => s.points), markers) : null
   // both rows get the same arch (the narrower of what each needs), so they still meet
   const narrow = field ? Math.min(teethNarrow(F, m, true, field), teethNarrow(F, m, false, field) / LOWER_ARCH) : 1
-  const teeth = (upper) => makeTeeth(F, m, upper, upper ? narrow : narrow * LOWER_ARCH)
+  // the user's width on top of the fitted one (fitting it again would only undo a wider setting)
+  const teeth = (upper) => makeTeeth(F, m, upper, (upper ? narrow : narrow * LOWER_ARCH) * m.teethWidth)
   if (m.parts.teethUpper) out.push({ part: 'teethUpper', ...teeth(true), colour: m.colours.teeth })
   if (m.parts.teethLower) out.push({ part: 'teethLower', ...teeth(false), colour: m.colours.teeth })
   if (m.parts.tongue) out.push({ part: 'tongue', ...tonguePart(F, m), colour: m.colours.tongue })

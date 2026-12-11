@@ -186,6 +186,40 @@ describe('The generated mouth: parts', () => {
     expect(normalizeMouthSpec({ canineLength: 9 }).canineLength).toBe(3)
   })
 
+  it('sizes the teeth and the tongue by their own width, height and length', () => {
+    const part = (spec, k) => generateMouthParts(MARKERS, { mode: 'add', ...spec }).find((p) => p.part === k).points
+    const span = (spec, k, axis) => { const [lo, hi] = range(part(spec, k), axis); return hi - lo }
+    for (const teethStyle of ['realistic', 'simple']) {
+      expect(span({ teethStyle, teethWidth: 1.3 }, 'teethUpper', 0)).toBeGreaterThan(span({ teethStyle }, 'teethUpper', 0) * 1.2)
+      expect(span({ teethStyle, teethHeight: 1.5 }, 'teethUpper', 1)).toBeGreaterThan(span({ teethStyle }, 'teethUpper', 1) * 1.3)
+    }
+    expect(span({ tongueWidth: 1.4 }, 'tongue', 0)).toBeCloseTo(span({}, 'tongue', 0) * 1.4, 5)
+    expect(span({ tongueHeight: 2 }, 'tongue', 1)).toBeCloseTo(span({}, 'tongue', 1) * 2, 5)
+    // longer reaches further back; its tip stays
+    expect(span({ tongueLength: 1.4 }, 'tongue', 2)).toBeGreaterThan(span({}, 'tongue', 2) * 1.2)
+    expect(range(part({ tongueLength: 1.4 }, 'tongue'), 2)[1]).toBeCloseTo(range(part({}, 'tongue'), 2)[1], 5)
+    const n = normalizeMouthSpec({ teethWidth: 9, tongueHeight: -1 })
+    expect([n.teethWidth, n.tongueHeight, normalizeMouthSpec({}).tongueLength]).toEqual([1.5, 0.4, 1])
+  })
+
+  it('closes the back of the mouth on one vertex, so it shades smoothly', () => {
+    const cavity = generateMouthParts(MARKERS, { mode: 'add' }).find((p) => p.part === 'cavity')
+    const n = cavity.points.length / 3
+    const z = (i) => cavity.points[i * 3 + 2]
+    let deepest = 0
+    for (let i = 0; i < n; i++) if (z(i) < z(deepest)) deepest = i
+    // the deepest point is the only vertex there (a ring of copies there each had a normal of its own)
+    let there = 0
+    for (let i = 0; i < n; i++) if (Math.hypot(cavity.points[i * 3] - cavity.points[deepest * 3], cavity.points[i * 3 + 1] - cavity.points[deepest * 3 + 1], z(i) - z(deepest)) < 1e-6) there++
+    expect(there).toBe(1)
+    expect(deepest).toBe(n - 1)
+    // the last band is no wide cone: the ring before the back is close to it
+    const S = cavity.ring
+    let r = 0
+    for (let i = n - 1 - S; i < n - 1; i++) r = Math.max(r, Math.hypot(cavity.points[i * 3] - cavity.points[deepest * 3], cavity.points[i * 3 + 1] - cavity.points[deepest * 3 + 1]))
+    expect(r).toBeLessThan(0.15 * M.U)
+  })
+
   it('moves the teeth from where they fit by the set-back, either way', () => {
     const skin = skinOf(sheet())
     const front = (teethBack) => range(generateMouthParts(MARKERS, { mode: 'add', teethBack }, [skin]).find((p) => p.part === 'teethUpper').points, 2)[1]

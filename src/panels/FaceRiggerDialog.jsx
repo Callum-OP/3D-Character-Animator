@@ -1028,6 +1028,15 @@ function Dialog({ onClose }) {
                           <span className="face-field-label">Teeth size <b>{Math.round(mouth.teethSize * 100)}%</b></span>
                           <input type="range" min="0.5" max="1.8" step="0.05" value={mouth.teethSize} aria-label="Teeth size" onChange={(e) => setMouth({ teethSize: Number(e.target.value) })} />
                         </label>
+                        {[
+                          ['teethWidth', 'Teeth width', 0.5, 1.5, 'How wide the rows of teeth are, on top of the width they are fitted to (much wider, the back teeth can come through the cheeks).'],
+                          ['teethHeight', 'Teeth height', 0.4, 2, 'How tall the teeth are, on top of Teeth size.'],
+                        ].map(([key, name, lo, hi, tip]) => (
+                          <label key={key} className="face-field" title={tip}>
+                            <span className="face-field-label">{name} <b>{Math.round(mouth[key] * 100)}%</b></span>
+                            <input type="range" min={lo} max={hi} step="0.05" value={mouth[key]} aria-label={name} onChange={(e) => setMouth({ [key]: Number(e.target.value) })} />
+                          </label>
+                        ))}
                         {(mouth.teethStyle === 'canines' || mouth.teethStyle === 'fangs') && (
                           <label className="face-field" title="How far the pointed canines or fangs reach: shorter or longer.">
                             <span className="face-field-label">Canine length <b>{Math.round(mouth.canineLength * 100)}%</b></span>
@@ -1044,6 +1053,16 @@ function Dialog({ onClose }) {
                           <span className="face-field-label">Lower teeth tilt <b>{mouth.lowerTilt === 0 ? 'upright' : `${Math.abs(mouth.lowerTilt)}° ${mouth.lowerTilt > 0 ? 'forward' : 'back'}`}</b></span>
                           <input type="range" min="-40" max="40" step="1" value={mouth.lowerTilt} aria-label="Lower teeth tilt" onChange={(e) => setMouth({ lowerTilt: Number(e.target.value) })} />
                         </label>
+                        {mouth.parts.tongue && [
+                          ['tongueWidth', 'Tongue width', 0.5, 1.5, 'How wide the tongue is.'],
+                          ['tongueLength', 'Tongue length', 0.5, 1.5, 'How far back the tongue reaches (its tip stays where it is).'],
+                          ['tongueHeight', 'Tongue thickness', 0.4, 2.5, 'How thick the tongue is: thicker, it rises higher in the mouth.'],
+                        ].map(([key, name, lo, hi, tip]) => (
+                          <label key={key} className="face-field" title={tip}>
+                            <span className="face-field-label">{name} <b>{Math.round(mouth[key] * 100)}%</b></span>
+                            <input type="range" min={lo} max={hi} step="0.05" value={mouth[key]} aria-label={name} onChange={(e) => setMouth({ [key]: Number(e.target.value) })} />
+                          </label>
+                        ))}
                       </>
                     )}
                   </div>
