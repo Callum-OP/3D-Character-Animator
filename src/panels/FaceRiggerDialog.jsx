@@ -28,6 +28,12 @@ const LINKS = [
 const COLORS = { Centre: 0xffd24a, 'Left (+X)': 0x4aa8ff, 'Right (−X)': 0xff6a5a }
 const MIN_ZOOM = 0.3
 const MAX_ZOOM = 10
+// A dragged marker moves this much of the way the pointer goes (finer to place than 1:1), and less again with Shift held.
+const DRAG_SCALE = 0.6
+const FINE_DRAG_SCALE = 0.25
+// the middle line's colour, and how close (px) the pointer must be to grab it
+const AXIS_COLOR = 0xff9a3c
+const AXIS_GRAB_PX = 7
 
 export default function FaceRiggerDialog() {
   const open = useStore((s) => s.faceRiggerOpen)
@@ -44,6 +50,8 @@ function Dialog({ onClose }) {
   const three = useRef(null) // { renderer, scene, camera, group, previews, markers, lines, rings }
   const drag = useRef(null)
   const dragStart = useRef(null)
+  const foundAxis = useRef(0) // where the middle line was found (Reset puts it back)
+  const heldBox = useRef(null) // the view's box, held still while something is dragged
   const mkRef = useRef(null)
   const history = useRef(createHistory())
   const viewState = useRef({ zoom: 1, pan: new THREE.Vector3() })
@@ -110,6 +118,7 @@ function Dialog({ onClose }) {
       const saved = completeFaceMarkers(existing.markers) // rigs from before the lower-lid / corner markers
       const ax = (saved.eye_l[0] + saved.eye_r[0]) / 2
       setAxisX(ax)
+      foundAxis.current = ax
       detectedRef.current = saved
       commit(saved)
       return
@@ -124,6 +133,7 @@ function Dialog({ onClose }) {
       const found = autoFindFace(model, face, indices)
       if (!keepMeshes || !indices) setMeshIndices(found.meshIndices)
       setAxisX(found.axisX)
+      foundAxis.current = found.axisX
       const start = mirror ? enforceFaceMirror(found.markers, found.axisX) : found.markers
       detectedRef.current = start
       if (mkRef.current) history.current.push(mkRef.current)
@@ -331,6 +341,7 @@ function Dialog({ onClose }) {
   }, [testNames, testValue, markers, strength, dragging, previewVersion, problems.length, mouthVersion])
 
   function viewBox() {
+    if (heldBox.current) return heldBox.current
     const m = mkRef.current
     if (!m) return null
     const pts = Object.values(m)
@@ -409,6 +420,19 @@ function Dialog({ onClose }) {
         t.scene.add(t.lines)
       }
       setLinePoints(t.lines.geometry, pts)
+      // the middle line: mirroring is about it, and the nose, lips, chin and jaw markers sit on it
+      if (!t.axis) {
+        t.axis = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: AXIS_COLOR, depthTest: false, transparent: true, opacity: 0.85 }))
+        t.axis.renderOrder = 9
+        t.axis.frustumCulled = false
+        t.scene.add(t.axis)
+      }
+      const top = Math.max(m.brow_l[1], m.brow_r[1]) + 0.9 * U
+      const bottom = m.chin[1] - 0.6 * U
+      const front = Math.max(...FACE_MARKERS.map((l) => m[l.id][2])) + 0.1 * U
+      setLinePoints(t.axis.geometry, [axisX, bottom, front, axisX, top, front])
+      t.axis.visible = view === 'front'
+      t.axis.material.opacity = dragging && drag.current?.axis ? 1 : 0.85
       // the eye openings the eyelid shapes will close: should match the eyes in the front view
       if (!problems.length) {
         const meas = faceMeasures(m)
@@ -488,13 +512,19 @@ function Dialog({ onClose }) {
   function undo() {
     if (!mkRef.current) return
     const prev = history.current.undo(mkRef.current)
-    if (prev) commit(prev)
+    if (prev) {
+      commit(prev)
+      if (mirror) setAxisX(prev.nose[0]) // the middle markers sit on the line
+    }
     bump((n) => n + 1)
   }
   function redo() {
     if (!mkRef.current) return
     const next = history.current.redo(mkRef.current)
-    if (next) commit(next)
+    if (next) {
+      commit(next)
+      if (mirror) setAxisX(next.nose[0])
+    }
     bump((n) => n + 1)
   }
   useEffect(() => {
@@ -526,6 +556,36 @@ function Dialog({ onClose }) {
   function applyPoint(id, world) {
     const to = view === 'front' ? { x: world.x, y: world.y } : { z: world.z, y: world.y }
     commit(moveFaceMarker(mkRef.current, id, to, { mirror, axisX }))
+  }
+  // how far a drag has gone, scaled down so markers are easier to place exactly
+  function dragDelta(d, world, ev) {
+    return world.clone().sub(d.from).multiplyScalar(ev?.shiftKey ? FINE_DRAG_SCALE : DRAG_SCALE)
+  }
+  // Put the middle line at x: the middle markers move onto it and, with mirror on, the right side follows the left.
+  function placeAxis(base, x) {
+    setAxisX(x)
+    if (mirror) return enforceFaceMirror(base, x)
+    const out = { ...base }
+    for (const id of ['nose', 'lip_top', 'lip_bottom', 'chin', 'jaw']) if (out[id]) out[id] = [x, out[id][1], out[id][2]]
+    return out
+  }
+  function axisScreenX(r) {
+    const t = three.current
+    const p = new THREE.Vector3(axisX, mkRef.current.nose[1], mkRef.current.nose[2]).project(t.camera)
+    return ((p.x + 1) / 2) * r.width
+  }
+  function nudgeAxis(dx) {
+    if (!mkRef.current) return
+    history.current.push(mkRef.current)
+    commit(placeAxis(mkRef.current, axisX + dx))
+    bump((n) => n + 1)
+  }
+  function resetAxis() {
+    const m = mkRef.current
+    if (!m) return
+    history.current.push(m)
+    commit(placeAxis(m, foundAxis.current))
+    bump((n) => n + 1)
   }
   // where each marker is on the canvas, in px from its top-left
   function markerScreen(r) {
@@ -586,7 +646,10 @@ function Dialog({ onClose }) {
       return
     }
     const cur = selection()
-    if (best && cur.length > 1 && cur.includes(best)) {
+    if (!best && view === 'front' && Math.abs(axisScreenX(r) - px) <= AXIS_GRAB_PX) {
+      // the middle line: drag it sideways
+      drag.current = { axis: true, from: world.clone(), startAxis: axisX, start: mkRef.current }
+    } else if (best && cur.length > 1 && cur.includes(best)) {
       // move the whole selection by how far the pointer goes; the grabbed marker leads (it wins a mirrored pair)
       drag.current = { group: [best, ...cur.filter((x) => x !== best)], from: world.clone(), start: mkRef.current }
       setSelected(best)
@@ -594,14 +657,29 @@ function Dialog({ onClose }) {
       const id = best || selected
       setPicked([])
       setSelected(id)
-      drag.current = { id }
-      applyPoint(id, world)
+      // a click off the markers puts the selected one there; grabbing a marker does not make it jump to the pointer
+      if (!best) applyPoint(id, world)
+      drag.current = { group: [id], from: world.clone(), start: mkRef.current }
     }
     dragStart.current = mkRef.current
+    // the view frames the markers: hold it still while they move, or it slides under the pointer
+    heldBox.current = viewBox()
     setDragging(true)
   }
-  function moveGroup(g, world) {
-    const d = world.clone().sub(g.from)
+  // Let the view follow the markers again without jumping: the pan makes up the difference.
+  function releaseView() {
+    const held = heldBox.current
+    if (!held) return
+    heldBox.current = null
+    const now = viewBox()
+    if (!now) return
+    const mid = (b) => new THREE.Vector3(...[0, 1, 2].map((k) => (b.min[k] + b.max[k]) / 2))
+    viewState.current.pan.add(mid(held).sub(mid(now)))
+    const size = (b) => Math.max(b.max[1] - b.min[1], (b.max[0] - b.min[0]) * 0.9, 1e-4)
+    viewState.current.zoom *= size(now) / size(held)
+  }
+  function moveGroup(g, world, ev) {
+    const d = dragDelta(g, world, ev)
     let out = g.start
     const done = new Set()
     for (const id of g.group) {
@@ -630,8 +708,12 @@ function Dialog({ onClose }) {
       setBox({ x0: d.x0, y0: d.y0, x1: ev.clientX - d.r.left, y1: ev.clientY - d.r.top })
       return
     }
-    if (d.group) return moveGroup(d, toWorld(ev).world)
-    applyPoint(d.id, toWorld(ev).world)
+    if (d.axis) {
+      const dx = dragDelta(d, toWorld(ev).world, ev).x
+      commit(placeAxis(d.start, d.startAxis + dx))
+      return
+    }
+    if (d.group) return moveGroup(d, toWorld(ev).world, ev)
   }
   function onPointerUp(ev) {
     const d = drag.current
@@ -658,6 +740,7 @@ function Dialog({ onClose }) {
     if (d && !d.pan && dragStart.current && dragStart.current !== mkRef.current) {
       history.current.push(dragStart.current)
     }
+    releaseView()
     dragStart.current = null
     setDragging(false)
     bump((n) => n + 1)
@@ -848,6 +931,11 @@ function Dialog({ onClose }) {
                         <button className="btn secondary" title="Redo (Ctrl+Shift+Z)" onClick={redo} disabled={!h.canRedo()}>Redo</button>
                       </div>
                       <label className="autorig-check"><input type="checkbox" checked={mirror} onChange={(e) => onToggleMirror(e.target.checked)} /> Mirror left ↔ right</label>
+                      <div className="autorig-seg" title="The orange middle line: drag it in the front view, or nudge it here, if the face is off centre">
+                        <button className="btn secondary" title="Move the middle line left" onClick={() => nudgeAxis(-0.02 * Math.abs(mkRef.current ? mkRef.current.eye_l[0] - mkRef.current.eye_r[0] : 0))} disabled={!markers}>◀ Middle</button>
+                        <button className="btn secondary" title="Put the middle line back where it was found" onClick={resetAxis} disabled={!markers}>Reset</button>
+                        <button className="btn secondary" title="Move the middle line right" onClick={() => nudgeAxis(0.02 * Math.abs(mkRef.current ? mkRef.current.eye_l[0] - mkRef.current.eye_r[0] : 0))} disabled={!markers}>Middle ▶</button>
+                      </div>
                     </div>
                     <canvas
                       ref={canvasRef}
@@ -870,7 +958,7 @@ function Dialog({ onClose }) {
                     )}
                     {!meshIndices.length && <div className="autorig-empty">Tick the face mesh above</div>}
                     <div className="autorig-hint">
-                      Wheel: zoom · right/middle-drag: pan · Shift/Ctrl+drag: select several · Ctrl+Z: undo · blue rings: the eye openings the blink closes{view === 'side' ? ' · set the jaw hinge just in front of the ear' : ''}
+                      Wheel: zoom · right/middle-drag: pan · Shift/Ctrl+drag: select several · hold Shift while dragging: finer · orange line: the face's middle (drag it if the face is off centre) · Ctrl+Z: undo · blue rings: the eye openings the blink closes{view === 'side' ? ' · set the jaw hinge just in front of the ear' : ''}
                     </div>
                   </div>
                   <div className="autorig-side">
