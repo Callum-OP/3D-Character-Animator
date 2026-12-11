@@ -1034,9 +1034,15 @@ function Dialog({ onClose }) {
                             <input type="range" min="0" max="3" step="0.05" value={mouth.canineLength} aria-label="Canine length" onChange={(e) => setMouth({ canineLength: Number(e.target.value) })} />
                           </label>
                         )}
-                        <label className="face-field" title="Move the teeth forward or back from where they fit behind the lips (far forward, they can come through the lips).">
-                          <span className="face-field-label">Teeth position <b>{mouth.teethBack === 0 ? 'as fitted' : `${Math.round(Math.abs(mouth.teethBack) * 10) / 10} ${mouth.teethBack < 0 ? 'forward' : 'back'}`}</b></span>
-                          <input type="range" min="-3" max="3" step="0.1" value={-mouth.teethBack} aria-label="Teeth position (forward or back)" onChange={(e) => setMouth({ teethBack: -Number(e.target.value) || 0 })} />
+                        {[['teethBack', 'Upper teeth'], ['lowerTeethBack', 'Lower teeth']].map(([key, name]) => (
+                          <label key={key} className="face-field" title={`Move the ${name.toLowerCase()} forward or back from where they fit behind the lips, for a jaw set back or forward (far forward, they can come through the lips).`}>
+                            <span className="face-field-label">{name} position <b>{mouth[key] === 0 ? 'as fitted' : `${Math.round(Math.abs(mouth[key]) * 10) / 10} ${mouth[key] < 0 ? 'forward' : 'back'}`}</b></span>
+                            <input type="range" min="-3" max="3" step="0.1" value={-mouth[key]} aria-label={`${name} position (forward or back)`} onChange={(e) => setMouth({ [key]: -Number(e.target.value) || 0 })} />
+                          </label>
+                        ))}
+                        <label className="face-field" title="Lean the lower teeth to match the jaw: forward tips their biting edge forward and their roots back (for a chin that slopes back, where the roots would come through the skin). Each tooth leans about its middle, so they stay at the same height.">
+                          <span className="face-field-label">Lower teeth tilt <b>{mouth.lowerTilt === 0 ? 'upright' : `${Math.abs(mouth.lowerTilt)}° ${mouth.lowerTilt > 0 ? 'forward' : 'back'}`}</b></span>
+                          <input type="range" min="-40" max="40" step="1" value={mouth.lowerTilt} aria-label="Lower teeth tilt" onChange={(e) => setMouth({ lowerTilt: Number(e.target.value) })} />
                         </label>
                       </>
                     )}

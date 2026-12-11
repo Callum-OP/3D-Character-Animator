@@ -41,8 +41,10 @@ export const DEFAULT_MOUTH = {
   depth: 1, // how far back the cavity and the tongue go
   teethSize: 1,
   teethStyle: 'realistic',
-  teethBack: 0, // moves the teeth from where they fit (in U × 0.1): positive further back, negative forward
+  teethBack: 0, // moves the upper teeth from where they fit (in U × 0.1): positive further back, negative forward
   canineLength: 1, // how far pointed canines and fangs reach (× their usual length)
+  lowerTeethBack: 0, // as teethBack, for the lower teeth (teethBack: the upper)
+  lowerTilt: 0, // degrees the lower teeth lean: positive, their biting edge forward
   openLips: true, // lips that are one joined surface are cut apart along the lip line, so they can open
 }
 
@@ -65,6 +67,9 @@ export function normalizeMouthSpec(m) {
     teethStyle: TEETH_STYLES.some(([k]) => k === m?.teethStyle) ? m.teethStyle : d.teethStyle,
     teethBack: clampNum(m?.teethBack, -3, 3, d.teethBack),
     canineLength: clampNum(m?.canineLength, 0, 3, d.canineLength),
+    // rigs saved before the rows had their own settings moved both by teethBack
+    lowerTeethBack: clampNum(m?.lowerTeethBack, -3, 3, clampNum(m?.teethBack, -3, 3, d.lowerTeethBack)),
+    lowerTilt: clampNum(m?.lowerTilt, -40, 40, d.lowerTilt),
     openLips: m?.openLips !== undefined ? !!m.openLips : d.openLips,
   }
 }
@@ -228,7 +233,24 @@ function teethArch(F, m, upper, narrow = 1) {
   const top = F.mouthY + (upper ? -0.015 : -0.035) * F.U // the upper teeth show under the upper lip as it opens
   // a tooth's height at a: the front teeth are the biggest
   const height = (a) => (upper ? 0.12 : 0.09) * F.U * m.teethSize * (1 - 0.4 * (Math.abs(a) / ARCH_MAX))
-  return { at, inward, top, height, th: 0.07 * F.U * m.teethSize }
+  const th = 0.07 * F.U * m.teethSize
+  // The point of a tooth `t` in from its front at height y, on the arch at (x, z) with inward normal (nx, nz), of
+  // height h. The lower row leans by m.lowerTilt (degrees; positive: the biting edge forward, the root back), each tooth
+  // about its own middle, so the teeth stay at the same height (a chin sloping back no longer has the roots
+  // coming through it).
+  const tilt = upper ? 0 : (m.lowerTilt * Math.PI) / 180
+  const cos = Math.cos(tilt)
+  const sin = Math.sin(tilt)
+  const e = upper ? -1 : 1 // towards the biting edge
+  const place = (x, z, nx, nz, y, t, h) => {
+    const yMid = top - (e * h) / 2
+    const dy = (y - yMid) * e
+    const dn = t - th / 2
+    const n2 = dn * cos - dy * sin + th / 2
+    const y2 = yMid + e * (dy * cos + dn * sin)
+    return [x + nx * n2, y2, z + nz * n2]
+  }
+  return { at, inward, top, height, th, place }
 }
 
 // One box per tooth along the arch.
@@ -257,10 +279,10 @@ function teethPart(F, m, upper, narrow = 1) {
     const nz = -ux / len // into the mouth
     const yA = upper ? top : top - h
     const yB = upper ? top + h : top
+    const P = (q, y, t) => A.place(q[0], q[1], nx, nz, y, t, h)
     const corners = [
-      [p0[0], yA, p0[1]], [p1[0], yA, p1[1]], [p1[0], yB, p1[1]], [p0[0], yB, p0[1]],
-      [p0[0] + nx * th, yA, p0[1] + nz * th], [p1[0] + nx * th, yA, p1[1] + nz * th],
-      [p1[0] + nx * th, yB, p1[1] + nz * th], [p0[0] + nx * th, yB, p0[1] + nz * th],
+      P(p0, yA, 0), P(p1, yA, 0), P(p1, yB, 0), P(p0, yB, 0),
+      P(p0, yA, th), P(p1, yA, th), P(p1, yB, th), P(p0, yB, th),
     ]
     // the front face points out of the mouth; the rest wrap round
     const faces = [[0, 1, 2, 3], [5, 4, 7, 6], [4, 0, 3, 7], [1, 5, 6, 2], [3, 2, 6, 7], [4, 5, 1, 0]]
@@ -311,9 +333,10 @@ function teethBandPart(F, m, upper, narrow = 1) {
     // the band gets a little thinner towards its biting edge, so it reads as teeth rather than a block, and thin at the
     // tip of a canine or fang (its full thickness there showed as a flat end)
     const tEdge = 0.75 * th * (1 - 0.85 * Math.min(1, bump / (0.06 * F.U * m.teethSize)))
+    const P = (y, t) => A.place(x, z, nx, nz, y, t, h)
     st.push({
-      fe: [x, edge, z], fr: [x, root, z],
-      be: [x + nx * tEdge, edge, z + nz * tEdge], br: [x + nx * th, root, z + nz * th],
+      fe: P(edge, 0), fr: P(root, 0),
+      be: P(edge, tEdge), br: P(root, th),
       t: [-nz, 0, nx], // along the arch
     })
   }
@@ -690,11 +713,9 @@ export function generateMouthParts(markers, rawMouth, skin = null) {
   }
   // then the user's own setting moves them from there either way (forward, they can come through the lips: theirs
   // to judge)
-  if (m.teethBack) {
-    for (const p of out) {
-      if (!p.part.startsWith('teeth')) continue
-      for (let i = 2; i < p.points.length; i += 3) p.points[i] -= 0.1 * m.teethBack * F.U
-    }
+  for (const p of out) {
+    const back = p.part === 'teethUpper' ? m.teethBack : p.part === 'teethLower' ? m.lowerTeethBack : 0
+    if (back) for (let i = 2; i < p.points.length; i += 3) p.points[i] -= 0.1 * back * F.U
   }
   return out
 }

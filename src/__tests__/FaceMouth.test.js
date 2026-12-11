@@ -191,6 +191,48 @@ describe('The generated mouth: parts', () => {
     expect(front(0) - front(1)).toBeCloseTo(0.1 * M.U, 5)
   })
 
+  it('moves the lower teeth on their own, and takes both from an older single set-back', () => {
+    const skin = skinOf(sheet())
+    const fronts = (spec) => {
+      const ps = generateMouthParts(MARKERS, { mode: 'add', ...spec }, [skin])
+      return ['teethUpper', 'teethLower'].map((k) => range(ps.find((p) => p.part === k).points, 2)[1])
+    }
+    const [u0, l0] = fronts({})
+    const [u1, l1] = fronts({ lowerTeethBack: -1 })
+    expect(u1).toBeCloseTo(u0, 6)
+    expect(l1 - l0).toBeCloseTo(0.1 * M.U, 5)
+    expect(normalizeMouthSpec({ teethBack: 1.5 }).lowerTeethBack).toBe(1.5)
+    expect(normalizeMouthSpec({ teethBack: 1.5, lowerTeethBack: -1 }).lowerTeethBack).toBe(-1)
+  })
+
+  it('leans the lower teeth about their middle: the biting edge forward, the roots back, the same height', () => {
+    for (const teethStyle of ['realistic', 'simple']) {
+      const lower = (lowerTilt) => generateMouthParts(MARKERS, { mode: 'add', teethStyle, lowerTilt }).find((p) => p.part === 'teethLower').points
+      const upright = lower(0)
+      const leant = lower(20)
+      // the front teeth (near the middle): the front of their top half further forward than before, of their bottom
+      // half further back
+      const mid = (pts) => (range(pts, 1)[0] + range(pts, 1)[1]) / 2
+      const front = (pts, top) => {
+        const y0 = mid(upright)
+        let z = -Infinity
+        for (let i = 0; i < pts.length / 3; i++) {
+          if (Math.abs(pts[i * 3] - M.cx) > 0.06 || pts[i * 3 + 1] > y0 !== top) continue
+          z = Math.max(z, pts[i * 3 + 2])
+        }
+        return z
+      }
+      expect(front(leant, true)).toBeGreaterThan(front(upright, true) + 0.005)
+      expect(front(leant, false)).toBeLessThan(front(upright, false) - 0.005)
+      // the same height: the middle of the row stays where it was
+      expect(mid(leant)).toBeCloseTo(mid(upright), 2)
+      expect(mirrored(leant)).toBe(true)
+      // the upper row does not lean
+      const up = (lowerTilt) => generateMouthParts(MARKERS, { mode: 'add', teethStyle, lowerTilt }).find((p) => p.part === 'teethUpper').points
+      expect(Array.from(up(20))).toEqual(Array.from(up(0)))
+    }
+  })
+
   it('leaves out parts that are switched off, and makes none when kept as it is', () => {
     expect(generateMouthParts(MARKERS, { mode: 'add', parts: { tongue: false, teethUpper: false } }).map((p) => p.part)).toEqual(['cavity', 'teethLower'])
     expect(generateMouthParts(MARKERS, { mode: 'keep' })).toEqual([])
