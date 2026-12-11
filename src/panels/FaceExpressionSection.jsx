@@ -1,7 +1,7 @@
-import { useState } from 'react'
+import { useState, useRef } from 'react'
 import { useStore } from '../store.js'
 import { FACE_PRESETS } from '../three/faceExpressions.js'
-import { applyFaceEntry, describeFaceKeys, saveCurrentFace } from '../three/faceActions.js'
+import { applyFaceEntry, describeFaceKeys, saveCurrentFace, faceSnapshot, setGazeLive, commitGaze, readGaze } from '../three/faceActions.js'
 import FaceThumb from './FaceThumb.jsx'
 import { FxButtons, FxCheck } from './FxCards.jsx'
 
@@ -62,6 +62,7 @@ export default function FaceExpressionSection({ onMessage }) {
           <FxCheck checked={add} onChange={setAdd} title="Layer the expression on top of the face's current shape keys instead of replacing them">
             Add on top of the current face
           </FxCheck>
+          <LookPad target={target} onMessage={onMessage} />
         </>
       )}
       <FxButtons wide>
@@ -88,5 +89,76 @@ export function FaceTargetPicker() {
         <option value="bones">Face bones</option>
       </select>
     </label>
+  )
+}
+
+// Where the eyes look: drag the dot (as you look at the character's face: to the right is their left). It only moves
+// the eyes, and expressions keep it. Double-click: straight ahead. One undo step per drag.
+function LookPad({ target, onMessage }) {
+  useStore((s) => s.shapeKeyVersion) // follows undo / other changes to the face
+  const ref = useRef(null)
+  const drag = useRef(null)
+  const [live, setLive] = useState(null)
+  const shown = live || readGaze(target)
+  const at = (ev) => {
+    const r = ref.current.getBoundingClientRect()
+    let x = ((ev.clientX - r.left) / r.width) * 2 - 1
+    let y = -(((ev.clientY - r.top) / r.height) * 2 - 1)
+    const l = Math.hypot(x, y)
+    if (l > 1) { x /= l; y /= l }
+    return { x, y }
+  }
+  const look = (g) => {
+    try {
+      setGazeLive(g.x, g.y, target)
+      setLive(g)
+    } catch (e) {
+      onMessage?.(e.message || String(e))
+      drag.current = null
+    }
+  }
+  const onDown = (ev) => {
+    if (ev.button !== 0) return
+    ref.current.setPointerCapture(ev.pointerId)
+    drag.current = faceSnapshot()
+    look(at(ev))
+  }
+  const onMove = (ev) => { if (drag.current) look(at(ev)) }
+  const onUp = () => {
+    if (!drag.current) return
+    commitGaze(drag.current, () => useStore.getState().bumpShapeKeyVersion?.())
+    drag.current = null
+    setLive(null)
+    useStore.getState().bumpShapeKeyVersion?.()
+  }
+  const centre = () => {
+    const before = faceSnapshot()
+    look({ x: 0, y: 0 })
+    commitGaze(before, () => useStore.getState().bumpShapeKeyVersion?.())
+    setLive(null)
+    useStore.getState().bumpShapeKeyVersion?.()
+  }
+  return (
+    <div className="face-look">
+      <div
+        ref={ref}
+        className="face-look-pad"
+        role="slider"
+        aria-label="Where the eyes look"
+        title="Drag to aim the eyes (right = the character's left, as you face them). Double-click: look ahead."
+        onPointerDown={onDown}
+        onPointerMove={onMove}
+        onPointerUp={onUp}
+        onPointerCancel={onUp}
+        onDoubleClick={centre}
+      >
+        <span className="face-look-dot" style={{ left: `${50 + 50 * Math.max(-1, Math.min(1, shown.x))}%`, top: `${50 - 50 * Math.max(-1, Math.min(1, shown.y))}%` }} />
+      </div>
+      <div className="face-look-side">
+        <b>Eyes</b>
+        <span>Drag to look around</span>
+        <button className="btn secondary" onClick={centre}>Look ahead</button>
+      </div>
+    </div>
   )
 }

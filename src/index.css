@@ -3914,6 +3914,14 @@ body {
 .face-quick { display: grid; grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); gap: 6px; margin: 6px 0; }
 .face-quick-btn { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 4px; border: 1px solid var(--panel-border); border-radius: 7px; background: none; color: inherit; font: inherit; font-size: calc(11px * var(--ui-text, 1)); cursor: pointer; }
 .face-quick-btn:hover { background: rgba(127, 127, 127, 0.12); }
+/* the look pad: drag the dot to aim both eyes (as you look at the character: right = their left) */
+.face-look { display: flex; align-items: center; gap: 10px; margin: 6px 0; }
+.face-look-pad { position: relative; width: 96px; height: 96px; flex: none; border: 1px solid var(--panel-border); border-radius: 50%; background: radial-gradient(circle, rgba(127, 127, 127, 0.16), rgba(127, 127, 127, 0.04) 70%); cursor: crosshair; touch-action: none; }
+.face-look-pad::before, .face-look-pad::after { content: ''; position: absolute; background: rgba(127, 127, 127, 0.25); pointer-events: none; }
+.face-look-pad::before { left: 50%; top: 8px; bottom: 8px; width: 1px; }
+.face-look-pad::after { top: 50%; left: 8px; right: 8px; height: 1px; }
+.face-look-dot { position: absolute; width: 16px; height: 16px; margin: -8px 0 0 -8px; border-radius: 50%; background: var(--accent, #e8505b); box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.35); pointer-events: none; }
+.face-look-side { display: flex; flex-direction: column; gap: 4px; font-size: calc(11px * var(--ui-text, 1)); opacity: 0.85; }
 .face-quick-btn .face-thumb { width: 44px; }
 .face-status { font-size: calc(12px * var(--ui-text, 1)); opacity: 0.8; margin: 4px 0; }
 .pl-face-preview { display: flex; align-items: center; justify-content: center; }

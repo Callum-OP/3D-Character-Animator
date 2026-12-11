@@ -508,7 +508,7 @@ function Card({ entry, rendered, onApply, onDelete, onRename, onPreview, onMenu,
     <div className="pl-card" ref={ref} onMouseEnter={() => onPreview?.(entry)} onFocus={() => onPreview?.(entry)} onContextMenu={(e) => onMenu?.(e, entry)}>
       <button className="pl-card-main" onClick={() => onApply(entry)} title={`Apply “${entry.name}”`}>
         {entry.kind === 'face'
-          ? <FaceThumb values={entry.data?.values} className="face-thumb pl-thumb" />
+          ? <FaceThumb values={entry.data?.values} eyesOnly={entry.data?.layer === 'eyes'} className="face-thumb pl-thumb" />
           : <Thumb thumb={thumb} image={image} animation={entry.kind === 'animation'} hand={entry.kind === 'hand'} />}
         {editing ? (
           <input
@@ -859,7 +859,7 @@ export default function PoseLibrary({ onOpenPoseFinder }) {
 
       {tab === 'face' ? (
         <div className="pl-preview pl-face-preview" aria-label="Expression preview">
-          <FaceThumb values={previewEntry?.data?.values} />
+          <FaceThumb values={previewEntry?.data?.values} eyesOnly={previewEntry?.data?.layer === 'eyes'} />
         </div>
       ) : (
       <PosePreview

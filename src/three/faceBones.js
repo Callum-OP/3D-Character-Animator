@@ -18,6 +18,8 @@ const quatFromTurn = (t, out = new THREE.Quaternion()) => {
   return out.setFromAxisAngle(new THREE.Vector3(t[0] / a, t[1] / a, t[2] / a), a)
 }
 
+const EYE_BONES = ['Face_Eye_L', 'Face_Eye_R'].map((n) => FACE_BONE_NAMES.indexOf(n)).filter((k) => k >= 0)
+
 function uniqueBoneName(base, used) {
   let name = base
   let n = 2
@@ -27,7 +29,7 @@ function uniqueBoneName(base, used) {
 }
 
 // mesh rows: [{ mesh, meshIndex, points, index, role }], all skinned. `toFace` = world → face space.
-export function addFaceBones(model, head, meshes, { markers, toFace, strength, eyePivots: sharedPivots = null }) {
+export function addFaceBones(model, head, meshes, { markers, toFace, strength, eyePivots: sharedPivots = null, eyes = true }) {
   const K = FACE_BONES.length
   const info = { sealedMouth: [], innerParts: 0, eyeParts: 0 }
   // weights first: they also say where the eyeballs are
@@ -39,6 +41,8 @@ export function addFaceBones(model, head, meshes, { markers, toFace, strength, e
     info.innerParts += i.innerParts
     info.eyeParts += i.eyeParts
     if (i.eyeParts && !eyePivots) eyePivots = res.eyePivots
+    // eyes that don't turn: the eye bones are made (a rig keeps one layout) but hold nothing
+    if (!eyes) for (const k of EYE_BONES) for (let v = k; v < res.weights.length; v += K) res.weights[v] = 0
     return { ...row, weights: res.weights }
   })
   const layout = faceBoneLayout(markers, eyePivots)

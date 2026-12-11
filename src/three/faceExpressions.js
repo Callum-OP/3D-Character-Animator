@@ -277,6 +277,8 @@ export const FACE_PRESETS = [
   { id: 'kiss', name: 'Kiss', category: 'Other', values: { mouthPucker: 1, ...both('eyeBlink', 0.6) }, whole: { ou: 0.8 } },
   { id: 'puffed', name: 'Puffed cheeks', category: 'Other', values: { cheekPuff: 1, mouthPucker: 0.25 } },
   { id: 'bored', name: 'Bored', category: 'Other', values: { ...both('eyeBlink', 0.4), mouthRight: 0.2, ...both('mouthFrown', 0.2), jawOpen: 0.03 }, whole: { relaxed: 0.5 } },
+  // the eyes rolled up and aside (an expression that sets where the eyes look itself), with Sad's brows and Disgust's mouth
+  { id: 'eye-roll', name: 'Eye roll', category: 'Other', values: { ...gazeValues(0.25, 1), browInnerUp: 0.85, ...both('noseSneer', 0.9), mouthUpperUpLeft: 0.7, mouthUpperUpRight: 0.45, ...both('mouthFrown', 0.3), cheekSquintLeft: 0.35 } },
 
   // Mouth shapes for talking (visemes).
   { id: 'v-a', name: 'A (ah)', category: 'Speech', values: { jawOpen: 0.6, ...both('mouthLowerDown', 0.2) }, whole: { aa: 1 } },
@@ -288,6 +290,56 @@ export const FACE_PRESETS = [
   { id: 'v-fv', name: 'F V', category: 'Speech', values: { jawOpen: 0.08, mouthRollLower: 0.6, ...both('mouthUpperUp', 0.2) } },
 ]
 
+// ---- Where the eyes look ---------------------------------------------------------------------------------------
+// The eyes are a layer of their own: an eye pose changes only where they look, and an expression leaves that alone
+// (unless it sets the eyes itself), so a face and a look combine.
+export const GAZE_NAMES = ['eyeLookUpLeft', 'eyeLookDownLeft', 'eyeLookInLeft', 'eyeLookOutLeft', 'eyeLookUpRight', 'eyeLookDownRight', 'eyeLookInRight', 'eyeLookOutRight']
+// A canonical name (or a shape key's name) that is where an eye looks.
+export function isGazeName(name) {
+  const c = /^eyeLook/.test(name) ? name : canonicalShapeName(name)
+  return !!c && /^eyeLook(Up|Down|In|Out)/.test(c)
+}
+// Both eyes looking at x (-1 their right … +1 their left) and y (-1 down … +1 up): eyeLook values. To their left the
+// left eye turns out and the right eye in.
+export function gazeValues(x, y) {
+  const cx = Math.max(-1, Math.min(1, Number(x) || 0))
+  const cy = Math.max(-1, Math.min(1, Number(y) || 0))
+  const r = (v) => Math.round(v * 1000) / 1000
+  const out = {}
+  const put = (k, v) => { if (v > 0.001) out[k] = r(v) }
+  put('eyeLookOutLeft', Math.max(0, cx))
+  put('eyeLookInLeft', Math.max(0, -cx))
+  put('eyeLookInRight', Math.max(0, cx))
+  put('eyeLookOutRight', Math.max(0, -cx))
+  for (const S of ['Left', 'Right']) {
+    put(`eyeLookUp${S}`, Math.max(0, cy))
+    put(`eyeLookDown${S}`, Math.max(0, -cy))
+  }
+  return out
+}
+// The other way round: where eyeLook values point both eyes, on average.
+export function gazeOf(values = {}) {
+  const v = (k) => Number(values[k]) || 0
+  const x = (v('eyeLookOutLeft') - v('eyeLookInLeft') + v('eyeLookInRight') - v('eyeLookOutRight')) / 2
+  const y = (v('eyeLookUpLeft') - v('eyeLookDownLeft') + v('eyeLookUpRight') - v('eyeLookDownRight')) / 2
+  return { x, y }
+}
+const D = Math.SQRT1_2
+FACE_PRESETS.push(
+  { id: 'eyes-ahead', name: 'Look ahead', category: 'Eyes', layer: 'eyes', values: {} },
+  { id: 'eyes-left', name: 'Look left', category: 'Eyes', layer: 'eyes', values: gazeValues(1, 0) },
+  { id: 'eyes-right', name: 'Look right', category: 'Eyes', layer: 'eyes', values: gazeValues(-1, 0) },
+  { id: 'eyes-up', name: 'Look up', category: 'Eyes', layer: 'eyes', values: gazeValues(0, 1) },
+  { id: 'eyes-down', name: 'Look down', category: 'Eyes', layer: 'eyes', values: gazeValues(0, -1) },
+  { id: 'eyes-up-left', name: 'Look up left', category: 'Eyes', layer: 'eyes', values: gazeValues(D, D) },
+  { id: 'eyes-up-right', name: 'Look up right', category: 'Eyes', layer: 'eyes', values: gazeValues(-D, D) },
+  { id: 'eyes-down-left', name: 'Look down left', category: 'Eyes', layer: 'eyes', values: gazeValues(D, -D) },
+  { id: 'eyes-down-right', name: 'Look down right', category: 'Eyes', layer: 'eyes', values: gazeValues(-D, -D) },
+  { id: 'eyes-side-left', name: 'Glance left', category: 'Eyes', layer: 'eyes', values: gazeValues(0.5, 0) },
+  { id: 'eyes-side-right', name: 'Glance right', category: 'Eyes', layer: 'eyes', values: gazeValues(-0.5, 0) },
+  { id: 'eyes-cross', name: 'Cross-eyed', category: 'Eyes', layer: 'eyes', values: { eyeLookInLeft: 1, eyeLookInRight: 1 } },
+)
+
 export const FACE_PRESET_CATEGORIES = [...new Set(FACE_PRESETS.map((p) => p.category))]
 
 // A preset as a Pose Library entry.
@@ -298,7 +350,7 @@ export function facePresetEntries() {
     kind: 'face',
     name: p.name,
     category: p.category,
-    data: { values: p.values, whole: p.whole || null },
+    data: { values: p.values, whole: p.whole || null, ...(p.layer ? { layer: p.layer } : {}) },
   }))
 }
 
@@ -320,8 +372,14 @@ export function faceThumbShape(values = {}) {
   const R = side('Right')
   const jaw = v('jawOpen')
   const pucker = Math.max(v('mouthPucker'), v('mouthFunnel'))
+  // where each eye looks, as the viewer sees it: x + = to the viewer's right (the character's left), y + = up
+  const look = (S) => ({
+    x: S === 'Left' ? v('eyeLookOutLeft') - v('eyeLookInLeft') : v('eyeLookInRight') - v('eyeLookOutRight'),
+    y: v(`eyeLookUp${S}`) - v(`eyeLookDown${S}`),
+  })
   return {
     eyes: { L: L.open, R: R.open },
+    gaze: { L: look('Left'), R: look('Right') },
     brows: { L: { lift: L.browLift, tilt: L.browTilt }, R: { lift: R.browLift, tilt: R.browTilt } },
     mouth: {
       smileL: L.smile,

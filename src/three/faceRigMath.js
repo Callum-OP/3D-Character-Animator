@@ -822,6 +822,72 @@ function tipDepth(points, along) {
 // Which vertices are eyeballs (they turn to look, and nothing else moves them): every vertex of a mesh marked as eyes,
 // or, inside a face mesh, whole islands sitting in an eye socket. Returns { part: Int8Array (-1 none, 0 left, 1 right)
 // or null, pivots: { l, r } } where a pivot is the eyeball's centre (from the eyeball itself when it is a whole ball).
+// True when the vertices make a whole ball no bigger than radius `most`: about as deep as wide and tall, and evenly
+// round its middle (a sphere scores about 0.1, an eyeball with its cornea about 0.17; a lid or a brow far more).
+function ballPiece(points, verts, most) {
+  if (verts.length < 24) return false
+  const lo = [Infinity, Infinity, Infinity]
+  const hi = [-Infinity, -Infinity, -Infinity]
+  for (const i of verts) {
+    for (let k = 0; k < 3; k++) {
+      lo[k] = Math.min(lo[k], points[i * 3 + k])
+      hi[k] = Math.max(hi[k], points[i * 3 + k])
+    }
+  }
+  const ext = [0, 1, 2].map((k) => hi[k] - lo[k])
+  const big = Math.max(...ext)
+  if (big > 2 * most || Math.min(...ext) < 0.6 * big) return false
+  const c = [0, 1, 2].map((k) => (lo[k] + hi[k]) / 2)
+  let sum = 0
+  let sum2 = 0
+  for (const i of verts) {
+    const d = Math.hypot(points[i * 3] - c[0], points[i * 3 + 1] - c[1], points[i * 3 + 2] - c[2])
+    sum += d
+    sum2 += d * d
+  }
+  const mean = sum / verts.length
+  return mean > 0 && Math.sqrt(Math.max(0, sum2 / verts.length - mean * mean)) / mean < 0.23
+}
+
+// The eyeballs inside a face mesh made as loose pieces of their own: on each side, the ball-shaped piece nearest that
+// eye's marker (within 0.6 of the eye gap, and 0.15…0.7 of the gap across). Both sides or none: { points (for
+// refineMarkersFromParts as an 'eye' part), verts (a Set of the mesh's vertices in them) }, or null.
+export function eyeballIslands(points, index, markers) {
+  if (!index?.length) return null
+  const M = faceMeasures(markers)
+  const isl = meshIslands(points, index)
+  const pieces = new Map()
+  for (let i = 0; i < points.length / 3; i++) {
+    let p = pieces.get(isl[i])
+    if (!p) pieces.set(isl[i], (p = { verts: [], sum: [0, 0, 0] }))
+    p.verts.push(i)
+    for (let k = 0; k < 3; k++) p.sum[k] += points[i * 3 + k]
+  }
+  const best = {}
+  for (const p of pieces.values()) {
+    if (p.verts.length < 24 || p.verts.length > 0.25 * (points.length / 3)) continue
+    const c = p.sum.map((v) => v / p.verts.length)
+    for (const s of ['l', 'r']) {
+      const e = markers[`eye_${s}`]
+      const d = Math.hypot(c[0] - e[0], c[1] - e[1])
+      if (d > 0.6 * M.U || (c[0] > M.cx) !== (e[0] > M.cx)) continue
+      let lo = Infinity
+      let hi = -Infinity
+      for (const i of p.verts) {
+        lo = Math.min(lo, points[i * 3])
+        hi = Math.max(hi, points[i * 3])
+      }
+      if (hi - lo < 0.15 * M.U || hi - lo > 0.7 * M.U || !ballPiece(points, p.verts, 0.35 * M.U)) continue
+      if (!best[s] || d < best[s].d) best[s] = { d, verts: p.verts }
+    }
+  }
+  if (!best.l || !best.r) return null
+  const verts = [...best.l.verts, ...best.r.verts]
+  const out = new Float32Array(verts.length * 3)
+  verts.forEach((i, k) => out.set(points.subarray(i * 3, i * 3 + 3), k * 3))
+  return { points: out, verts: new Set(verts) }
+}
+
 export function eyeballParts(points, index, markers, M = faceMeasures(markers), { wholeMesh = false, island = null } = {}) {
   const n = points.length / 3
   const part = new Int8Array(n).fill(-1)
@@ -841,14 +907,19 @@ export function eyeballParts(points, index, markers, M = faceMeasures(markers), 
       const c = s.sum.map((v) => v / s.count)
       for (const [side, e] of [[0, M.eyes.l], [1, M.eyes.r]]) {
         const r = e.r
-        if (Math.hypot(c[0] - e.ball[0], c[1] - e.ball[1], c[2] - e.ball[2]) > 0.6 * r) continue
-        const inside = s.verts.every((i) => Math.hypot(points[i * 3] - e.ball[0], points[i * 3 + 1] - e.ball[1], points[i * 3 + 2] - e.ball[2]) <= 1.25 * r)
-        if (inside) for (const i of s.verts) part[i] = side
+        const off = Math.hypot(c[0] - e.ball[0], c[1] - e.ball[1], c[2] - e.ball[2])
+        if (off > 0.9 * r) continue
+        const inside = off <= 0.6 * r && s.verts.every((i) => Math.hypot(points[i * 3] - e.ball[0], points[i * 3 + 1] - e.ball[1], points[i * 3 + 2] - e.ball[2]) <= 1.25 * r)
+        // or a whole ball of another size than the eye opening suggests (the lids cover more or less of it), so its
+        // middle is not as deep as guessed: about as round as an eyeball
+        if (inside || ballPiece(points, s.verts, 2.5 * r)) for (const i of s.verts) part[i] = side
       }
     }
   }
   const pivots = {}
   const wholeBall = { l: false, r: false }
+  const axes = { l: null, r: null } // a whole ball's half-widths, when it is squashed (its look turns within its shape)
+  const radius = { l: null, r: null } // a whole ball's radius, front to back
   for (const [side, key] of [[0, 'l'], [1, 'r']]) {
     const e = M.eyes[key]
     const min = [Infinity, Infinity, Infinity]
@@ -872,8 +943,13 @@ export function eyeballParts(points, index, markers, M = faceMeasures(markers), 
     // so every part of the eye turns about the SAME point and the iris stays on the white.
     wholeBall[key] = max[2] - min[2] > 0.6 * w
     pivots[key] = wholeBall[key] ? c : [...e.ball]
+    if (wholeBall[key]) {
+      const half = [0, 1, 2].map((k) => (max[k] - min[k]) / 2)
+      if (Math.min(...half) < 0.9 * Math.max(...half)) axes[key] = half
+      radius[key] = half[2] // how far its front stands out from its middle: what the lids slide over
+    }
   }
-  return { part: part.some((v) => v >= 0) ? part : null, pivots, wholeBall }
+  return { part: part.some((v) => v >= 0) ? part : null, pivots, wholeBall, axes, radius }
 }
 
 // ---- Everything the deformers share ------------------------------------------------------------------------------------
@@ -916,8 +992,20 @@ export function faceContext(points, markers, { index = null, eyeMesh = false, ro
   const island = index && faceRole ? meshIslands(points, index) : null
   const eyes = role === 'eye' || (index && faceRole)
     ? eyeballParts(points, index, markers, M, { wholeMesh: role === 'eye', island })
-    : { part: null, pivots: { l: [...M.eyes.l.ball], r: [...M.eyes.r.ball] }, wholeBall: { l: false, r: false } }
-  if (eyePivots) eyes.pivots = { l: [...(eyePivots.l || eyes.pivots.l)], r: [...(eyePivots.r || eyes.pivots.r)] }
+    : { part: null, pivots: { l: [...M.eyes.l.ball], r: [...M.eyes.r.ball] }, wholeBall: { l: false, r: false }, axes: { l: null, r: null }, radius: { l: null, r: null } }
+  if (eyePivots) {
+    eyes.pivots = { l: [...(eyePivots.l || eyes.pivots.l)], r: [...(eyePivots.r || eyes.pivots.r)] }
+    if (eyePivots.axes) eyes.axes = { l: eyePivots.axes.l || null, r: eyePivots.axes.r || null }
+    if (eyePivots.radius) eyes.radius = { l: eyePivots.radius.l || null, r: eyePivots.radius.r || null }
+  }
+  // A real eyeball that stands further forward than the ball guessed from the eye opening (big eyes the lids cover
+  // much of): the lids slide over the real one, or closing they would pass inside it and never cover the eye.
+  for (const s of ['l', 'r']) {
+    const R = eyes.radius?.[s]
+    const e = M.eyes[s]
+    const c = eyes.pivots[s]
+    if (R && c[2] + R > e.ball[2] + e.r) M.eyes[s] = { ...e, ball: [...c], r: Math.max(e.r, R) }
+  }
   const inner = index && faceRole ? innerMouthParts(points, index, markers, M, island) : null
   const tongue = inner ? findTongue(points, inner, island, M) : null
   const sides = index && faceRole ? mouthSideField(points, index, markers, M) : null
@@ -1077,6 +1165,7 @@ export function jawOpenPivot(markers) {
   const lever = (p) => Math.hypot(markers.chin[1] - p[1], markers.chin[2] - p[2])
   return { pivot, angle: JAW_ANGLE * lever(j) / Math.max(1e-9, lever(pivot)) }
 }
+const LID_PAST = 0.15 // how far past the other lid's edge a closing lid may go, of the opening's height
 const LID_OVERLAP = 0.04 // the upper lid closes a touch past the meeting point, so no sliver of eye is left showing
 const LOOK_UP_DOWN = 0.35 // ≈ 20°
 const LOOK_SIDE = 0.45 // ≈ 26°
@@ -1199,11 +1288,27 @@ export function computeFaceShapes(points, markers, { shapes = FACE_SHAPE_NAMES, 
     }
     if (moved) out[name] = d
   }
-  const { jawWeight, mouthArea, sideOf, cornerWeight, lipWeight, browWeight, lidWeight, marginAngle, meet } = C
-  const turnLid = (p, e, upper, angleFn) => {
+  const { jawWeight, mouthArea, sideOf, cornerWeight, lipWeight, browWeight, lidWeight, marginAngle, meet, edgeHeight } = C
+  // `closing`: the lid is closing, so it goes no further than the other lid's edge. Skin standing well off the ball
+  // (round cartoon eyes) sweeps a wider arc than the ball's surface for the same turn, and went far past the other
+  // lid, folding the skin above it down over the eye.
+  const turnLid = (p, e, upper, angleFn, closing = false) => {
     const w = lidWeight(p, e, upper)
     if (w <= 0) return null
-    const ang = angleFn(p[0] - e.centre[0])
+    const dx = p[0] - e.centre[0]
+    let ang = angleFn(dx)
+    if (closing) {
+      const y = p[1] - e.ball[1]
+      const z = p[2] - e.ball[2]
+      const rho = Math.hypot(y, z)
+      // the other lid's edge, and a little past it (the lids overlap a touch as they meet)
+      const stop = (upper ? -1 : 1) * (edgeHeight(e, dx, !upper) + LID_PAST * (e.ry + e.ryLow)) + e.centre[1] - e.ball[1]
+      if (rho > 1e-9 && Math.abs(stop) < rho) {
+        const most = Math.asin(y / rho) - Math.asin(stop / rho) // how far round it may go (+ = down)
+        if (upper && -ang > most) ang = -Math.max(0, most)
+        if (!upper && ang > -most) ang = Math.max(0, -most)
+      }
+    }
     // turning about +X by a positive angle lowers the front (see rotateAboutX), so negate to move "up" by ang
     return scale(sub(rotateAboutX(p, e.ball, -ang), p), w)
   }
@@ -1348,14 +1453,14 @@ export function computeFaceShapes(points, markers, { shapes = FACE_SHAPE_NAMES, 
       const S = s === 'l' ? 'Left' : 'Right'
       const e = M.eyes[s]
       build(`eyeBlink${S}`, (p) => {
-        const a = turnLid(p, e, true, (dx) => meet(e, dx) - LID_OVERLAP - marginAngle(e, dx, true))
-        const b = turnLid(p, e, false, (dx) => meet(e, dx) - marginAngle(e, dx, false))
+        const a = turnLid(p, e, true, (dx) => meet(e, dx) - LID_OVERLAP - marginAngle(e, dx, true), true)
+        const b = turnLid(p, e, false, (dx) => meet(e, dx) - marginAngle(e, dx, false), true)
         return a || b ? add(a || [0, 0, 0], b || [0, 0, 0]) : null
       }, true)
       build(`eyeWide${S}`, (p) => turnLid(p, e, true, () => 0.22))
       build(`eyeSquint${S}`, (p) => {
-        const b = turnLid(p, e, false, (dx) => 0.4 * (meet(e, dx) - marginAngle(e, dx, false)))
-        const a = turnLid(p, e, true, (dx) => 0.12 * (meet(e, dx) - marginAngle(e, dx, true)))
+        const b = turnLid(p, e, false, (dx) => 0.4 * (meet(e, dx) - marginAngle(e, dx, false)), true)
+        const a = turnLid(p, e, true, (dx) => 0.12 * (meet(e, dx) - marginAngle(e, dx, true)), true)
         const wc = falloff(len(sub(p, [e.centre[0], e.centre[1] - e.ry - 0.2 * U, e.centre[2] - 0.05 * U])), 0.35 * U) *
           C.half(p, s) * (1 - lidWeight(p, e, false))
         let o = add(a || [0, 0, 0], b || [0, 0, 0])
@@ -1387,13 +1492,20 @@ export function computeFaceShapes(points, markers, { shapes = FACE_SHAPE_NAMES, 
     const e = M.eyes[s]
     const side = s === 'l' ? 0 : 1
     const pivot = eyes.pivots[s]
+    const a = eyes.axes?.[s] // a squashed ball turns within its own shape: made round, turned, squashed back
+    const turn = (p, ax, ay) => {
+      if (!a) return ax ? rotateAboutX(p, pivot, ax) : rotateAboutY(p, pivot, ay)
+      const q = [0, 1, 2].map((k) => (p[k] - pivot[k]) / a[k])
+      const t = ax ? rotateAboutX(q, [0, 0, 0], ax) : rotateAboutY(q, [0, 0, 0], ay)
+      return [0, 1, 2].map((k) => pivot[k] + t[k] * a[k])
+    }
     for (const dir of ['Up', 'Down', 'In', 'Out']) {
       const name = `eyeLook${dir}${S}`
       const [ax, ay] = eyeLookAngles(name)
       build(name, (p, i) => {
         if (eyePart && eyePart[i] >= 0) {
           if (eyePart[i] !== side) return null
-          return sub(ax ? rotateAboutX(p, pivot, ax) : rotateAboutY(p, pivot, ay), p)
+          return sub(turn(p, ax, ay), p)
         }
         if (eyeMesh) return null
         if (dir === 'Up') return turnLid(p, e, true, () => 0.12)
@@ -1666,15 +1778,17 @@ function faceBoneWeightsByRole(points, markers, opts, mix) {
 // has one, otherwise the ball behind the eye markers. rows: [{ points, index, role }].
 export function faceEyePivots(rows, markers) {
   const M = faceMeasures(markers)
-  const out = { l: [...M.eyes.l.ball], r: [...M.eyes.r.ball] }
+  const out = { l: [...M.eyes.l.ball], r: [...M.eyes.r.ball], axes: { l: null, r: null }, radius: { l: null, r: null } }
   const found = { l: false, r: false }
   for (const row of rows) {
     if (row.role !== 'eye' && row.role !== 'face') continue
     if (row.role === 'face' && !row.index) continue
-    const { pivots, wholeBall } = eyeballParts(row.points, row.index, markers, M, { wholeMesh: row.role === 'eye' })
+    const { pivots, wholeBall, axes, radius } = eyeballParts(row.points, row.index, markers, M, { wholeMesh: row.role === 'eye' })
     for (const s of ['l', 'r']) {
       if (wholeBall[s] && !found[s]) {
         out[s] = pivots[s]
+        out.axes[s] = axes[s]
+        out.radius[s] = radius[s]
         found[s] = true
       }
     }

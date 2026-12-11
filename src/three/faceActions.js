@@ -1,6 +1,6 @@
 import { getCurrentModel, requestRender } from './scene.js'
 import { collectShapeKeys, readShapeKey, writeShapeKey } from '../panels/ShapeKeyPickerUtils.js'
-import { resolveExpression, indexShapeKeys, isFaceShapeName, captureCanonical, canonicalShapeName } from './faceExpressions.js'
+import { resolveExpression, indexShapeKeys, isFaceShapeName, captureCanonical, canonicalShapeName, isGazeName, gazeValues, gazeOf } from './faceExpressions.js'
 import { pushSceneHistory } from './sceneHistory.js'
 import { useStore } from '../store.js'
 import { cleanTypeName, putEntry } from './poseLibraryStore.js'
@@ -43,44 +43,63 @@ export function faceTargetFor(target = 'auto', model = getCurrentModel()) {
   return info.face ? 'shapes' : info.bones ? 'bones' : info.total ? 'shapes' : null
 }
 
+// ---- Layers: the face, and where the eyes look ----
+// An entry with data.layer 'eyes' (an eye pose) only moves the eyes. Any other entry leaves the eyes where they are,
+// unless it sets them itself or keepGaze is off (Neutral from "Reset face"). Returns { values (the entry's values
+// for its layer), touches(name): whether a replace may reset that shape, keeps(current): the current values the
+// replace leaves in place }.
+function layerOf(data, keepGaze = true) {
+  const eyesOnly = data?.layer === 'eyes'
+  const all = data?.values || {}
+  const values = eyesOnly ? Object.fromEntries(Object.entries(all).filter(([k]) => isGazeName(k))) : all
+  const gaze = eyesOnly || !keepGaze || Object.keys(values).some((k) => isGazeName(k))
+  const touches = (name) => (isGazeName(name) ? gaze : !eyesOnly)
+  const keeps = (current) => Object.fromEntries(Object.entries(current || {}).filter(([k]) => !touches(k)))
+  return { values, eyesOnly, touches, keeps }
+}
+
 // ---- Bone faces ----
 function applyFaceBones(model, entry, opts) {
   if (faceRigMode(model) !== 'bones') return applyOwnFaceBones(model, entry, opts)
-  const { strength, mode, onChange } = opts
+  const { strength, mode, onChange, keepGaze, history = true } = opts
   const data = entry?.data || {}
-  const { values, matched, missing } = resolveExpression(data.values || {}, FACE_SHAPE_NAMES)
-  const isNeutral = !Object.keys(data.values || {}).length
+  const layer = layerOf(data, keepGaze)
+  const { values, matched, missing } = resolveExpression(layer.values, FACE_SHAPE_NAMES)
+  const isNeutral = !Object.keys(layer.values).length
   if (!values.size && !isNeutral) {
     throw new Error(`“${entry?.name || 'This expression'}” has nothing the face bones can do (it was saved from other shape keys).`)
   }
   const s = Math.max(0, Math.min(1.5, Number(strength)))
-  const mix = mode === 'add' ? { ...(readFaceRigBoneValues(model) || {}) } : {}
+  const current = readFaceRigBoneValues(model) || {}
+  const mix = mode === 'add' ? { ...current } : layer.keeps(current)
   for (const [name, v] of values) mix[name] = (mix[name] || 0) + v * s
   const quats = faceRigBoneQuats(model, mix)
-  beginBonesAdjust(faceRigBoneNames(model))
+  if (history) beginBonesAdjust(faceRigBoneNames(model))
   setBonesLive(quats)
-  endBonesAdjust() // one undo step, in the pose's own undo
+  if (history) endBonesAdjust() // one undo step, in the pose's own undo
   requestRender()
   onChange?.()
   return { matched, applied: values.size, missing }
 }
 
 // The character's own face bones (see ownFaceBones).
-function applyOwnFaceBones(model, entry, { strength, mode, onChange }) {
+function applyOwnFaceBones(model, entry, { strength, mode, onChange, keepGaze, history = true }) {
   const fit = ownFaceBones(model)
   if (!fit) throw new Error(NO_FACE_MESSAGE)
   const data = entry?.data || {}
-  const { values, matched, missing } = resolveExpression(data.values || {}, fit.shapes)
-  const isNeutral = !Object.keys(data.values || {}).length
+  const layer = layerOf(data, keepGaze)
+  const { values, matched, missing } = resolveExpression(layer.values, fit.shapes)
+  const isNeutral = !Object.keys(layer.values).length
   if (!values.size && !isNeutral) {
     throw new Error(`“${entry?.name || 'This expression'}” has nothing this character's face bones can do.`)
   }
   const s = Math.max(0, Math.min(1.5, Number(strength)))
-  const mix = mode === 'add' ? { ...readOwnFaceBoneValues(model, fit) } : {}
+  const current = readOwnFaceBoneValues(model, fit)
+  const mix = mode === 'add' ? { ...current } : layer.keeps(current)
   for (const [name, v] of values) mix[name] = (mix[name] || 0) + v * s
-  beginBonesAdjust(fit.used)
+  if (history) beginBonesAdjust(fit.used)
   setBonesLive(ownFaceBonePose(fit, mix))
-  endBonesAdjust()
+  if (history) endBonesAdjust()
   requestRender()
   onChange?.()
   return { matched, applied: values.size, missing }
@@ -110,24 +129,27 @@ function restore(snap) {
 // Apply an expression: `entry.data.values` (canonical ARKit-style names) and optional `entry.data.raw` (exact names).
 //   strength  0..1.5   how strongly
 //   mode      'replace' resets the other face shape keys to 0; 'add' layers it on top of the current face
+//   keepGaze  (default on) a replace leaves where the eyes look alone, unless the entry sets the eyes (see layerOf)
+//   history   (default on) one undo step; off for live changes (the look pad), which take their step when done
 // Resolves { matched, applied, missing }.
-export function applyFaceEntry(entry, { strength = 1, mode = 'replace', target = 'auto', onChange } = {}) {
+export function applyFaceEntry(entry, { strength = 1, mode = 'replace', target = 'auto', onChange, keepGaze = true, history = true } = {}) {
   const model = getCurrentModel()
   if (!model) throw new Error('Load a character first.')
   const drive = faceTargetFor(target, model)
   if (!drive) throw new Error(NO_FACE_MESSAGE)
-  if (drive === 'bones') return applyFaceBones(model, entry, { strength, mode, onChange })
+  if (drive === 'bones') return applyFaceBones(model, entry, { strength, mode, onChange, keepGaze, history })
   const keys = keysOf(model)
   const byName = new Map(keys.map((k) => [k.name, k]))
   const data = entry?.data || {}
-  const resolved = resolveExpression(data.values || {}, keys.map((k) => k.name), { whole: data.whole })
+  const layer = layerOf(data, keepGaze)
+  const resolved = resolveExpression(layer.values, keys.map((k) => k.name), layer.eyesOnly ? {} : { whole: data.whole })
   const { values } = resolved
   let { matched, missing } = resolved
-  for (const [name, v] of Object.entries(data.raw || {})) if (byName.has(name)) values.set(name, Math.max(values.get(name) ?? 0, v))
-  const isNeutral = !Object.keys(data.values || {}).length && !Object.keys(data.raw || {}).length
+  if (!layer.eyesOnly) for (const [name, v] of Object.entries(data.raw || {})) if (byName.has(name)) values.set(name, Math.max(values.get(name) ?? 0, v))
+  const isNeutral = !Object.keys(layer.values).length && (layer.eyesOnly || !Object.keys(data.raw || {}).length)
   // the parts the shape keys have nothing for, on the character's own face bones (eye bones for where it looks …)
   const fit = mayHaveOwnFaceBones(model) ? ownFaceBones(model) : null
-  const onBones = fit ? resolveExpression(Object.fromEntries(Object.entries(data.values || {}).filter(([k]) => missing.includes(k))), fit.shapes) : null
+  const onBones = fit ? resolveExpression(Object.fromEntries(Object.entries(layer.values).filter(([k]) => missing.includes(k))), fit.shapes) : null
   if (!values.size && !onBones?.values.size && !isNeutral) {
     throw new Error(`None of “${entry?.name || 'this expression'}”’s face shapes are on this character. Use Tools → Face Rigger to add them.`)
   }
@@ -140,7 +162,7 @@ export function applyFaceEntry(entry, { strength = 1, mode = 'replace', target =
       const v = target * s
       writeShapeKey(k, mode === 'add' ? readShapeKey(k) + v : v)
       applied++
-    } else if (mode === 'replace' && isFaceShapeName(k.name)) {
+    } else if (mode === 'replace' && isFaceShapeName(k.name) && layer.touches(k.name)) {
       writeShapeKey(k, 0)
     }
   }
@@ -150,7 +172,8 @@ export function applyFaceEntry(entry, { strength = 1, mode = 'replace', target =
     const r = onBones
     if (r.values.size || mode === 'replace') {
       bonesBefore = boneSnapshot(model, fit.used)
-      const mix = mode === 'add' ? { ...readOwnFaceBoneValues(model, fit) } : {}
+      const current = readOwnFaceBoneValues(model, fit)
+      const mix = mode === 'add' ? { ...current } : layer.keeps(current)
       for (const [name, v] of r.values) mix[name] = (mix[name] || 0) + v * s
       setBonesLive(ownFaceBonePose(fit, mix))
       bonesAfter = boneSnapshot(model, fit.used)
@@ -160,10 +183,12 @@ export function applyFaceEntry(entry, { strength = 1, mode = 'replace', target =
     }
   }
   const after = snapshot(keys)
-  pushSceneHistory(
-    () => { restore(before); if (bonesBefore) restoreBones(bonesBefore); onChange?.() },
-    () => { restore(after); if (bonesAfter) restoreBones(bonesAfter); onChange?.() },
-  )
+  if (history) {
+    pushSceneHistory(
+      () => { restore(before); if (bonesBefore) restoreBones(bonesBefore); onChange?.() },
+      () => { restore(after); if (bonesAfter) restoreBones(bonesAfter); onChange?.() },
+    )
+  }
   requestRender()
   onChange?.()
   return { matched, applied, missing }
@@ -173,7 +198,40 @@ export const NO_FACE_MESSAGE = 'This character has no face rig: no face shape ke
 
 // Set every recognised face shape key (or face bone) back to neutral (one undo step).
 export function resetFace(onChange, target = 'auto') {
-  return applyFaceEntry({ name: 'Neutral', data: { values: {} } }, { mode: 'replace', onChange, target })
+  return applyFaceEntry({ name: 'Neutral', data: { values: {} } }, { mode: 'replace', onChange, target, keepGaze: false })
+}
+
+// ---- The look pad: where the eyes look, set live while dragging, one undo step when let go ----
+// Everything a face change can touch on the active character: its shape keys and its bones.
+export function faceSnapshot(model = getCurrentModel()) {
+  if (!model) return null
+  return { keys: snapshot(keysOf(model)), bones: model.bones.map((b) => [b, b.quaternion.clone(), b.position.clone()]) }
+}
+function restoreFace(snap) {
+  restore(snap.keys)
+  restoreBones(snap.bones)
+  requestRender()
+}
+// Both eyes looking at x (-1 their right … +1 their left), y (-1 down … +1 up), now and without an undo step.
+export function setGazeLive(x, y, target = 'auto') {
+  return applyFaceEntry({ name: 'Look', data: { values: gazeValues(x, y), layer: 'eyes' } }, { mode: 'replace', target, history: false })
+}
+// The undo step for a look set with setGazeLive, from the snapshot taken before (nothing if it did not change).
+export function commitGaze(before, onChange) {
+  const after = faceSnapshot()
+  if (!before || !after) return
+  const same = before.keys.every(([, v], i) => Math.abs(v - after.keys[i][1]) < 1e-6) && before.bones.every(([, q, p], i) => q.equals(after.bones[i][1]) && p.equals(after.bones[i][2]))
+  if (same) return
+  pushSceneHistory(
+    () => { restoreFace(before); onChange?.() },
+    () => { restoreFace(after); onChange?.() },
+  )
+}
+// Where the active character's eyes look now: { x, y } as setGazeLive takes them.
+export function readGaze(target = 'auto') {
+  const model = getCurrentModel()
+  if (!model || !faceTargetFor(target, model)) return { x: 0, y: 0 }
+  return gazeOf(captureFace(model, target).values)
 }
 
 // The character's face values right now, canonical where the name is known: { values, raw }.

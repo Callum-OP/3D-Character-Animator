@@ -75,6 +75,7 @@ function Dialog({ onClose }) {
   const [mode, setMode] = useState(existing?.mode || 'shapes') // shape keys are the standard, so the default
   const [rigMode, setRigMode] = useState(() => (model ? faceRigMode(model) : null))
   const [expressions, setExpressions] = useState(existing ? existing.expressions !== false : true)
+  const [eyes, setEyes] = useState(existing ? existing.eyes !== false : true)
   const [strength, setStrength] = useState(existing?.strength || DEFAULT_FACE_STRENGTH)
   const [mouth, setMouthState] = useState(() => normalizeMouthSpec(existing?.mouth))
   const setMouth = (patch) => setMouthState((m) => normalizeMouthSpec({ ...m, ...patch, parts: { ...m.parts, ...patch.parts }, colours: { ...m.colours, ...patch.colours } }))
@@ -102,8 +103,8 @@ function Dialog({ onClose }) {
   const totalVerts = meshIndices.reduce((s, i) => s + (rows[i]?.verts || 0), 0)
   // the model's own mouth-inside parts (what "Replace" hides)
   const ownMouth = useMemo(() => (model ? ownMouthMeshIndices(model, meshIndices) : []), [model, meshIndices])
-  const expressionCount = expressions ? FACE_PRESETS.filter((p) => Object.keys(p.values).length).length : 0
-  const shapeCount = shapeNamesForSet(shapeSet).length + expressionCount
+  const expressionCount = expressions ? FACE_PRESETS.filter((p) => p.layer !== 'eyes' && Object.keys(p.values).length).length : 0
+  const shapeCount = shapeNamesForSet(shapeSet).filter((n) => eyes || !/^eyeLook/.test(n)).length + expressionCount
   const memoryMB = (totalVerts * shapeCount * 12) / (1024 * 1024)
 
   function commit(next) {
@@ -813,15 +814,15 @@ function Dialog({ onClose }) {
       return
     }
     try {
-      const res = buildFaceRigUndoable(model, { facing, markers, meshIndices, shapeSet, strength, expressions, mode, mouth }, afterChange)
+      const res = buildFaceRigUndoable(model, { facing, markers, meshIndices, shapeSet, strength, expressions, eyes, mode, mouth }, afterChange)
       const mouthNote = (res.lipsOpened ? '\nThe lips were one joined surface, so they were cut apart along the lip line: the mouth can open now.' : '') + (res.mouthParts
         ? `\nAdded a mouth inside (${res.mouthParts} part${res.mouthParts === 1 ? '' : 's'}): it opens with the jaw.${res.mouthReplaced ? ` The model's own mouth inside (${res.mouthReplaced} part${res.mouthReplaced === 1 ? '' : 's'}) is hidden while the face rig is on.` : ''}`
         : '')
-      const eyes = res.eyeParts ? '\nEyes were found: they turn to look (eyeLook… shapes).' : ''
+      const eyesNote = res.eyeParts ? '\nEyes were found: they turn to look (eyeLook… shapes).' : ''
       if (res.mode === 'bones') {
         const notSkinned = res.skippedMeshes?.length ? `\n${res.skippedMeshes.join(', ')} ${res.skippedMeshes.length === 1 ? 'is' : 'are'} not skinned, so face bones cannot move ${res.skippedMeshes.length === 1 ? 'it' : 'them'}.` : ''
         setDone(
-          `Added ${res.bones} face bones (Face_Jaw, Face_Eye_L, Face_LidUpper_L …) under the head, skinned to ${res.meshes.join(', ')}.${eyes}${notSkinned}\n` +
+          `Added ${res.bones} face bones (Face_Jaw, Face_Eye_L, Face_LidUpper_L …) under the head, skinned to ${res.meshes.join(', ')}.${eyesNote}${notSkinned}\n` +
             `Pose them like any bone, or use Pose Library → Face: the expressions turn these bones. Key position keys them, and they export with the skeleton (BVH too). Ctrl+Z (in the app) undoes this.${mouthNote}`,
         )
         return
@@ -831,7 +832,7 @@ function Dialog({ onClose }) {
         ? `\nThe lips of ${res.sealedMouth.join(', ')} are one joined surface (the mouth has no cut), so the jaw can only stretch them, not open a gap. A model with a mouth opening will open properly.`
         : ''
       const exprs = res.expressions ? ` ${res.expressions} of them are whole expressions (“Expr Smile”, “Expr Sad” …).` : ''
-      const inner = (res.innerParts ? '\nTeeth / tongue pieces inside the mouth were found: the lower ones follow the jaw as one piece.' : '') + eyes
+      const inner = (res.innerParts ? '\nTeeth / tongue pieces inside the mouth were found: the lower ones follow the jaw as one piece.' : '') + eyesNote
       const teethUnticked = rows.filter((r) => /teeth|tooth|tongue/i.test(r.name) && !meshIndices.includes(r.index))
       const untickedNote = teethUnticked.length
         ? `\n${teethUnticked.map((r) => r.name).join(', ')} ${teethUnticked.length === 1 ? 'is' : 'are'} not ticked, so ${teethUnticked.length === 1 ? 'it stays' : 'they stay'} still when the jaw opens.`
@@ -1085,6 +1086,10 @@ function Dialog({ onClose }) {
                       </label>
                     </>
                   )}
+                  <label className="face-field face-field-check" title="The eyeballs turn to look left, right, up and down (eyeLook shape keys, or the eye bones). Untick for eyes that should stay put, e.g. eyes painted on the face.">
+                    <input type="checkbox" checked={eyes} onChange={(e) => setEyes(e.target.checked)} />
+                    <span>Eyes look around</span>
+                  </label>
                 </div>
                 <div className="face-mouth">
                   <div className="face-build-grid">

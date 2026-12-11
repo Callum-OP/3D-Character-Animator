@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import {
   detectFaceMarkers, boxOfPoints, weldGroups, vertexNormals, shapeNamesForSet, faceEyePivots, refineMarkersFromParts,
-  resolvePartRole, faceContext, computeFaceShapesMixed, refineMarkersFromSkin, innerMouthParts, FACE_SHAPE_NAMES, faceMeasures,
+  resolvePartRole, faceContext, computeFaceShapesMixed, refineMarkersFromSkin, innerMouthParts, FACE_SHAPE_NAMES, faceMeasures, eyeballIslands, meshIslands, openEdgeLoops,
 } from './faceRigMath.js'
 import { fitFaceBoneMotions, chainWeights, readFaceBoneMotion } from './faceBoneFit.js'
 import { pushSceneHistory } from './sceneHistory.js'
@@ -44,6 +44,8 @@ export function facingMatrix(facing = '+z') {
 // ---- Which meshes / bones make the face ------------------------------------------------------------------
 const bare = (name) => String(name || '').replace(/^.*[:|]/, '').replace(/^mixamorig\d*_?/i, '')
 const NOT_FACE = /hair|hat|helmet|cap\b|hood|glass|spectacle|earring|mask|bang|fringe|ponytail/i
+// a part's single material saying it is not skin: hair, or an accessory (Fortnite's "…_FaceAcc" is the hair)
+const NOT_FACE_MATERIAL = /hair|hat\b|helmet|glass|spectacle|earring|fringe|ponytail|acc(essor(y|ies))?(?![a-z])/i
 const FACE_EXTRAS = /brow|lash|teeth|tooth|tongue|beard|mustache|moustache|lip|mouth|eyelid|gum/i
 const NOT_EYE = /lash|lid|brow(?!n)|shadow|liner|socket|patch|occlusion|moisture|tear|wet/i
 // Eyeball meshes (they turn to look, nothing else moves them). Not lashes, lids, brows or make-up.
@@ -266,14 +268,17 @@ export function faceMeshCandidates(model) {
     const material = materialNames(mesh).join(', ')
     const extra = FACE_EXTRAS.test(name) || FACE_EXTRAS.test(material) || role !== 'face'
     const generated = !!mesh.__faceRiggerMouth // the Face Rigger's own mouth: never a choice
-    return { index, name, material, verts, headVerts, excluded: generated || NOT_FACE.test(name), extra, eye: role === 'eye' || role === 'fixed', role, generated }
+    return { index, name, material, verts, headVerts, excluded: generated || NOT_FACE.test(name), hairish: materialNames(mesh).length === 1 && NOT_FACE_MATERIAL.test(material), extra, eye: role === 'eye' || role === 'fixed', role, generated }
   })
-  const main = rows.filter((r) => !r.excluded && !r.eye && r.role !== 'lash' && r.headVerts > 0).sort((a, b) => b.headVerts - a.headVerts)[0]
+  // the face is not a mesh whose one material says hair or an accessory (Fortnite's "…_FaceAcc" hair is bigger than the head)
+  const main = rows.filter((r) => !r.excluded && !r.hairish && !r.eye && r.role !== 'lash' && r.headVerts > 0).sort((a, b) => b.headVerts - a.headVerts)[0]
   // A face split into one mesh per material: the other parts hang off the same node as the main one.
   const mainParent = main ? meshes[main.index].parent : null
   for (const r of rows) {
     const sibling = !!mainParent && meshes[r.index].parent === mainParent && r.headVerts > 0
-    r.likely = !!main && (r === main || ((r.extra || sibling) && !r.excluded && r.headVerts > 0))
+    // a hair-material part goes with the face only when small (brows in a hair material), not as the hair itself
+    const hair = r.hairish && r.headVerts > 0.25 * main?.headVerts
+    r.likely = !!main && (r === main || ((r.extra || sibling) && !r.excluded && !hair && r.headVerts > 0))
   }
   return rows
 }
@@ -464,11 +469,44 @@ export function autoFindFace(model, facing = '+z', meshIndices = null) {
         }
       }
     }
+    // eyeballs made as loose balls inside the face mesh itself (one mesh for the whole head)
+    let ballVerts = null
+    if (!parts.some((p) => p.kind === 'eye')) {
+      const balls = eyeballIslands(points, triangleIndex(mesh.geometry), det.markers)
+      if (balls) {
+        parts.push({ points: balls.points, kind: 'eye' })
+        ballVerts = balls.verts
+        notes.push('eyes from the eyeballs in the face')
+      }
+    }
     const refined = refineMarkersFromParts(det.markers, parts, det.axisX)
     // The holes in the skin for the eyes and the mouth are where the lids and lips really are (an eye's white part
     // can run on under the skin, and a mouth part sits behind the lips).
-    const skinOnly = own ? (t) => own.triSlot[t] < 0 || (own.slots[own.triSlot[t]].role === 'face' && !own.slots[own.triSlot[t]].kind) : null
-    const skin = refineMarkersFromSkin(refined.markers, [{ points, index: triangleIndex(mesh.geometry), keep: skinOnly }], det.axisX)
+    const tris = triangleIndex(mesh.geometry)
+    const ownSkin = own ? (t) => own.triSlot[t] < 0 || (own.slots[own.triSlot[t]].role === 'face' && !own.slots[own.triSlot[t]].kind) : null
+    // Only the skin's own holes: not the eyeballs in the mesh, nor small patches lying over the eyes (a wet line, a
+    // shadow strip, lashes): an eye-sized piece with one rim and no hole in it, whose rim is its own outline and not
+    // the lids. (A ring of lid skin made as its own piece has a hole, the opening, and counts.)
+    const pieces = meshIslands(points, tris)
+    const span = new Map()
+    for (let i = 0; i < pieces.length; i++) {
+      let b = span.get(pieces[i])
+      if (!b) span.set(pieces[i], (b = [Infinity, -Infinity, Infinity, -Infinity]))
+      b[0] = Math.min(b[0], points[i * 3])
+      b[1] = Math.max(b[1], points[i * 3])
+      b[2] = Math.min(b[2], points[i * 3 + 1])
+      b[3] = Math.max(b[3], points[i * 3 + 1])
+    }
+    const rims = new Map()
+    for (const l of openEdgeLoops(points, tris, ownSkin)) rims.set(pieces[l.verts[0]], (rims.get(pieces[l.verts[0]]) || 0) + 1)
+    const eyeSized = 0.75 * faceMeasures(refined.markers).U
+    const bigPiece = (t) => {
+      const k = pieces[tris[t * 3]]
+      const b = span.get(k)
+      return b[1] - b[0] > eyeSized || b[3] - b[2] > eyeSized || rims.get(k) !== 1
+    }
+    const skinOnly = (t) => !ballVerts?.has(tris[t * 3]) && bigPiece(t) && (!ownSkin || ownSkin(t))
+    const skin = refineMarkersFromSkin(refined.markers, [{ points, index: tris, keep: skinOnly }], det.axisX)
     return { meshIndices: chosen, markers: skin.markers, axisX: det.axisX, notes: [...notes, ...det.notes, ...refined.notes, ...skin.notes] }
   })
 }
@@ -655,6 +693,7 @@ export function normalizeFaceRigSpec(spec) {
     shapeSet: spec?.shapeSet === 'essential' ? 'essential' : 'full',
     strength: Math.min(2, Math.max(0.2, Number(spec?.strength) || DEFAULT_FACE_STRENGTH)),
     expressions: spec?.expressions !== false, // also add the presets as shape keys
+    eyes: spec?.eyes !== false, // the eyeballs turn to look (eyeLook shape keys / the eye bones hold them)
     mode: spec?.mode === 'bones' ? 'bones' : 'shapes',
     mouth: normalizeMouthSpec(spec?.mouth),
   }
@@ -852,7 +891,7 @@ export function buildFaceRig(model, rawSpec) {
   const keptValues = captureRigValues(model)
   removeFaceRig(model)
   let mouth = null
-  const names = shapeNamesForSet(spec.shapeSet)
+  const names = shapeNamesForSet(spec.shapeSet).filter((n) => spec.eyes || !/^eyeLook/.test(n))
   const added = []
   const skipped = new Set()
   const meshNames = []
@@ -924,6 +963,7 @@ export function buildFaceRig(model, rawSpec) {
       // with the other shape-key sliders. Only the parts this mesh got count (a separate teeth mesh only has the jaw).
       if (spec.expressions && made.size) {
         for (const preset of FACE_PRESETS) {
+          if (preset.layer === 'eyes') continue // where the eyes look: the eyeLook keys already are that
           const exprName = expressionKeyName(preset.name)
           if (exprName in own) continue
           const { values } = resolveExpression(preset.values, [...made.keys()])
@@ -990,7 +1030,7 @@ function buildFaceBoneRig(model, spec) {
     if (!rows.some((r) => r.role !== 'inner')) throw new Error('Face bones need the face mesh to be skinned to the skeleton. Use shape keys for this character.')
     const toFace = facingMatrix(spec.facing).multiply(new THREE.Matrix4().copy(model.root.matrixWorld).invert())
     const eyePivots = faceEyePivots(rows, spec.markers)
-    result = addFaceBones(model, head, rows, { markers: spec.markers, toFace, strength: spec.strength, eyePivots })
+    result = addFaceBones(model, head, rows, { markers: spec.markers, toFace, strength: spec.strength, eyePivots, eyes: spec.eyes })
     result.meshNames = rows.filter((r) => r.role !== 'inner').map((r) => r.mesh.name || `Part ${r.meshIndex + 1}`)
   }, () => removeGeneratedMouth(model, mouth))
   model.__faceRig = { spec, added: [], bones: result.record, mouth }
