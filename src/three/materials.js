@@ -572,8 +572,8 @@ export function applyMaterials(model, opts) {
     const shading = (ov && ov.shading) || 'full'
     const original = resolveOriginal(store, mesh, ov)
 
-    // Per-mesh visibility (hide clothing layers, etc.).
-    mesh.visible = !(ov && ov.visible === false)
+    // Per-mesh visibility (hide clothing layers, etc.). A part the Face Rigger's generated mouth replaces stays hidden.
+    mesh.visible = !(ov && ov.visible === false) && !mesh.userData.faceRigHidden
 
     // Per-part "casts shadows" (on top of the object's own switch — see setObjectCastShadow).
     mesh.userData.flatOff = !!(ov && ov.flatten === false) // a part the flattener leaves 3D

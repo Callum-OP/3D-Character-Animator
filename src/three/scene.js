@@ -147,6 +147,7 @@ import {
   suspendSoftCloth,
   resumeSoftCloth,
 } from './softcloth.js'
+import { getFaceRigData, restoreFaceRig } from './faceRig.js'
 import { initPartRig, getPartRigData, restorePartRigs, getPartRigEntries, invalidatePartRigGeometry, updatePartRig, setPartRigBodyFollow } from './partRig.js'
 import { initMeshSymmetry, getSymmetryData, restoreSymmetry, mirrorMeshes } from './meshSymmetry.js'
 import { combineMeshes as combineExportMeshes, describeCombine } from './combineMeshes.js'
@@ -2096,6 +2097,41 @@ function cloneCharacterModel(source) {
     __poseRestPositions: source.__poseRestPositions ? remapBoneMap(source.__poseRestPositions) : undefined,
     __animRest: animRest,
     __rigAdds: (source.__rigAdds || []).map(cloneRigEntry),
+    __faceRig: cloneFaceRig(source.__faceRig),
+  }
+
+  // The Face Rigger's record. Shape keys are found by mesh index (the same in the copy); face bones point at real
+  // bones, skeletons and meshes, so those are swapped for the copy's own. Unmappable: kept as a recipe only.
+  function cloneFaceRig(rig) {
+    if (!rig) return undefined
+    const out = { ...rig, spec: JSON.parse(JSON.stringify(rig.spec)), added: (rig.added || []).map((a) => ({ ...a, names: [...a.names] })) }
+    if (rig.mouth) {
+      // the generated mouth's meshes are the copy's own (cloned with the root); its marks are not, so they are copied
+      const meshes = rig.mouth.meshes.map((m) => {
+        const c = nodeMap.get(m)
+        if (c) {
+          c.__faceRiggerMouth = m.__faceRiggerMouth
+          c.__faceRiggerJaw = m.__faceRiggerJaw
+        }
+        return c
+      })
+      const cut = rig.mouth.cut ? { ...rig.mouth.cut, mesh: nodeMap.get(rig.mouth.cut.mesh), original: rig.mouth.cut.original.clone() } : null
+      const trims = (rig.mouth.trims || []).map((t) => ({ mesh: nodeMap.get(t.mesh), original: t.original.clone() }))
+      out.mouth = meshes.every(Boolean) && (!cut || cut.mesh) && trims.every((t) => t.mesh)
+        ? { ...rig.mouth, meshes, hidden: rig.mouth.hidden.map(([m, v]) => [nodeMap.get(m), v]).filter(([m]) => m), cut, trims }
+        : null
+    }
+    if (!rig.bones) return out
+    const r = rig.bones
+    const created = r.created.map((bone) => nodeMap.get(bone))
+    const skeletons = r.skeletons.map(({ skeleton, start }) => ({ skeleton: skeletonMap.get(skeleton), start }))
+    const skin = r.skin.map((item) => ({ ...item, mesh: nodeMap.get(item.mesh), verts: item.verts.slice(), oldIdx: item.oldIdx.slice(), oldW: item.oldW.slice() }))
+    if (created.some((b) => !b) || skeletons.some((s) => !s.skeleton) || skin.some((s) => !s.mesh)) {
+      delete out.bones
+      return out
+    }
+    out.bones = { ...r, names: [...r.names], created, skeletons, skin }
+    return out
   }
 }
 
@@ -3825,6 +3861,7 @@ export function getSceneData() {
       meshSymmetry: getSymmetryData(state.currentModel),
       partRigs: getPartRigData(state.currentModel),
       partRigBodyFollow: useStore.getState().partRigBodyFollow,
+      faceRig: getFaceRigData(state.currentModel),
       pose: getPose(),
       meshEdits: getMeshEditsData(),
     }
@@ -3854,6 +3891,11 @@ export function applySceneData(json) {
     }
     useStore.getState().setPartRigBodyFollow(!!c.partRigBodyFollow)
     setPartRigBodyFollow(model, !!c.partRigBodyFollow)
+    // Face Rigger shape keys come back before the pose (they are built at the rest pose).
+    if (c.faceRig) {
+      const reason = restoreFaceRig(model, c.faceRig)
+      if (reason) useStore.getState().setLoadNotice(`Could not restore the face rig (${reason}).`)
+    }
     if (c.pose) {
       try {
         applyPose(c.pose)
@@ -4056,6 +4098,7 @@ export function getProjectData() {
       meshSymmetry: getSymmetryData(model),
       partRigs: getPartRigData(model),
       partRigBodyFollow: live.partRigBodyFollow,
+      faceRig: getFaceRigData(model),
       dangleEnabled: live.dangleEnabled,
       dangleChains: live.dangleChains,
       ikEnabled: live.ikEnabled,
@@ -4202,6 +4245,11 @@ async function restoreCharacterRecord(c, { addNew, legacyAnimData = null, skippe
     restorePartRigs(model, c.partRigs, {
       onSkip: (entry) => skippedPartRigs.push({ ...entry, characterName: c.name || model.info.name }),
     })
+  }
+  // Face Rigger shape keys: rebuilt from the saved markers, at the rest pose, before the saved pose goes on.
+  if (c.faceRig) {
+    const reason = restoreFaceRig(model, c.faceRig)
+    if (reason) useStore.getState().setLoadNotice(`Could not restore the face rig of ${c.name || model.info.name} (${reason}).`)
   }
   if (c.pose) {
     try {

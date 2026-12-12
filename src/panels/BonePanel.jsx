@@ -31,6 +31,7 @@ import EditableValue from './EditableValue.jsx'
 import IkPinsSection from './IkPinsSection.jsx'
 import FlattenerSection from './FlattenerSection.jsx'
 import HandPoseSection from './HandPoseSection.jsx'
+import FaceExpressionSection from './FaceExpressionSection.jsx'
 import { saveCurrentBodyPose } from '../three/poseLibraryActions.js'
 
 const AXES = ['x', 'y', 'z']
@@ -816,6 +817,9 @@ export default function BonePanel() {
           <button className="btn secondary" onClick={() => saveCurrentBodyPose().then((e) => setPoseMsg(`Saved “${e.name}” to the library.`)).catch((e) => setPoseMsg(e.message))}>📚 Save pose to library</button>
           <button className="btn secondary" onClick={() => useStore.getState().openPoseLibrary('body')}>Open library</button>
         </FxButtons>
+      </FxCollapse>
+      <FxCollapse title="Face & Expressions" hint="smile, blink, jaw… face sliders, shape keys or face bones">
+        <FaceExpressionSection onMessage={setPoseMsg} />
       </FxCollapse>
       <IkPinsSection />
 

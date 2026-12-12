@@ -3856,6 +3856,7 @@ body {
 .autorig-seg { display: flex; gap: 4px; }
 .autorig-seg .btn.active { outline: 2px solid var(--accent); }
 .autorig-canvas { width: 100%; height: min(60vh, 560px); background: var(--panel-bg); border-radius: 6px; touch-action: none; cursor: crosshair; display: block; }
+.face-select-box { position: absolute; pointer-events: none; border: 1px dashed var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); border-radius: 2px; }
 .autorig-empty { position: absolute; inset: 44px 0 0 0; display: flex; align-items: center; justify-content: center; opacity: 0.7; pointer-events: none; }
 .autorig-side { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .autorig-list { max-height: min(48vh, 440px); overflow: auto; border: 1px solid var(--panel-border); background: var(--panel-bg); border-radius: 6px; padding: 4px; }
@@ -3878,6 +3879,66 @@ body {
 .autorig-or { opacity: 0.6; font-size: calc(13px * var(--ui-text, 1)); }
 .autorig-file { font-size: calc(12px * var(--ui-text, 1)); opacity: 0.75; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 260px; }
 .autorig-hint { position: absolute; left: 8px; bottom: 8px; font-size: calc(11px * var(--ui-text, 1)); opacity: 0.65; pointer-events: none; text-shadow: 0 0 4px rgba(0,0,0,0.6); }
+/* Face Rigger (reuses the Auto Rigger window) */
+.face-mesh-list { display: flex; flex-wrap: wrap; gap: 4px 14px; max-height: 110px; overflow: auto; margin-bottom: 8px; padding: 6px 8px; border: 1px solid var(--panel-border); border-radius: 6px; background: var(--panel-bg); }
+.face-presets { display: flex; flex-direction: column; gap: 6px; }
+.face-presets select, .face-presets input { width: 100%; min-width: 0; box-sizing: border-box; }
+.face-presets-row { display: flex; gap: 6px; }
+.face-presets-row .btn { flex: 1; }
+/* Face Rigger step 3: labelled fields (label above its control) that wrap, and a separate action bar */
+.face-build-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px 18px; align-items: start; }
+.face-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; font-size: calc(13px * var(--ui-text, 1)); }
+.face-field-label { display: flex; justify-content: space-between; gap: 8px; font-size: calc(12px * var(--ui-text, 1)); opacity: 0.8; }
+.face-field-label b { font-weight: 600; opacity: 1; }
+.face-field select { width: 100%; min-width: 0; box-sizing: border-box; text-overflow: ellipsis; }
+.face-field input[type='range'] { width: 100%; margin: 0; height: 30px; }
+.face-rigger .face-field select { height: 30px; }
+.face-field-label { min-height: 16px; align-items: baseline; }
+.face-field.is-disabled { opacity: 0.5; }
+.face-field-check { flex-direction: row; align-items: center; gap: 8px; align-self: end; min-height: 30px; }
+.face-field-check input { flex: none; margin: 0; }
+.face-actions { margin-top: 14px; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px; }
+.face-actions .btn { width: auto; flex: none; min-width: 150px; padding-left: 18px; padding-right: 18px; }
+.face-estimate { margin-right: auto; font-size: calc(12px * var(--ui-text, 1)); opacity: 0.75; white-space: nowrap; }
+/* Face Rigger step 3: the generated mouth's options */
+.face-mouth { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--panel-border); }
+.face-mouth-parts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-top: 10px; font-size: calc(13px * var(--ui-text, 1)); }
+.face-check { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.face-check input { margin: 0; }
+.face-mouth-colours { display: inline-flex; flex-wrap: wrap; gap: 6px 14px; margin-left: auto; }
+.face-colour { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.face-colour input[type='color'] { width: 28px; height: 22px; padding: 0; border: 1px solid var(--panel-border); border-radius: 4px; background: none; cursor: pointer; }
+.face-mouth-note { margin: 8px 0 0; font-size: calc(12px * var(--ui-text, 1)); opacity: 0.75; }
+/* Face expressions (Pose panel + Pose Library) */
+.face-thumb { display: block; width: 100%; aspect-ratio: 1; border-radius: 7px; background: linear-gradient(145deg, rgba(var(--tint-rgb), .055), rgba(var(--tint-rgb), .015)); }
+.face-quick { display: grid; grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); gap: 6px; margin: 6px 0; }
+.face-quick-btn { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 4px; border: 1px solid var(--panel-border); border-radius: 7px; background: none; color: inherit; font: inherit; font-size: calc(11px * var(--ui-text, 1)); cursor: pointer; }
+.face-quick-btn:hover { background: rgba(127, 127, 127, 0.12); }
+/* the look pad: drag the dot to aim both eyes (as you look at the character: right = their left) */
+.face-look { display: flex; align-items: center; gap: 10px; margin: 6px 0; }
+.face-look-pad { position: relative; width: 96px; height: 96px; flex: none; border: 1px solid var(--panel-border); border-radius: 50%; background: radial-gradient(circle, rgba(127, 127, 127, 0.16), rgba(127, 127, 127, 0.04) 70%); cursor: crosshair; touch-action: none; }
+.face-look-pad::before, .face-look-pad::after { content: ''; position: absolute; background: rgba(127, 127, 127, 0.25); pointer-events: none; }
+.face-look-pad::before { left: 50%; top: 8px; bottom: 8px; width: 1px; }
+.face-look-pad::after { top: 50%; left: 8px; right: 8px; height: 1px; }
+.face-look-dot { position: absolute; width: 16px; height: 16px; margin: -8px 0 0 -8px; border-radius: 50%; background: var(--accent, #e8505b); box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.35); pointer-events: none; }
+.face-look-side { display: flex; flex-direction: column; gap: 4px; font-size: calc(11px * var(--ui-text, 1)); opacity: 0.85; }
+.face-sliders-open { width: 100%; margin: 4px 0 6px; }
+.face-sliders { margin: 6px 0; padding: 8px; border: 1px solid var(--border, rgba(255,255,255,0.08)); border-radius: 8px; display: flex; flex-direction: column; gap: 4px; }
+.face-sliders-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: calc(12px * var(--ui-text, 1)); }
+.face-sliders-head .btn { padding: 2px 10px; width: auto; flex: 0 0 auto; }
+.face-sliders-note { opacity: 0.7; font-size: calc(11px * var(--ui-text, 1)); }
+.face-sliders-filter { width: 100%; box-sizing: border-box; }
+.face-sliders-group { display: flex; flex-direction: column; gap: 2px; }
+.face-sliders-title { margin-top: 6px; font-size: calc(10px * var(--ui-text, 1)); font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; opacity: 0.6; }
+.face-slider { grid-template-columns: 108px 1fr 40px; }
+.face-slider span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.face-sliders-inline { border: 0; padding: 4px 0 0; max-height: 46vh; overflow-y: auto; }
+.face-sliders > * { flex-shrink: 0; }
+.face-sliders-empty { font-size: calc(11px * var(--ui-text, 1)); opacity: 0.7; }
+.face-quick-btn .face-thumb { width: 44px; }
+.face-status { font-size: calc(12px * var(--ui-text, 1)); opacity: 0.8; margin: 4px 0; }
+.pl-face-preview { display: flex; align-items: center; justify-content: center; }
+.pl-face-preview .face-thumb { width: min(160px, 60%); }
 .autorig-estimate { margin-right: auto; font-size: calc(12px * var(--ui-text, 1)); opacity: 0.75; align-self: center; }
 .autorig-progress { margin-top: 10px; }
 .autorig-bar { height: 8px; border-radius: 4px; background: var(--panel-bg); overflow: hidden; }
@@ -4078,3 +4139,51 @@ img.pl-thumb-model { object-fit: contain; }
 .lock-keys { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .lock-chips { display: flex; flex-wrap: wrap; gap: 4px; }
 .lock-chips .btn { width: auto; padding: 2px 6px; font-size: calc(11px * var(--ui-text, 1)); }
+.face-mesh-material { opacity: 0.6; }
+.face-status-warn { color: var(--warn, #e0a640); }
+.face-target { margin: 4px 0; }
+.pl-face-warning {
+  margin: 6px 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--warn, #e0a640);
+  border-radius: 6px;
+  color: var(--warn, #e0a640);
+  font-size: 12px;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+}
+
+/* Face Rigger: its own field styling (the Auto Rigger shares the autorig-* layout classes) */
+.face-rigger select,
+.face-rigger input[type='text'] {
+  min-height: 30px;
+  padding: 4px 8px;
+  border: 1px solid var(--panel-border);
+  border-radius: 6px;
+  background: var(--sidebar-bg);
+  color: var(--text);
+  font: inherit;
+  font-size: calc(12px * var(--ui-text, 1));
+}
+.face-rigger select:focus-visible,
+.face-rigger input[type='text']:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+.face-rigger .autorig-source { margin-top: 6px; }
+.face-rigger .autorig-source .btn,
+.face-rigger .autorig-viewbar .btn { width: auto; flex: none; white-space: nowrap; padding: 6px 12px; }
+.face-rigger .autorig-viewbar { row-gap: 6px; }
+.face-rigger .face-facing { gap: 8px; }
+.face-rigger .face-facing select { width: auto; max-width: 100%; }
+.face-link {
+  background: none;
+  border: 0;
+  padding: 0;
+  margin: 0 0 6px;
+  color: var(--accent);
+  font: inherit;
+  font-size: calc(12px * var(--ui-text, 1));
+  cursor: pointer;
+}
+.face-link:hover { text-decoration: underline; }
+.pl-face-warning .btn { width: auto; flex: none; white-space: nowrap; padding: 6px 12px; }

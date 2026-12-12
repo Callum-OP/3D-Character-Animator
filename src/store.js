@@ -457,7 +457,9 @@ export const useStore = create((set) => ({
   performanceEffects: false, // disable expensive outline and shadow passes
   showHelp: false, // help & shortcuts overlay
   autoRiggerOpen: false, // Auto Rigger dialog (desktop only)
-  poseLibraryTab: null, // 'body' | 'hand' | 'animation' while the Pose Library panel is open, else null
+  faceRiggerOpen: false, // Face Rigger dialog (works in the browser too)
+  faceTarget: 'auto', // what face expressions drive on a character with both: 'auto' (shape keys) | 'bones'
+  poseLibraryTab: null, // 'body' | 'hand' | 'animation' | 'face' while the Pose Library panel is open, else null
   lastPoseLibraryTab: 'body', // the tab the Pose Library opens on next time
   adoptClipRequest: null, // clip name the Animate panel should load the remembered keyframes of (set by the Pose Library)
 
@@ -499,6 +501,8 @@ export const useStore = create((set) => ({
   setPerformanceEffects: (performanceEffects) => set({ performanceEffects }),
   setShowHelp: (showHelp) => set({ showHelp }),
   setAutoRiggerOpen: (autoRiggerOpen) => set({ autoRiggerOpen }),
+  setFaceRiggerOpen: (faceRiggerOpen) => set({ faceRiggerOpen: !!faceRiggerOpen }),
+  setFaceTarget: (faceTarget) => set({ faceTarget: faceTarget === 'bones' ? 'bones' : 'auto' }),
   toggleHelp: () => set((s) => ({ showHelp: !s.showHelp })),
   openPoseLibrary: (poseLibraryTab = 'body') => set({ poseLibraryTab, lastPoseLibraryTab: poseLibraryTab }),
   closePoseLibrary: () => set({ poseLibraryTab: null }),
@@ -1070,6 +1074,8 @@ export const useStore = create((set) => ({
   // Bumped by the mesh-edit engine on every edit (gizmo drag, undo, reset…)
   // so the transform fields can re-read the selected part's values.
   meshVersion: 0,
+  // Bumped when shape-key values change behind the panels' backs (undo / redo of a slider), so they read them again.
+  shapeKeyVersion: 0,
 
   setSelectedMeshUuid: (selectedMeshUuid) =>
     set({ selectedMeshUuid, selectedMeshUuids: selectedMeshUuid != null ? [selectedMeshUuid] : [] }),
@@ -1108,6 +1114,7 @@ export const useStore = create((set) => ({
   setMeshGizmoMode: (meshGizmoMode) => set({ meshGizmoMode }),
   setLinkedShapeKeys: (linkedShapeKeys) => set({ linkedShapeKeys }),
   bumpMeshVersion: () => set((s) => ({ meshVersion: s.meshVersion + 1 })),
+  bumpShapeKeyVersion: () => set((s) => ({ shapeKeyVersion: s.shapeKeyVersion + 1 })),
 
   setBoneFilter: (boneFilter) => set({ boneFilter }),
   setDeformOnly: (deformOnly) => set({ deformOnly }),

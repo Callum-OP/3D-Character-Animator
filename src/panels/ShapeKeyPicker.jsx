@@ -3,6 +3,7 @@ import EditableValue from './EditableValue.jsx'
 import { getCurrentModel, requestRender } from '../three/scene.js'
 import { useStore } from '../store.js'
 import { collectShapeKeys, readShapeKey, writeShapeKey } from './ShapeKeyPickerUtils.js'
+import { beginShapeKeyEdit, endShapeKeyEdit } from '../three/shapeKeyHistory.js'
 
 // A compact way to set a character's shape keys from the Animate panel, instead of
 // a wall of sliders: pick one shape key from a drop-down, and it appears as a
@@ -20,6 +21,7 @@ const clamp01 = (v) => Math.min(1, Math.max(0, v))
 
 export default function ShapeKeyPicker() {
   useStore((s) => s.currentTime) // re-read values when the playhead moves (clips can drive shape keys)
+  useStore((s) => s.shapeKeyVersion) // … and after a shape-key undo / redo
   const characterId = useStore((s) => s.activeCharacterId)
   const [equipped, setEquipped] = useState(null) // shape key name
   const [filter, setFilter] = useState('')
@@ -44,9 +46,12 @@ export default function ShapeKeyPicker() {
   const options = current && !matches.includes(current) ? [current, ...matches] : matches
   const inUse = sorted.filter((k) => readShapeKey(k) > 0.001).length
 
-  function set(next) {
+  // A drag (main or fine slider) is one undo step, recorded when it is let go; a typed value or the 0 button is one too.
+  function set(next, { single = false } = {}) {
     if (!current) return
+    beginShapeKeyEdit(current.targets)
     writeShapeKey(current, next)
+    if (single) endShapeKeyEdit()
     bump((n) => n + 1)
     requestRender()
   }
@@ -118,12 +123,12 @@ export default function ShapeKeyPicker() {
               value={value}
               min={0}
               max={1}
-              onChange={set}
+              onChange={(v) => set(v, { single: true })}
               format={(v) => v.toFixed(2)}
               className="morph-value"
               label={`${current.name} value`}
             />
-            <button className="btn secondary" onClick={() => set(0)} title="Set this shape key back to 0" disabled={value === 0}>
+            <button className="btn secondary" onClick={() => set(0, { single: true })} title="Set this shape key back to 0" disabled={value === 0}>
               0
             </button>
           </div>
