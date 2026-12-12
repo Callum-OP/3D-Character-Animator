@@ -109,7 +109,7 @@ describe('play/pause/stop hand-off to posing + mesh-edit', () => {
     expect(calls.resume).toBe(beforeStop + 1)
   })
 
-  it('stop() follows the updated root track instead of a stale activation position', () => {
+  it('scrubbing follows the updated root track, and stop() returns to the home placement', () => {
     const { refs } = makeRefs()
     initAnimation(refs)
     const model = buildFakeModel()
@@ -128,7 +128,8 @@ describe('play/pause/stop hand-off to posing + mesh-edit', () => {
     scrub(1)
     expect(model.root.position.x).toBe(2)
     stop()
-    expect(model.root.position.x).toBe(2)
+    // Stop shows the rest — the placement from before the clip was armed — not any keyed frame.
+    expect(model.root.position.x).toBe(4)
   })
 
   it('keeps the original placement when rebuilding a root track after scrubbing', () => {

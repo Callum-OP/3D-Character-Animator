@@ -67,11 +67,12 @@ describe('switching clips keeps the character where it was placed', () => {
     expect(seen).toEqual([3, 5, 3, 5, 3, 5].map((v) => expect.closeTo(v)))
   })
 
-  it('Stop still shows where the keyed clip starts, and Stop then a plain clip returns home', () => {
+  it('Stop shows the home placement (not the keyed clip\'s frame 0), and a plain clip stays home', () => {
     const { model, A, B } = setup('place-3')
     pick(A, keysA)
     stop()
-    expect(model.root.position.x).toBeCloseTo(3)
+    // Stop shows the rest: the home placement, never frame 0's position key (see stop() in animation.js).
+    expect(model.root.position.x).toBeCloseTo(5)
     pick(B)
     expect(model.root.position.x).toBeCloseTo(5)
     stop()
