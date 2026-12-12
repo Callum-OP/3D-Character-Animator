@@ -1004,6 +1004,30 @@ function cloneObjectRoot(source, originalMaterials = null) {
 const _pickRaycaster = new THREE.Raycaster()
 const _pickNdc = new THREE.Vector2()
 
+// SkinnedMesh#raycast skins every vertex once to build its bounding sphere/box and then caches them forever.
+// Once the pose moves the body away from where it stood at that first pick or render (a lock that moves the
+// body, IK, keyed hip motion…), the ray fails the stale sphere test and the character can't be clicked at all.
+// Recompute them before each pick, once per shared position buffer (see posing.js's pickPartRegion).
+function refreshSkinnedPickBounds(roots) {
+  const bySource = new Map()
+  for (const root of roots) {
+    root.traverse((obj) => {
+      if (!obj.isSkinnedMesh || !obj.visible) return
+      const src = obj.geometry?.getAttribute('position')
+      if (!src) return
+      const shared = bySource.get(src)
+      if (shared && shared.skeleton === obj.skeleton && shared.bindMatrix.equals(obj.bindMatrix)) {
+        obj.boundingSphere = shared.boundingSphere.clone()
+        obj.boundingBox = shared.boundingBox.clone()
+        return
+      }
+      obj.computeBoundingBox()
+      obj.computeBoundingSphere()
+      bySource.set(src, obj)
+    })
+  }
+}
+
 export function pickObjectId(ndcX, ndcY) {
   if (!o.camera) return null
   const propRoots = o.objects.filter((e) => e.root.visible).map((e) => e.root)
@@ -1012,6 +1036,7 @@ export function pickObjectId(ndcX, ndcY) {
   if (!roots.length) return null
   _pickNdc.set(ndcX, ndcY)
   _pickRaycaster.setFromCamera(_pickNdc, o.camera)
+  refreshSkinnedPickBounds(roots)
   const hits = _pickRaycaster.intersectObjects(roots, true)
   if (!hits.length) return null
   let obj = hits[0].object

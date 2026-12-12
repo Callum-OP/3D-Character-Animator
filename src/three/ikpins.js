@@ -46,7 +46,8 @@ const k = {
   selected: null, // the selected entry (its marker carries the gizmo)
   visible: true,
   gizmoMode: 'translate',
-  gizmoGrabbed: false,
+  gizmoGrabbed: false, // true once per interaction that actually MOVED the marker (see objectChange)
+  draggingViaGizmo: false, // true between dragging-changed(true) and (false)
 }
 
 // characterId -> { model, enabled, entries: Map<pinId, entry> }
@@ -72,10 +73,16 @@ export function initIk(refs) {
   transform.setSize(0.8)
   transform.addEventListener('dragging-changed', (e) => {
     k.controls.enabled = !e.value && !k.controls.locked
-    if (e.value) k.gizmoGrabbed = true
-    else commitMarkerDrag()
+    k.draggingViaGizmo = e.value
+    if (!e.value) commitMarkerDrag()
   })
-  transform.addEventListener('objectChange', () => k.requestRender())
+  transform.addEventListener('objectChange', () => {
+    // Only a press that actually moved the marker counts as a grab. The handles' invisible pick padding is
+    // generous, so a click aimed at the character near a pin used to be swallowed as a "gizmo grab" and
+    // never selected anything (same rule as objects.js / lights.js).
+    if (k.draggingViaGizmo) k.gizmoGrabbed = true
+    k.requestRender()
+  })
   k.transform = transform
   k.helper = transform.getHelper()
   k.helper.traverse((o) => {

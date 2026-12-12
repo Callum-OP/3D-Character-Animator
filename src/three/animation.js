@@ -1768,8 +1768,21 @@ function sampleClipRange(clip, fps, startTime, endTime, prune = true, opts = {})
     }
     if (rootBone) {
       a.model.root.updateWorldMatrix(true, true)
+      if (!startWorld) {
+        // Travel is measured from frame 0, so the clip's sideways start offset is rebased onto the placement.
+        // Height is not: the hip is baked at its REST height, so measure height from where the hip would stand
+        // at rest on frame 0. A clip whose hip starts lower than rest (most mocap, any crouched start) then keeps
+        // that height in the root keys, instead of the whole character being lifted to rest height on Key position.
+        const animated = rootBone.position.clone()
+        if (rootBoneRestPos) rootBone.position.copy(rootBoneRestPos)
+        rootBone.updateWorldMatrix(false, false)
+        const restY = rootBone.getWorldPosition(_wp).y
+        rootBone.position.copy(animated)
+        rootBone.updateWorldMatrix(false, false)
+        startWorld = rootBone.getWorldPosition(new THREE.Vector3())
+        startWorld.y = restY
+      }
       rootBone.getWorldPosition(_wp)
-      if (!startWorld) startWorld = _wp.clone()
       rootKeys.push({
         time: t - start,
         pos: [

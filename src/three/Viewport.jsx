@@ -713,7 +713,10 @@ function Viewport() {
 
       // Always consume the gizmo-grab flags so a real drag never leaks into
       // the next, unrelated click.
-      const grabbed = consumeObjectGizmoGrab() || consumeCameraGizmoGrab() || consumeLightGizmoGrab() || consumeIkGizmoGrab()
+      // (Each is called before combining: with || a grab on one gizmo left the others' flags set, and a stale
+      // flag then swallowed the next, unrelated click.)
+      const grabs = [consumeObjectGizmoGrab(), consumeCameraGizmoGrab(), consumeLightGizmoGrab(), consumeIkGizmoGrab()]
+      const grabbed = grabs.some(Boolean)
       if (!start || e.button !== 0 || grabbed) return
       const dx = e.clientX - start.x
       const dy = e.clientY - start.y

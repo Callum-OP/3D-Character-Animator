@@ -74,3 +74,36 @@ describe('Object mode: gizmo does not linger after switching modes', () => {
     expect(isObjectGizmoAttached()).toBe(true)
   })
 })
+describe('Object mode: a posed character stays clickable', () => {
+  // SkinnedMesh#raycast caches its bounds the first time it is tested. Moving the body away from that spot
+  // with the bones (a lock that moves the body, IK, keyed hip travel…) left every later click testing the
+  // stale bounds, so the character could not be selected at all, however often it was clicked.
+  it('still hits the character after its bones have moved it somewhere else', () => {
+    const refs = makeRefs()
+    initObjects(refs)
+
+    const root = new THREE.Group()
+    const hips = new THREE.Bone()
+    hips.name = 'Hips'
+    root.add(hips)
+    const geometry = new THREE.BoxGeometry(2, 2, 2)
+    const count = geometry.getAttribute('position').count
+    geometry.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(new Array(count * 4).fill(0), 4))
+    geometry.setAttribute('skinWeight', new THREE.Float32BufferAttribute(Array.from({ length: count * 4 }, (_, i) => (i % 4 === 0 ? 1 : 0)), 4))
+    const mesh = new THREE.SkinnedMesh(geometry, new THREE.MeshBasicMaterial())
+    root.add(mesh)
+    mesh.bind(new THREE.Skeleton([hips]))
+    root.position.set(0, -6, 0) // below the other tests' characters, which sit at the origin
+    refs.scene.add(root)
+    root.updateMatrixWorld(true)
+    setCharacterObject('char-skinned', root, 'Skinned')
+
+    expect(pickObjectId(0, -0.6)).toBe('char-skinned') // first pick caches the bounds where it stands
+
+    hips.position.set(6, 0, 0) // the body moves over by 6 (the character's root stays put)
+    root.updateMatrixWorld(true)
+    mesh.skeleton.update()
+    expect(pickObjectId(0.6, -0.6)).toBe('char-skinned') // where the body is drawn now (6, -6) of ±10
+    expect(pickObjectId(0, -0.6)).toBe(null) // and no longer where it used to be
+  })
+})

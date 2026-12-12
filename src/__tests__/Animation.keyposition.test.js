@@ -175,6 +175,23 @@ describe('Key position never moves anything it was not asked to move', () => {
     })
   })
 
+  it('A3. keeps the clip\'s height: a hip that starts below its rest height is not lifted back up to it', () => {
+    // Mocap usually stands a little lower than the rig's rest pose (and a crouched start much lower). Only the
+    // start's sideways offset is rebased onto the placement; raising the hip to rest height made the feet float.
+    const model = load()
+    const clip = model.clips[0]
+    const hipTrack = clip.tracks.find((t) => t.name === 'Hips.position')
+    for (let i = 1; i < hipTrack.values.length; i += 3) hipTrack.values[i] -= 0.08
+    showClip('Dash vault')
+    const original = sample(model)
+    pressKeyPosition(model)
+    const after = sample(model)
+    after.forEach((frame, i) => {
+      expect(frame.hipsWorld[1], `hip height @frame ${FRAMES[i]}`).toBeCloseTo(original[i].hipsWorld[1], 4)
+      expect(frame.footWorld[1], `foot height @frame ${FRAMES[i]}`).toBeCloseTo(original[i].footWorld[1], 4)
+    })
+  })
+
   it('B. converted to edit keys first, then keyed', () => {
     const model = load()
     bakeOnly('Dash vault')
