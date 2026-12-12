@@ -616,6 +616,9 @@ export default function PoseLibrary({ onOpenPoseFinder }) {
     return [...mine.filter((e) => e.kind === tab), ...basics, ...presets]
   }, [tab, mine])
   const userTypes = useMemo(() => (tab ? listTypes(tab) : []), [tab, typesVersion])
+  // Types for the save dropdown, split into your own (types you made, or used on your saves) and the presets'.
+  const mineTypes = useMemo(() => [...new Set([...userTypes, ...items.filter((i) => i.source === 'mine').map((i) => i.category).filter(Boolean)])], [items, userTypes])
+  const presetTypes = useMemo(() => [...new Set(items.filter((i) => i.source !== 'mine').map((i) => i.category).filter(Boolean))].filter((c) => !mineTypes.includes(c)), [items, mineTypes])
   const categories = useMemo(() => [...new Set([...items.map((i) => i.category).filter(Boolean), ...userTypes])], [items, userTypes])
   const q = query.trim().toLowerCase()
   const shown = items.filter((i) =>
@@ -886,7 +889,15 @@ export default function PoseLibrary({ onOpenPoseFinder }) {
         />
       )}
       <div className="pl-grid" style={retarget ? { display: 'none' } : undefined}>
-        {shown.map((entry) => (
+        {(() => {
+          // Your own entries first, then the presets, each under its own heading when both are listed.
+          const own = shown.filter((e) => e.source === 'mine')
+          const presets = shown.filter((e) => e.source !== 'mine')
+          const groups = [['mine', tab === 'face' ? 'Your expressions' : tab === 'animation' ? 'Your animations' : 'Your poses', own], ['presets', 'Presets', presets]]
+          const labelled = source === 'all' && own.length > 0 && presets.length > 0
+          return groups.filter(([, , list]) => list.length).map(([key, label, list]) => [
+            labelled && <div key={`section-${key}`} className="pl-section" role="heading" aria-level={3}>{label} <span className="pl-section-count">{list.length}</span></div>,
+            ...list.map((entry) => (
           <Card
             key={entry.id || entry.name}
             entry={entry}
@@ -902,7 +913,9 @@ export default function PoseLibrary({ onOpenPoseFinder }) {
               setPreviewVersion((version) => version + 1)
             }}
           />
-        ))}
+            )),
+          ])
+        })()}
         {!shown.length && <div className="pl-empty">{items.length ? 'Nothing matches.' : EMPTY[tab]}</div>}
       </div>
 
@@ -927,7 +940,16 @@ export default function PoseLibrary({ onOpenPoseFinder }) {
           onChange={(e) => { if (e.target.value === '__new__') { setNewType({}); setNewTypeName('') } else setSaveType(e.target.value) }}
         >
           <option value="">No type</option>
-          {categories.map((c) => <option key={c} value={c}>{c}</option>)}
+          {mineTypes.length > 0 && (
+            <optgroup label="Your types">
+              {mineTypes.map((c) => <option key={c} value={c}>{c}</option>)}
+            </optgroup>
+          )}
+          {presetTypes.length > 0 && (
+            <optgroup label="Preset types">
+              {presetTypes.map((c) => <option key={c} value={c}>{c}</option>)}
+            </optgroup>
+          )}
           <option value="__new__">＋ New type…</option>
         </select>
       </div>

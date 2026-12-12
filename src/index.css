@@ -3985,7 +3985,31 @@ img.pl-thumb-model { object-fit: contain; }
 .pl-sliders summary { cursor: pointer; font-weight: 600; font-size: calc(13px * var(--ui-text, 1)); }
 .pl-foot { display: flex; flex-wrap: wrap; gap: 6px; }
 .pl-foot .pl-search { flex: 1 1 100%; }
-.pl-type { flex: 1 1 auto; max-width: 100%; box-sizing: border-box; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--panel-border); background: rgba(var(--tint-rgb), .05); color: inherit; }
+/* The type dropdown: a solid theme background (a see-through one left the open list on the browser's white
+   while the text stayed light), its own chevron, and options/groups painted in the theme too. */
+.pl-type {
+  flex: 1 1 auto; max-width: 100%; box-sizing: border-box; min-height: 30px;
+  padding: 5px 26px 5px 8px; border-radius: 6px; border: 1px solid var(--panel-border);
+  appearance: none; -webkit-appearance: none; cursor: pointer;
+  color: var(--text); font: inherit; font-size: calc(12px * var(--ui-text, 1));
+  text-overflow: ellipsis; white-space: nowrap; overflow: hidden;
+  background-color: var(--panel-bg-2);
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--text) 50%),
+    linear-gradient(135deg, var(--text) 50%, transparent 50%);
+  background-position: calc(100% - 13px) 55%, calc(100% - 9px) 55%;
+  background-size: 4px 4px, 4px 4px;
+  background-repeat: no-repeat;
+}
+.pl-type:hover { border-color: color-mix(in srgb, var(--accent) 60%, var(--panel-border)); }
+.pl-type:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+.pl-type option, .pl-type optgroup { background-color: var(--panel-bg-2); color: var(--text); }
+.pl-type optgroup { font-style: normal; font-weight: 600; color: var(--text-dim, var(--text)); }
+/* "All" lists your own entries and the presets in separate, labelled runs. */
+.pl-section { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; margin-top: 4px; font-size: calc(11px * var(--ui-text, 1)); font-weight: 600; text-transform: uppercase; letter-spacing: .05em; color: var(--text-dim, var(--text)); }
+.pl-section:first-child { margin-top: 0; }
+.pl-section::after { content: ''; flex: 1; height: 1px; background: var(--panel-border); }
+.pl-section-count { font-weight: 500; opacity: .7; }
 .pl-msg { font-size: calc(12px * var(--ui-text, 1)); opacity: .85; }
 .hand-controls { display: grid; gap: 6px; margin-top: 6px; }
 .hand-slider { display: grid; grid-template-columns: 64px 1fr 40px; align-items: center; gap: 6px; font-size: calc(12px * var(--ui-text, 1)); }

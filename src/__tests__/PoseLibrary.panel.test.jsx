@@ -131,6 +131,24 @@ describe('Pose Library panel', () => {
     expect(screen.getByTitle('Apply “Wave”')).toBeTruthy()
   })
 
+  it('lists your own entries apart from the presets, and splits the save types the same way', async () => {
+    await store.putEntry({ kind: 'hand', name: 'My Point', category: 'Gestures', data: { bones: {} } })
+    useStore.setState({ poseLibraryTab: 'hand' })
+    const { container } = render(<PoseLibrary />)
+    await screen.findByTitle('Apply “My Point”')
+    const headings = [...container.querySelectorAll('.pl-section')].map((h) => h.firstChild.textContent.trim())
+    expect(headings).toEqual(['Your poses', 'Presets'])
+    // Your entry comes before the built-in hands, under its own heading.
+    const order = [...container.querySelectorAll('.pl-grid > *')].map((el) => el.classList.contains('pl-section') ? el.firstChild.textContent.trim() : el.querySelector('[title^="Apply"]')?.title)
+    expect(order.indexOf('Apply “My Point”')).toBeLessThan(order.indexOf('Presets'))
+    expect(order.indexOf('Apply “Fist”')).toBeGreaterThan(order.indexOf('Presets'))
+    const groups = [...container.querySelectorAll('.pl-type optgroup')].map((g) => [g.label, [...g.children].map((o) => o.value)])
+    expect(groups).toEqual([['Your types', ['Gestures']], ['Preset types', ['Basic']]])
+    // Showing only one source drops the headings.
+    fireEvent.click(screen.getByText('Mine'))
+    expect(container.querySelector('.pl-section')).toBeNull()
+  })
+
   it('hand tab offers the built-in hands, side and strength', async () => {
     useStore.setState({ poseLibraryTab: 'hand' })
     render(<PoseLibrary />)
