@@ -59,6 +59,33 @@ function layerOf(data, keepGaze = true) {
 }
 
 // ---- Bone faces ----
+// Face bones cannot be read back exactly (several shapes can make much the same move), so the values last set on them
+// are kept with the character, with the pose they made: while the bones still hold that pose, those are the face's
+// values; once something else moved them (posing, undo, a clip), they are read back from the bones instead.
+function bonePoseSig(model, names) {
+  const set = new Set(names)
+  const out = []
+  for (const b of model.bones) if (set.has(b.name)) out.push(...b.quaternion.toArray(), ...b.position.toArray())
+  return out
+}
+function rememberBoneValues(model, names, values) {
+  model.__faceBoneValues = { names, values: { ...values }, sig: bonePoseSig(model, names) }
+}
+function recallBoneValues(model, names, read) {
+  const m = model.__faceBoneValues
+  if (m && m.names.length === names.length && m.names.every((n, i) => n === names[i])) {
+    const sig = bonePoseSig(model, names)
+    if (sig.length === m.sig.length && sig.every((v, i) => Math.abs(v - m.sig[i]) < 1e-6)) return { ...m.values }
+  }
+  return read()
+}
+function faceRigBoneValuesNow(model) {
+  return recallBoneValues(model, faceRigBoneNames(model), () => readFaceRigBoneValues(model) || {})
+}
+function ownFaceBoneValuesNow(model, fit) {
+  return recallBoneValues(model, fit.used, () => readOwnFaceBoneValues(model, fit))
+}
+
 function applyFaceBones(model, entry, opts) {
   if (faceRigMode(model) !== 'bones') return applyOwnFaceBones(model, entry, opts)
   const { strength, mode, onChange, keepGaze, history = true } = opts
@@ -70,12 +97,13 @@ function applyFaceBones(model, entry, opts) {
     throw new Error(`“${entry?.name || 'This expression'}” has nothing the face bones can do (it was saved from other shape keys).`)
   }
   const s = Math.max(0, Math.min(1.5, Number(strength)))
-  const current = readFaceRigBoneValues(model) || {}
+  const current = faceRigBoneValuesNow(model)
   const mix = mode === 'add' ? { ...current } : layer.keeps(current)
   for (const [name, v] of values) mix[name] = (mix[name] || 0) + v * s
   const quats = faceRigBoneQuats(model, mix)
   if (history) beginBonesAdjust(faceRigBoneNames(model))
   setBonesLive(quats)
+  rememberBoneValues(model, faceRigBoneNames(model), mix)
   if (history) endBonesAdjust() // one undo step, in the pose's own undo
   requestRender()
   onChange?.()
@@ -94,11 +122,12 @@ function applyOwnFaceBones(model, entry, { strength, mode, onChange, keepGaze, h
     throw new Error(`“${entry?.name || 'This expression'}” has nothing this character's face bones can do.`)
   }
   const s = Math.max(0, Math.min(1.5, Number(strength)))
-  const current = readOwnFaceBoneValues(model, fit)
+  const current = ownFaceBoneValuesNow(model, fit)
   const mix = mode === 'add' ? { ...current } : layer.keeps(current)
   for (const [name, v] of values) mix[name] = (mix[name] || 0) + v * s
   if (history) beginBonesAdjust(fit.used)
   setBonesLive(ownFaceBonePose(fit, mix))
+  rememberBoneValues(model, fit.used, mix)
   if (history) endBonesAdjust()
   requestRender()
   onChange?.()
@@ -172,10 +201,11 @@ export function applyFaceEntry(entry, { strength = 1, mode = 'replace', target =
     const r = onBones
     if (r.values.size || mode === 'replace') {
       bonesBefore = boneSnapshot(model, fit.used)
-      const current = readOwnFaceBoneValues(model, fit)
+      const current = ownFaceBoneValuesNow(model, fit)
       const mix = mode === 'add' ? { ...current } : layer.keeps(current)
       for (const [name, v] of r.values) mix[name] = (mix[name] || 0) + v * s
       setBonesLive(ownFaceBonePose(fit, mix))
+      rememberBoneValues(model, fit.used, mix)
       bonesAfter = boneSnapshot(model, fit.used)
       applied += r.values.size
       matched += r.matched
@@ -237,9 +267,9 @@ export function readGaze(target = 'auto') {
 // The character's face values right now, canonical where the name is known: { values, raw }.
 export function captureFace(model = getCurrentModel(), target = 'auto') {
   if (faceTargetFor(target, model) === 'bones') {
-    if (faceRigMode(model) === 'bones') return { values: readFaceRigBoneValues(model) || {}, raw: {} }
+    if (faceRigMode(model) === 'bones') return { values: faceRigBoneValuesNow(model), raw: {} }
     const fit = ownFaceBones(model)
-    return { values: fit ? readOwnFaceBoneValues(model, fit) : {}, raw: {} }
+    return { values: fit ? ownFaceBoneValuesNow(model, fit) : {}, raw: {} }
   }
   const current = new Map()
   for (const k of keysOf(model)) {
@@ -251,7 +281,7 @@ export function captureFace(model = getCurrentModel(), target = 'auto') {
   const fit = mayHaveOwnFaceBones(model) ? ownFaceBones(model) : null
   if (fit) {
     const have = new Set([...current.keys()].map((n) => canonicalShapeName(n)).filter(Boolean))
-    for (const [k, v] of Object.entries(readOwnFaceBoneValues(model, fit))) if (!have.has(k) && !(k in out.values)) out.values[k] = v
+    for (const [k, v] of Object.entries(ownFaceBoneValuesNow(model, fit))) if (!have.has(k) && !(k in out.values)) out.values[k] = v
   }
   return out
 }
@@ -270,4 +300,119 @@ export async function saveCurrentFace(name, category, target = 'auto') {
     ...(type ? { category: type } : {}),
     data: { values, raw },
   })
+}
+
+// ---- Face sliders: one slider per face shape, on shape keys or on face bones ----
+// Shape keys: one slider per face shape key (by its own name; every mesh with that name moves). Face bones (the Face
+// Rigger's or the character's own): one slider per ARKit shape they can make, turning the bones the way the expressions
+// do. Each drag is one undo step (beginFaceSliders … endFaceSliders).
+export const FACE_SLIDER_GROUPS = ['Brows', 'Eyes', 'Looking', 'Cheeks & nose', 'Jaw', 'Mouth', 'Tongue', 'Whole expressions', 'Other']
+const GROUP_RULES = [['Brows', /^brow/], ['Looking', /^eyeLook/], ['Eyes', /^eye/], ['Cheeks & nose', /^(cheek|nose)/], ['Jaw', /^jaw/], ['Mouth', /^mouth/], ['Tongue', /^tongue/]]
+const PART_WORDS = new Set(['mouth', 'brow', 'cheek', 'nose', 'jaw', 'tongue', 'eye'])
+
+export function faceSliderGroup(canon) {
+  if (!canon) return 'Other'
+  if (canon.startsWith('expr:') || canon.startsWith('preset:')) return 'Whole expressions'
+  for (const [g, re] of GROUP_RULES) if (re.test(canon)) return g
+  return 'Other'
+}
+
+// "mouthSmileLeft" → "Smile L", "eyeBlink:both" → "Blink (both)", "jawLeft" → "Left" (a way the jaw moves, not a side);
+// whole expressions and unknown names as they are.
+const DIRECTION_SHAPES = new Set(['jawLeft', 'jawRight', 'mouthLeft', 'mouthRight'])
+export function faceSliderLabel(canon, raw = canon) {
+  if (!canon || canon.startsWith('expr:') || canon.startsWith('preset:')) return raw
+  let [base, side] = canon.split(':')
+  const sided = !DIRECTION_SHAPES.has(base) && base.match(/^(.+?)(Left|Right)$/)
+  if (sided) {
+    base = sided[1]
+    side = sided[2] === 'Left' ? 'L' : 'R'
+  }
+  const words = base.replace(/([A-Z])/g, ' $1').toLowerCase().trim().split(/\s+/)
+  if (words.length > 1 && PART_WORDS.has(words[0])) words.shift()
+  if (side === 'both') words.push('(both)')
+  else if (side === 'L' || side === 'R') words.push(side)
+  const s = words.join(' ')
+  return s.charAt(0).toUpperCase() + s.slice(1)
+}
+
+// Which side of the face a shape is for: { pair: the shape without its side, side: 'L' | 'R' | null }. Shapes with a
+// left and a right (smile, blink, brow down …) pair up, so one slider can move both.
+export function faceSliderSide(canon) {
+  if (!canon) return { pair: null, side: null }
+  const [base, tag] = canon.split(':')
+  if (tag === 'L' || tag === 'R') return { pair: base, side: tag }
+  const m = !DIRECTION_SHAPES.has(base) && base.match(/^(.+?)(Left|Right)$/)
+  if (m) return { pair: m[1], side: m[2] === 'Left' ? 'L' : 'R' }
+  return { pair: null, side: null }
+}
+
+const SHAPE_ORDER = new Map(FACE_SHAPE_NAMES.map((n, i) => [n, i]))
+const sliderSort = (a, b) =>
+  FACE_SLIDER_GROUPS.indexOf(a.group) - FACE_SLIDER_GROUPS.indexOf(b.group) ||
+  (SHAPE_ORDER.get(a.canon) ?? 1e6) - (SHAPE_ORDER.get(b.canon) ?? 1e6) ||
+  a.label.localeCompare(b.label)
+
+// The active character's face sliders: { drive: 'shapes' | 'bones' | null, items: [{ id, canon, label, group, value }] }.
+// id is the shape key's name (shapes) or the ARKit name (bones).
+export function faceSliders(target = 'auto', model = getCurrentModel()) {
+  const drive = model ? faceTargetFor(target, model) : null
+  if (!drive) return { drive: null, items: [] }
+  let items
+  if (drive === 'shapes') {
+    items = keysOf(model)
+      .map((k) => [k, canonicalShapeName(k.name)])
+      .filter(([, canon]) => canon)
+      .map(([k, canon]) => ({ id: k.name, canon, label: faceSliderLabel(canon, k.name), group: faceSliderGroup(canon), value: readShapeKey(k) }))
+  } else {
+    const own = faceRigMode(model) !== 'bones'
+    const fit = own ? ownFaceBones(model) : null
+    const names = own ? fit?.shapes || [] : FACE_SHAPE_NAMES
+    const values = (own ? fit && ownFaceBoneValuesNow(model, fit) : faceRigBoneValuesNow(model)) || {}
+    items = names.map((n) => ({ id: n, canon: n, label: faceSliderLabel(n), group: faceSliderGroup(n), value: values[n] || 0 }))
+  }
+  return { drive, items: items.sort(sliderSort) }
+}
+
+// Start a slider change: what to undo to, and (bones) the face's values to change one of.
+export function beginFaceSliders(target = 'auto') {
+  const model = getCurrentModel()
+  const drive = model ? faceTargetFor(target, model) : null
+  if (!drive) return null
+  const session = { model, drive, before: faceSnapshot(model), base: null, fit: null }
+  if (drive === 'bones') {
+    if (faceRigMode(model) === 'bones') session.base = faceRigBoneValuesNow(model)
+    else {
+      session.fit = ownFaceBones(model)
+      session.base = session.fit ? ownFaceBoneValuesNow(model, session.fit) : {}
+    }
+  }
+  return session
+}
+
+// Set one slider (0…1) now, without an undo step.
+export function setFaceSliderLive(session, id, value) {
+  if (!session) return
+  const v = Math.max(0, Math.min(1, Number(value) || 0))
+  const { model } = session
+  if (session.drive === 'shapes') {
+    const key = keysOf(model).find((k) => k.name === id)
+    if (key) writeShapeKey(key, v)
+  } else {
+    session.base[id] = v
+    if (session.fit) {
+      setBonesLive(ownFaceBonePose(session.fit, session.base))
+      rememberBoneValues(model, session.fit.used, session.base)
+    } else {
+      const quats = faceRigBoneQuats(model, session.base)
+      if (quats) setBonesLive(quats)
+      rememberBoneValues(model, faceRigBoneNames(model), session.base)
+    }
+  }
+  requestRender()
+}
+
+// Finish: one undo step for everything since beginFaceSliders (nothing if it did not change).
+export function endFaceSliders(session, onChange) {
+  if (session) commitGaze(session.before, onChange)
 }

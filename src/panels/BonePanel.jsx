@@ -818,7 +818,7 @@ export default function BonePanel() {
           <button className="btn secondary" onClick={() => useStore.getState().openPoseLibrary('body')}>Open library</button>
         </FxButtons>
       </FxCollapse>
-      <FxCollapse title="Face & Expressions" hint="smile, blink, jaw… from shape keys">
+      <FxCollapse title="Face & Expressions" hint="smile, blink, jaw… face sliders, shape keys or face bones">
         <FaceExpressionSection onMessage={setPoseMsg} />
       </FxCollapse>
       <IkPinsSection />

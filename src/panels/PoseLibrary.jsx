@@ -24,7 +24,7 @@ import HandPoseSection from './HandPoseSection.jsx'
 import FaceThumb from './FaceThumb.jsx'
 import { facePresetEntries } from '../three/faceExpressions.js'
 import { applyFaceEntry, saveCurrentFace, describeFaceKeys } from '../three/faceActions.js'
-import { FaceTargetPicker } from './FaceExpressionSection.jsx'
+import { FaceTargetPicker, FaceSliders } from './FaceExpressionSection.jsx'
 import RetargetEditor from './RetargetEditor.jsx'
 import { useRowMenu } from './rowMenu.jsx'
 import { useFloatingPanel } from './useFloatingPanel.js'
@@ -910,6 +910,12 @@ export default function PoseLibrary({ onOpenPoseFinder }) {
         <details className="pl-sliders">
           <summary>Hand sliders (open ↔ fist)</summary>
           <HandPoseSection onMessage={setMsg} onPreviewChange={setHandAdjust} />
+        </details>
+      )}
+      {tab === 'face' && (
+        <details className="pl-sliders">
+          <summary>Face sliders (shape keys or face bones)</summary>
+          <FaceSliders target={faceTarget} inline />
         </details>
       )}
 

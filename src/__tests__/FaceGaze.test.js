@@ -8,7 +8,7 @@ import { initPosing, setPoseModel } from '../three/posing.js'
 import { initPartRig } from '../three/partRig.js'
 import { __seedCharacterForTest } from '../three/scene.js'
 import { buildFaceRig } from '../three/faceRig.js'
-import { applyFaceEntry, resetFace, faceSnapshot, setGazeLive, commitGaze, readGaze } from '../three/faceActions.js'
+import { applyFaceEntry, resetFace, faceSnapshot, setGazeLive, commitGaze, readGaze, faceSliders, beginFaceSliders, setFaceSliderLive, endFaceSliders, faceSliderLabel } from '../three/faceActions.js'
 import { gazeValues, gazeOf, isGazeName, FACE_PRESETS, facePresetEntries } from '../three/faceExpressions.js'
 
 const undo = () => performUndo(useStore.getState())
@@ -196,5 +196,69 @@ describe('eye poses and expressions on face bones', () => {
     const off = eyeHeld(false, 'eyes-off')
     expect(off.held).toBe(0)
     expect(off.model.__faceRig.spec.eyes).toBe(false)
+  })
+})
+
+describe('face sliders', () => {
+  const setup = (id, make) => {
+    initObjects(refs)
+    initPosing(refs)
+    initPartRig({ requestRender: () => {} })
+    clearUndoHistory()
+    const model = make()
+    __seedCharacterForTest(id, model, scene)
+    return model
+  }
+  const drag = (id, values) => {
+    const s = beginFaceSliders()
+    for (const v of values) setFaceSliderLive(s, id, v)
+    endFaceSliders(s)
+  }
+
+  it('names the shapes plainly', () => {
+    expect(faceSliderLabel('mouthSmileLeft')).toBe('Smile L')
+    expect(faceSliderLabel('eyeLookUpRight')).toBe('Look up R')
+    expect(faceSliderLabel('jawOpen')).toBe('Open')
+    expect(faceSliderLabel('jawLeft')).toBe('Left') // the jaw moving left, not the left side
+    expect(faceSliderLabel('browOuterUp:R')).toBe('Outer up R')
+    expect(faceSliderLabel('eyeBlink:both')).toBe('Blink (both)')
+  })
+
+  it('lists the face shape keys, grouped, and slides one with one undo step per drag', () => {
+    const model = setup('slide-keys', keyedCharacter)
+    const mesh = model.meshes[0]
+    const v = (n) => mesh.morphTargetInfluences[mesh.morphTargetDictionary[n]]
+    const { drive, items } = faceSliders()
+    expect(drive).toBe('shapes')
+    expect(items.map((it) => it.id).sort()).toEqual([...NAMES].sort())
+    expect(items.find((it) => it.id === 'jawOpen').group).toBe('Jaw')
+    expect(items.find((it) => it.id === 'eyeLookUpLeft').group).toBe('Looking')
+    drag('mouthSmileLeft', [0.2, 0.6, 0.7])
+    expect(v('mouthSmileLeft')).toBeCloseTo(0.7)
+    expect(faceSliders().items.find((it) => it.id === 'mouthSmileLeft').value).toBeCloseTo(0.7)
+    undo()
+    expect(v('mouthSmileLeft')).toBe(0)
+  })
+
+  it('on a face made of bones, slides the shapes the bones can make', () => {
+    const model = setup('slide-bones', boneCharacter)
+    buildFaceRig(model, { markers: MARKERS, meshIndices: [0], mode: 'bones', strength: 1 })
+    setPoseModel(model)
+    const { drive, items } = faceSliders()
+    expect(drive).toBe('bones')
+    expect(items.some((it) => it.id === 'jawOpen')).toBe(true)
+    const jaw = model.bones.find((b) => b.name === 'Face_Jaw')
+    const rest = new THREE.Quaternion().fromArray(model.__faceRig.bones.rest.Face_Jaw)
+    drag('jawOpen', [0.3, 0.8])
+    expect(jaw.quaternion.angleTo(rest)).toBeGreaterThan(0.05)
+    expect(faceSliders().items.find((it) => it.id === 'jawOpen').value).toBeGreaterThan(0.6)
+    drag('mouthSmileLeft', [0.5]) // another slider leaves the jaw where it was, and nothing else creeps in
+    const now = Object.fromEntries(faceSliders().items.map((it) => [it.id, it.value]))
+    expect(now.jawOpen).toBeCloseTo(0.8)
+    expect(now.mouthSmileLeft).toBeCloseTo(0.5)
+    for (const [k, v] of Object.entries(now)) if (k !== 'jawOpen' && k !== 'mouthSmileLeft') expect(v).toBe(0)
+    undo()
+    undo()
+    expect(jaw.quaternion.angleTo(rest)).toBeLessThan(1e-4)
   })
 })

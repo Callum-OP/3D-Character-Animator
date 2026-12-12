@@ -1,7 +1,7 @@
 import { useState, useRef } from 'react'
 import { useStore } from '../store.js'
 import { FACE_PRESETS } from '../three/faceExpressions.js'
-import { applyFaceEntry, describeFaceKeys, saveCurrentFace, faceSnapshot, setGazeLive, commitGaze, readGaze } from '../three/faceActions.js'
+import { applyFaceEntry, describeFaceKeys, saveCurrentFace, faceSnapshot, setGazeLive, commitGaze, readGaze, faceSliders, beginFaceSliders, setFaceSliderLive, endFaceSliders, faceSliderSide, FACE_SLIDER_GROUPS } from '../three/faceActions.js'
 import FaceThumb from './FaceThumb.jsx'
 import { FxButtons, FxCheck } from './FxCards.jsx'
 
@@ -63,6 +63,7 @@ export default function FaceExpressionSection({ onMessage }) {
             Add on top of the current face
           </FxCheck>
           <LookPad target={target} onMessage={onMessage} />
+          <FaceSliders target={target} />
         </>
       )}
       <FxButtons wide>
@@ -159,6 +160,125 @@ function LookPad({ target, onMessage }) {
         <span>Drag to look around</span>
         <button className="btn secondary" onClick={centre}>Look ahead</button>
       </div>
+    </div>
+  )
+}
+
+// Every face shape as a slider, grouped (brows, eyes, mouth …), like the hand sliders: Left, Right or Both (one slider
+// moves a left / right pair together). The character's face shape keys, or, on a face made of bones, the shapes its
+// face bones can make. One undo step per drag (or per run of key presses). inline: always open (the Pose Library's
+// Face tab, inside its own fold); otherwise behind a "Face sliders…" button.
+export function FaceSliders({ target, inline = false }) {
+  useStore((s) => s.shapeKeyVersion) // follows undo, expressions and the look pad
+  useStore((s) => s.poseVersion)
+  useStore((s) => s.activeCharacterId)
+  const [open, setOpen] = useState(inline)
+  const [side, setSide] = useState('both')
+  const [filter, setFilter] = useState('')
+  const [, redraw] = useState(0)
+  const session = useRef(null)
+  const live = useRef({})
+  if (!open) {
+    return (
+      <button className="btn secondary face-sliders-open" onClick={() => setOpen(true)} title="One slider per face shape: brows, eyes, mouth …">
+        Face sliders…
+      </button>
+    )
+  }
+  const { drive, items } = faceSliders(target)
+  // rows: one per shape, or (Both) one per left / right pair
+  const rows = []
+  const pairs = new Map()
+  for (const it of items) {
+    const { pair, side: s } = faceSliderSide(it.canon)
+    if (!s) rows.push({ key: it.id, label: it.label, group: it.group, items: [it], hint: it.id })
+    else if (side === 'both') {
+      const k = `${it.group}|${pair}`
+      let row = pairs.get(k)
+      if (!row) {
+        row = { key: k, label: it.label.replace(/ [LR]$/, ''), group: it.group, items: [], hint: '' }
+        pairs.set(k, row)
+        rows.push(row)
+      }
+      row.items.push(it)
+      row.hint = row.items.map((x) => x.id).join(' + ')
+    } else if (s === side) rows.push({ key: it.id, label: it.label, group: it.group, items: [it], hint: it.id })
+  }
+  const q = filter.trim().toLowerCase()
+  const shown = q ? rows.filter((r) => r.label.toLowerCase().includes(q) || r.hint.toLowerCase().includes(q) || r.group.toLowerCase().includes(q)) : rows
+  const start = () => {
+    if (!session.current) session.current = beginFaceSliders(target)
+  }
+  const finish = () => {
+    if (!session.current) return
+    endFaceSliders(session.current, () => useStore.getState().bumpShapeKeyVersion?.())
+    session.current = null
+    live.current = {}
+    useStore.getState().bumpShapeKeyVersion?.()
+  }
+  const change = (row, v) => {
+    const oneOff = !session.current
+    start()
+    for (const it of row.items) {
+      setFaceSliderLive(session.current, it.id, v)
+      live.current[it.id] = v
+    }
+    redraw((n) => n + 1)
+    if (oneOff) finish()
+  }
+  const valueOf = (row) => row.items.reduce((a, it) => a + (live.current[it.id] ?? it.value), 0) / row.items.length
+  return (
+    <div className={'face-sliders' + (inline ? ' face-sliders-inline' : '')}>
+      {!inline && (
+        <div className="face-sliders-head">
+          <b>Face sliders</b>
+          <button className="btn secondary" onClick={() => setOpen(false)}>Hide</button>
+        </div>
+      )}
+      <div className="seg" role="group" aria-label="Which side of the face">
+        {[['L', 'Left'], ['R', 'Right'], ['both', 'Both']].map(([key, label]) => (
+          <button key={key} className={'seg-btn' + (side === key ? ' active' : '')} onClick={() => { finish(); setSide(key) }}>
+            {label}
+          </button>
+        ))}
+      </div>
+      <div className="face-sliders-note">
+        {!drive ? 'This character has no face shape keys or face bones yet.' : drive === 'bones' ? 'The sliders move the face bones.' : 'Each slider is one of the face shape keys.'}
+        {drive && side === 'both' ? ' Both moves the left and right together.' : ''}
+      </div>
+      {drive && <input className="face-sliders-filter" type="search" placeholder="Find a shape (smile, blink…)" aria-label="Find a face slider" value={filter} onChange={(e) => setFilter(e.target.value)} />}
+      {drive && !shown.length && <div className="face-sliders-empty">{rows.length ? 'No slider matches.' : 'Nothing on this face to slide.'}</div>}
+      {FACE_SLIDER_GROUPS.map((g) => {
+        const list = shown.filter((r) => r.group === g)
+        if (!list.length) return null
+        return (
+          <div key={g} className="face-sliders-group">
+            <div className="face-sliders-title">{g}</div>
+            {list.map((row) => {
+              const v = valueOf(row)
+              return (
+                <label key={row.key} className="hand-slider face-slider" title={row.hint === row.label ? row.hint : `${row.label} (${row.hint})`}>
+                  <span>{row.label}</span>
+                  <input
+                    type="range"
+                    min="0"
+                    max="100"
+                    value={Math.round(v * 100)}
+                    aria-label={row.label}
+                    onPointerDown={start}
+                    onPointerUp={finish}
+                    onKeyDown={start}
+                    onKeyUp={finish}
+                    onBlur={finish}
+                    onChange={(e) => change(row, Number(e.target.value) / 100)}
+                  />
+                  <b>{Math.round(v * 100)}%</b>
+                </label>
+              )
+            })}
+          </div>
+        )
+      })}
     </div>
   )
 }
