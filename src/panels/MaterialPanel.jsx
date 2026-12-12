@@ -25,6 +25,15 @@ const SHADING_OPTIONS = [
   { value: 'soft', label: 'Soft' },
   { value: 'flat', label: 'Flat' },
 ]
+// Tone mapping, in plain words. 'auto' is how the app has always looked.
+const FILM_LOOK_OPTIONS = [
+  { value: 'auto', label: 'Automatic', hint: 'Filmic in Realistic, untouched everywhere else.' },
+  { value: 'aces', label: 'Punchy film', hint: 'Rich contrast and deep colours, like a movie.' },
+  { value: 'agx', label: 'Gentle film', hint: 'Soft, natural highlights; bright lights never look burnt out.' },
+  { value: 'neutral', label: 'True colours', hint: 'Keeps colours as they are and only tames the brightest spots.' },
+  { value: 'off', label: 'None', hint: 'No film look at all, even in Realistic.' },
+]
+
 const GRADING_OPTIONS = [
   { value: 'none', label: 'Neutral' },
   { value: 'warm', label: 'Warm' },
@@ -416,6 +425,8 @@ export default function MaterialPanel() {
         <span className="radio-hint">Use grading for a restrained shot mood without overpowering the original colours.</span>
       </label>
 
+      <FilmLookControl disabled={materialMode === 'unlit'} />
+
       {sceneLights.length > 0 && characterOrder.length > 0 && (
         <div className="light-controls">
           <div className="field-label" style={{ marginTop: 0 }}>Light linking</div>
@@ -795,6 +806,22 @@ export default function MaterialPanel() {
         </details>
       )}
     </div>
+  )
+}
+
+// Tone mapping choice. Flat colour shows exact colours, so it is not offered there.
+function FilmLookControl({ disabled }) {
+  const toneMapping = useStore((s) => s.toneMapping)
+  const setToneMapping = useStore((s) => s.setToneMapping)
+  const current = FILM_LOOK_OPTIONS.find((o) => o.value === toneMapping) || FILM_LOOK_OPTIONS[0]
+  return (
+    <label className="field standalone-control" title="How bright and dark parts are turned into screen colours">
+      <span className="field-label">Film look</span>
+      <select className="select" value={current.value} disabled={disabled} onChange={(e) => setToneMapping(e.target.value)}>
+        {FILM_LOOK_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+      </select>
+      <span className="radio-hint">{disabled ? 'Flat colour always shows the exact colours.' : current.hint}</span>
+    </label>
   )
 }
 

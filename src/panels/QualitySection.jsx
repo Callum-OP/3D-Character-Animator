@@ -9,6 +9,8 @@ export default function QualitySection() {
   const qualityPreset = useStore((s) => s.qualityPreset)
   const setQualityPreset = useStore((s) => s.setQualityPreset)
   const preset = getQualityPreset(qualityPreset)
+  const advancedLighting = useStore((s) => s.advancedLighting)
+  const setAdvancedLighting = useStore((s) => s.setAdvancedLighting)
 
   return (
     <div className="quality-section">
@@ -28,6 +30,22 @@ export default function QualitySection() {
       </div>
       <p className="panel-hint" style={{ marginTop: 6 }}>
         {preset.hint}
+      </p>
+      <label
+        className="toggle-row"
+        title="Real glass that bends what is behind it, shiny metal and mirrors that reflect the studio, and no pauses when the look changes. Needs a stronger computer."
+      >
+        <input
+          type="checkbox"
+          checked={!!advancedLighting}
+          onChange={(e) => setAdvancedLighting(e.target.checked)}
+        />
+        Advanced lighting
+      </label>
+      <p className="panel-hint" style={{ marginTop: 2 }}>
+        {advancedLighting
+          ? 'On: real glass, shiny reflections, and shaders built in the background. Turn off if the app feels slow.'
+          : 'Off: glass is simply see-through and shiny surfaces reflect less. Lighter on slower computers.'}
       </p>
     </div>
   )

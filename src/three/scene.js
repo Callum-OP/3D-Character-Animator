@@ -45,9 +45,21 @@ import {
   resizePostFX,
   setDepthOfField,
   setBlurEffect,
+  setBloomEffect,
+  setPostFXEdgeSmoothing,
   renderPostFX,
+  postFXNeeded,
   disposePostFX,
 } from './postfx.js'
+import { createShaderWarmup } from './shaderWarmup.js'
+import {
+  initShinyFloor,
+  setShinyFloor,
+  setShinyFloorAllowed,
+  placeShinyFloor,
+  disposeShinyFloor,
+} from './shinyFloor.js'
+import { setReflectionEnvMap, setSurfaceAdvancedLighting } from './surfaceMaterials.js'
 import {
   initPosing,
   setPoseModel,
@@ -340,6 +352,16 @@ const state = {
   envMap: null, // baked studio-room environment texture, for IBL fill lighting
   contextLost: false, // WebGL context currently lost (GPU reset/crash); rendering paused
   envLightingOn: false,
+  bloomWanted: false, // Glow setting
+  bloomStrength: 0.8,
+  bloomOn: false, // ... and allowed by the Quality preset / performance settings
+  glowCheckedAt: 0,
+  glowFound: false,
+  shinyFloorWanted: false,
+  shinyFloorStrength: 0.5,
+  toneMappingChoice: 'auto', // Film look (see setToneMappingChoice)
+  realisticMode: false,
+  flatMode: false,
   modelCenter: new THREE.Vector3(0, 1, 0),
   modelRadius: 1, // ~max model dimension, for light distance + shadow camera
 
@@ -378,7 +400,13 @@ const state = {
   recordingMeta: null, // { ext, blobType, restore } for the recording in progress
   outputOverride: null, // { width, height } while rendering at a fixed export size
   resizeObserver: null,
+  shaderWarmup: createShaderWarmup(), // new shaders compile in the background instead of freezing (see shaderWarmup.js)
+  advancedLighting: false, // Settings > Quality > Advanced lighting (see setAdvancedLighting)
+  shaderRetryTimer: null,
 }
+
+// How far the floor grid floats above the ground plane (world units), so they never z-fight.
+const GRID_LIFT = 0.002
 
 // Fallback map size; the real one follows the Shadow quality setting (see shadowSettings.js).
 const SHADOW_MAP_SIZE = 4096
@@ -450,12 +478,11 @@ export function initScene(container) {
   // driver refuses to link a shader, fall back to three's stock shadow filtering and
   // rebuild every material once, instead of leaving objects invisible.
   renderer.debug.onShaderError = (gl, program, glVertexShader, glFragmentShader) => {
-    console.error(
-      'Shader failed to compile:',
-      gl.getProgramInfoLog(program),
-      gl.getShaderInfoLog(glVertexShader),
-      gl.getShaderInfoLog(glFragmentShader),
-    )
+    const logs = [gl.getProgramInfoLog(program), gl.getShaderInfoLog(glVertexShader), gl.getShaderInfoLog(glFragmentShader)]
+    console.error('Shader failed to compile:', ...logs)
+    // Only an error the filter could have caused is worth the fallback: it rebuilds every material (a long
+    // stall) and swaps the contact-hardening shadows for plain ones for the rest of the session.
+    if (!shaderErrorMayBeShadowFilter(logs.join('\n'))) return
     if (!revertShadowFilter()) return
     console.warn('Switched to the standard shadow filter after a shader error.')
     applyShadowFilter() // the standard filter wants a plain blur radius, not the contact-hardening one
@@ -469,9 +496,11 @@ export function initScene(container) {
   // Wrap the renderer for the (optional) inverted-hull outline pass.
   initOutline(renderer)
 
-  // Optional camera effects: depth of field + uniform blur.
+  // Optional camera effects: depth of field, uniform blur and glow.
   initPostFX(renderer)
   resizePostFX(width, height, getPerformancePixelRatio())
+  // The effects pass draws off-screen without MSAA; it smooths edges itself when the canvas would have.
+  setPostFXEdgeSmoothing(!!renderer.getContextAttributes?.()?.antialias)
 
   // --- Scene ---
   const scene = new THREE.Scene()
@@ -488,6 +517,9 @@ export function initScene(container) {
   const pmremGenerator = new THREE.PMREMGenerator(renderer)
   state.pmremGenerator = pmremGenerator
   state.envMap = bakeStudioEnvironment(pmremGenerator)
+  // Mirror / chrome / gold surfaces reflect this even while studio lighting is off, so they never
+  // turn black (see surfaceMaterials.js).
+  setReflectionEnvMap(state.envMap)
 
   // --- WebGL context loss ---
   // The GPU process can reset under heavy load (or be restarted after a driver
@@ -502,12 +534,24 @@ export function initScene(container) {
   })
   canvas.addEventListener('webglcontextrestored', () => {
     state.contextLost = false
+    state.shaderWarmup.reset() // every program has to be built again
     try {
       const oldMap = state.envMap
       state.pmremGenerator?.dispose()
       state.pmremGenerator = new THREE.PMREMGenerator(renderer)
       state.envMap = bakeStudioEnvironment(state.pmremGenerator)
       if (state.scene && state.scene.environment === oldMap) state.scene.environment = state.envMap
+      setReflectionEnvMap(state.envMap)
+      // Mirror-like surfaces hold the studio map directly; point them at the re-baked one.
+      state.scene?.traverse((obj) => {
+        const mats = Array.isArray(obj.material) ? obj.material : obj.material ? [obj.material] : []
+        for (const m of mats) {
+          if (m.envMap === oldMap) {
+            m.envMap = state.envMap
+            m.needsUpdate = true
+          }
+        }
+      })
     } catch (err) {
       console.warn('Could not rebuild the environment map after context restore', err)
     }
@@ -804,6 +848,7 @@ export function initScene(container) {
 
   // --- Grid helper (toggleable) ---
   const gridHelper = new THREE.GridHelper(10, 20, 0x555a66, 0x33363f)
+  gridHelper.position.y = GRID_LIFT
   scene.add(gridHelper)
   state.gridHelper = gridHelper
 
@@ -820,6 +865,11 @@ export function initScene(container) {
   ground.material.userData.outlineParameters = { visible: false } // never outline it
   scene.add(ground)
   state.ground = ground
+
+  // --- Shiny floor (optional planar reflection; off by default, see shinyFloor.js) ---
+  // Only characters, props and lights appear in the reflection.
+  initShinyFloor(scene, isReflectedInFloor)
+  placeShinyFloor(0, 0, 0, 10)
 
   // --- Blob ground shadow (cheap: a soft radial sprite, not shadow mapping) ---
   const shadow = new THREE.Mesh(
@@ -862,6 +912,15 @@ export function initScene(container) {
   setNightSettings(s.night)
   setDepthOfField(s.dofEnabled, s.dofFocusDistance, s.dofAperture, s.dofMaxBlur)
   setBlurEffect(s.blurEnabled, s.blurAmount)
+  state.bloomWanted = !!s.bloomEnabled
+  state.bloomStrength = s.bloomStrength
+  state.shinyFloorWanted = !!s.shinyFloor
+  state.shinyFloorStrength = s.shinyFloorStrength
+  state.toneMappingChoice = s.toneMapping || 'auto'
+  state.realisticMode = s.materialMode === 'realistic'
+  state.flatMode = s.materialMode === 'unlit'
+  applyToneMapping()
+  applyFancyEffects()
 
   // --- Resize handling ---
   const resizeObserver = new ResizeObserver(() => handleResize())
@@ -869,6 +928,16 @@ export function initScene(container) {
   state.resizeObserver = resizeObserver
 
   requestRender()
+}
+
+// Could this shader error come from the custom shadow filter (shadowDarkening.js)? A log that names
+// something else entirely (a varying from another hook, say) means no; an empty or vague log (some
+// drivers say only "link failed") keeps the old, cautious answer of yes.
+export function shaderErrorMayBeShadowFilter(log) {
+  const text = String(log || '')
+  if (/shadow|uShadowFilter|dsDisk|dsFiltered|dsNoise|dsGolden|texture2DCompare|unpackRGBAToDepth/i.test(text)) return true
+  const namesSomethingElse = /ERROR:\s*\d+:\d+:/i.test(text) || /varying\s+\w+\s+does not match/i.test(text)
+  return !namesSomethingElse
 }
 
 // Coalesced single-frame render. Multiple calls in one tick => one draw.
@@ -889,7 +958,7 @@ function scheduleRender() {
   state.renderScheduled = true
   requestAnimationFrame(() => {
     state.renderScheduled = false
-    renderOnce({ cameraOnly: !state.shadowRefresh.take() })
+    renderOnce({ cameraOnly: !state.shadowRefresh.take(), mayWait: true })
   })
 }
 
@@ -969,7 +1038,9 @@ function commitFramingChange(frame) {
   commitViewportView(before)
 }
 
-function renderOnce({ cameraOnly = false } = {}) {
+// mayWait: an on-screen frame (not an export or a recording frame) may be held back while new shaders
+// compile in the background; the viewport keeps the previous frame meanwhile (see shaderWarmup.js).
+function renderOnce({ cameraOnly = false, mayWait = false } = {}) {
   if (!state.renderer || state.contextLost) return
   const now = typeof performance !== 'undefined' ? performance.now() : 0
   if (state.lastRenderAt > 0 && now > state.lastRenderAt) {
@@ -989,6 +1060,7 @@ function renderOnce({ cameraOnly = false } = {}) {
   updateLightSources() // ghost source sphere on the selected light + size-driven shadow softness
   const camera = state.viewCamera || state.camera
   if (camera === state.camera) updateFreeCameraClipping()
+  if (mayWait && !shadersReadyFor(camera)) return
   const culledBefore = state.cullSignature
   const restoreCulling = applyRenderCulling(camera)
   // Reuse the last shadow maps only on a camera-only frame (see requestCameraRender) where the set of
@@ -1007,7 +1079,7 @@ function renderOnce({ cameraOnly = false } = {}) {
     }
     // Camera effects (DOF/blur) render the scene into an offscreen target and
     // blur it; when both are off this is a no-op and we draw straight to screen.
-    const usedPostFX = renderPostFX(camera, drawScene)
+    const usedPostFX = renderPostFX(camera, drawScene, { glow: state.bloomOn && sceneHasGlow() })
     if (!usedPostFX) drawScene()
     // Same task as the draw, so the canvas still holds this frame.
     if (state.videoCapture) state.videoCapture.onFrame(now)
@@ -1016,6 +1088,21 @@ function renderOnce({ cameraOnly = false } = {}) {
     restoreLightEffects()
     restoreCulling()
   }
+}
+
+// Are the shaders this frame needs compiled? If some are still compiling in the background, ask again
+// shortly (a playing timeline asks on its own next tick) and keep the previous frame on screen.
+function shadersReadyFor(camera) {
+  if (!state.advancedLighting) return true // draw at once, as before (Advanced lighting turns the warm-up on)
+  const offscreen = postFXNeeded({ glow: state.bloomOn && sceneHasGlow() })
+  if (state.shaderWarmup.ready(state.renderer, state.scene, camera, { offscreen })) return true
+  if (!state.continuous && !state.shaderRetryTimer) {
+    state.shaderRetryTimer = setTimeout(() => {
+      state.shaderRetryTimer = null
+      requestRender()
+    }, 16)
+  }
+  return false
 }
 
 // Hide whole prop/character roots from the color pass when they are outside
@@ -1255,7 +1342,8 @@ export function setContinuousRender(on, reason = 'anim') {
         stepSoftCloth(animationDelta) // soft cloth / swing zones on parts (after every pose change above)
         updateCamTransition(animationDelta) // glide any in-progress camera cut
         resyncObjectGizmo() // keep a character's model gizmo attached to its moving animated root
-        renderOnce()
+        // A recording needs every frame drawn; otherwise a frame whose shaders are still compiling is skipped.
+        renderOnce({ mayWait: !state.recorder && !state.videoCapture && !state.recordingFrameInterval })
       } catch (err) {
         console.error('Render tick failed, skipping this frame:', err)
       }
@@ -3981,6 +4069,7 @@ function collectSettings() {
     defaultLightingEnabled: s.defaultLightingEnabled,
     envLightingEnabled: s.envLightingEnabled,
     envLightingIntensity: s.envLightingIntensity,
+    toneMapping: s.toneMapping,
     outlineEnabled: s.outlineEnabled,
     outlineWidth: s.outlineWidth,
     outlineColor: s.outlineColor,
@@ -4394,7 +4483,7 @@ async function applyProjectDataNow(record) {
     'rimSoftEnabled', 'rimSoftIntensity', 'rimSoftWidth',
     'rimHardEnabled', 'rimHardIntensity', 'rimHardWidth',
     'lightIntensity', 'lightAzimuth', 'lightElevation', 'defaultLightingEnabled',
-    'envLightingEnabled', 'envLightingIntensity',
+    'envLightingEnabled', 'envLightingIntensity', 'toneMapping',
     'outlineEnabled', 'outlineWidth', 'outlineColor', 'outlineOpacity', 'softenEnabled', 'softenAmount',
     'showGrid', 'showGround', 'limbLimits', 'lockHipMovement', 'hipMovementMode', 'solidBackground', 'backgroundColor', 'autoDecimate',
     'animFps', 'animDuration', 'boneViewMode',
@@ -4718,10 +4807,12 @@ function placeShadowUnder(box) {
     state.ground.scale.set(r, r, 1)
     // Ground plane sits right at y = 0
     state.ground.position.set(center.x, 0, center.z)
+    placeShinyFloor(center.x, 0, center.z, r)
   }
   
-  // The grid sits right above the ground plane at y = 0
-  if (state.gridHelper) state.gridHelper.position.y = 0
+  // The grid sits a hair above the ground plane (and the shiny floor), so the two never z-fight:
+  // at exactly y = 0 the grid all but vanished whenever a camera effect drew the frame off-screen.
+  if (state.gridHelper) state.gridHelper.position.y = GRID_LIFT
   
   if (state.shadow) {
     const footprint = Math.max(size.x, size.z) * 0.7
@@ -4814,12 +4905,14 @@ export function setQualityPreset(id) {
   }
   if (state.shadowCfg) state.shadowMap = !getShadowQuality().blob // the shadow-quality ceiling changed
   applyShadowMode() // (also re-sizes the shadow maps)
+  applyFancyEffects()
   requestRender()
 }
 
 function applyPerformanceSettings() {
   if (state.renderer) state.renderer.setPixelRatio(getPerformancePixelRatio())
   applyShadowMode()
+  applyFancyEffects()
   requestRender()
 }
 
@@ -5418,15 +5511,124 @@ export function setEnvironmentLighting(enabled, intensity = 1) {
   requestRender()
 }
 
-// Realistic mode renders with filmic (ACES) tone mapping for natural highlight roll-off and
-// contrast; every other mode stays untouched (no tone mapping), so existing looks don't change.
-export function setRealisticToneMapping(on) {
+// Advanced lighting (Settings > Quality, off by default). On: glass refracts what is behind it, shiny
+// surfaces reflect the studio even without environment lighting, and new shaders build in the background
+// (the last frame stays up meanwhile) instead of freezing the app. Off: glass is plain see-through and the
+// app draws every change at once, as it always did: lighter on modest PCs.
+export function setAdvancedLighting(on) {
+  const next = !!on
+  setSurfaceAdvancedLighting(next)
+  if (state.advancedLighting === next) return
+  state.advancedLighting = next
+  state.shaderWarmup.reset()
+  if (state.renderer) applyModelMaterials() // glass and reflections are part of each material
+  requestRender()
+}
+
+// Tone mapping ("Film look" in Look). 'auto' keeps the long-standing behaviour: Realistic mode
+// renders with filmic (ACES) tone mapping for natural highlight roll-off and contrast, every other
+// mode has none, so existing looks don't change. The other choices apply in every lit mode.
+export const TONE_MAPPINGS = {
+  aces: THREE.ACESFilmicToneMapping,
+  agx: THREE.AgXToneMapping,
+  neutral: THREE.NeutralToneMapping,
+  off: THREE.NoToneMapping,
+}
+
+export function toneMappingFor(choice, realistic, flat = false) {
+  if (flat) return THREE.NoToneMapping // Flat colour shows the exact colours
+  if (choice && choice !== 'auto' && TONE_MAPPINGS[choice] !== undefined) return TONE_MAPPINGS[choice]
+  return realistic ? THREE.ACESFilmicToneMapping : THREE.NoToneMapping
+}
+
+function applyToneMapping() {
   if (!state.renderer) return
-  const next = on ? THREE.ACESFilmicToneMapping : THREE.NoToneMapping
+  const next = toneMappingFor(state.toneMappingChoice, state.realisticMode, state.flatMode)
   if (state.renderer.toneMapping === next) return
   state.renderer.toneMapping = next
   state.renderer.toneMappingExposure = 1
   requestRender()
+}
+
+export function setRealisticToneMapping(on, flat = false) {
+  state.realisticMode = !!on
+  state.flatMode = !!flat
+  applyToneMapping()
+}
+
+export function setToneMappingChoice(choice) {
+  state.toneMappingChoice = choice || 'auto'
+  applyToneMapping()
+}
+
+// ---------------------------------------------------------------------------
+// Glow (bloom) and the shiny floor. Both are settings the user turns on or off; the Quality preset
+// (Potato) and "Reduce expensive effects" switch them off without changing the setting.
+// ---------------------------------------------------------------------------
+
+function fancyEffectsAllowed() {
+  return state.quality.effects !== false && !(state.performanceMode && state.performanceEffects)
+}
+
+function applyFancyEffects() {
+  const allowed = fancyEffectsAllowed()
+  state.bloomOn = allowed && !!state.bloomWanted
+  setBloomEffect(state.bloomOn, state.bloomStrength)
+  setShinyFloorAllowed(allowed)
+  setShinyFloor(state.shinyFloorWanted, state.shinyFloorStrength)
+  state.glowCheckedAt = 0 // look again on the next frame
+  requestRender()
+}
+
+export function setGlowSettings(enabled, strength) {
+  state.bloomWanted = !!enabled
+  if (strength != null) state.bloomStrength = strength
+  applyFancyEffects()
+}
+
+export function setShinyFloorSettings(enabled, strength) {
+  state.shinyFloorWanted = !!enabled
+  if (strength != null) state.shinyFloorStrength = strength
+  applyFancyEffects()
+}
+
+// Scene children drawn into the shiny floor's reflection: characters, props/images and lights.
+function isReflectedInFloor(child) {
+  if (child.isLight) return true
+  for (const model of state.characters.values()) if (model.root === child) return true
+  return isObjectRoot(child)
+}
+
+// Does anything visible glow? (a glowing material, a glow region, or an emissive texture). Glow only
+// runs while something does, so an ordinary scene never pays for it. Checked at most twice a
+// second; the walk itself is cheap.
+const GLOW_CHECK_MS = 500
+function sceneHasGlow() {
+  const now = typeof performance !== 'undefined' ? performance.now() : 0
+  if (state.glowCheckedAt && now - state.glowCheckedAt < GLOW_CHECK_MS && !state.outputOverride) return state.glowFound
+  state.glowCheckedAt = now
+  state.glowFound = false
+  if (!state.scene) return false
+  const glows = (m) => {
+    if (!m || m.visible === false) return false
+    if (m.emissive && m.emissiveIntensity > 0 && (m.emissive.r + m.emissive.g + m.emissive.b) * m.emissiveIntensity > 0.05) return true
+    const rg = m.userData && m.userData.regionUniforms && m.userData.regionUniforms.rgGlow
+    if (rg) for (const v of rg.value) if (v.w > 0) return true
+    return false
+  }
+  const visit = (obj) => {
+    if (state.glowFound || !obj.visible) return
+    if (obj.isMesh) {
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material]
+      if (mats.some(glows)) {
+        state.glowFound = true
+        return
+      }
+    }
+    for (const child of obj.children) visit(child)
+  }
+  visit(state.scene)
+  return state.glowFound
 }
 
 // ---------------------------------------------------------------------------
@@ -5434,6 +5636,9 @@ export function setRealisticToneMapping(on) {
 // ---------------------------------------------------------------------------
 
 export function disposeScene() {
+  if (state.shaderRetryTimer) clearTimeout(state.shaderRetryTimer)
+  state.shaderRetryTimer = null
+  state.shaderWarmup.dispose()
   if (state.dollyUndoTimer) clearTimeout(state.dollyUndoTimer)
   state.dollyUndoTimer = null
   state.dollyUndoBefore = null
@@ -5442,6 +5647,7 @@ export function disposeScene() {
   disposeCurrentModel()
   disposeObjects()
   disposeCameras()
+  disposeShinyFloor()
   disposeIk()
   disposeFlattener()
   disposeSoftCloth()

@@ -43,7 +43,7 @@ export function patchLightsChunk(source) {
         ? `\n\t\tdsShadow = mix( 1.0, dsShadow, dsReachFade( length( ${rangeLight}.position - geometryPosition ), ${rangeLight}.distance ) );`
         : ''
       return `{
-		float dsShadow = ( directLight.visible && receiveShadow && uShadowImmune < 0.5 ) ? ${shadowCall} : 1.0;${reachFade}
+		float dsShadow = ( directLight.visible && receiveShadow && uShadowImmune < 0.5 && DS_FACES_LIGHT( directLight.direction ) ) ? ${shadowCall} : 1.0;${reachFade}
 		float dsWeight = dot( directLight.color, vec3( 0.2126, 0.7152, 0.0722 ) ) * saturate( dot( geometryNormal, directLight.direction ) );
 		dsLightSum += dsWeight;
 		dsLitSum += dsWeight * dsShadow;
@@ -99,6 +99,16 @@ export function patchOpaqueChunk(source) {
 
 export function patchCommonChunk(source) {
   return `${source}
+// Does this pixel face the light? Where it doesn't, a lit-only material (PBR / Lambert / Phong) gets
+// nothing from that light whatever its shadow says, and it adds nothing to dsLightSum either, so the
+// shadow-map lookup (the costliest part of a lit pixel with realistic shadows) is skipped with no
+// change to the picture. Toon ramps do light the far side, and clearcoat uses its own normal, so
+// those always look up the shadow.
+#if ( defined( STANDARD ) || defined( LAMBERT ) || defined( PHONG ) ) && ! defined( USE_CLEARCOAT )
+	#define DS_FACES_LIGHT( dir ) ( dot( geometryNormal, dir ) > 0.0 )
+#else
+	#define DS_FACES_LIGHT( dir ) true
+#endif
 uniform float uShadowDarkness;
 uniform vec3 uShadowTint; // luminance-normalised shadow colour (1,1,1 = plain darkening)
 uniform float uNightAmt; // night mode strength, 0 = off
@@ -277,6 +287,9 @@ export const SHADOW_FILTER_GLSL = `
 
 			// Nothing between this point and the light within reach: fully lit.
 			if ( blockers < 0.5 ) return 1.0;
+			// Blocked everywhere the search looked (it covers the widest blur this filter can use): deep in
+			// the shadow, so the disc below would only confirm it. Skip its taps.
+			if ( blockers > float( searchTaps ) - 0.5 ) return 0.0;
 
 			float blockerDepth = blockerSum / blockers;
 			float penumbraWorld = lightTan * ( sc.z - blockerDepth ) * uShadowFilterA.z;

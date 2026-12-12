@@ -18,6 +18,10 @@ import {
   setPerformanceEffects,
   setDofSettings,
   setBlurSettings,
+  setGlowSettings,
+  setShinyFloorSettings,
+  setToneMappingChoice,
+  setAdvancedLighting,
   applyModelMaterials,
   setLightSettings,
   setDefaultLightingEnabled,
@@ -369,11 +373,25 @@ function Viewport() {
   useEffect(() => {
     setBlurSettings(blurEnabled, blurAmount)
   }, [blurEnabled, blurAmount])
+  const bloomEnabled = useStore((s) => s.bloomEnabled)
+  const bloomStrength = useStore((s) => s.bloomStrength)
+  useEffect(() => {
+    setGlowSettings(bloomEnabled, bloomStrength)
+  }, [bloomEnabled, bloomStrength])
+  const shinyFloor = useStore((s) => s.shinyFloor)
+  const shinyFloorStrength = useStore((s) => s.shinyFloorStrength)
+  useEffect(() => {
+    setShinyFloorSettings(shinyFloor, shinyFloorStrength)
+  }, [shinyFloor, shinyFloorStrength])
+  const toneMapping = useStore((s) => s.toneMapping)
+  useEffect(() => {
+    setToneMappingChoice(toneMapping)
+  }, [toneMapping])
 
   // All material/shading/outline-width state funnels through applyModelMaterials.
   const materialMode = useStore((s) => s.materialMode)
   useEffect(() => {
-    setRealisticToneMapping(materialMode === 'realistic')
+    setRealisticToneMapping(materialMode === 'realistic', materialMode === 'unlit')
   }, [materialMode])
   const toonSteps = useStore((s) => s.toonSteps)
   const colorGrading = useStore((s) => s.colorGrading)
@@ -425,6 +443,11 @@ function Viewport() {
     rimHardIntensity,
     rimHardWidth,
   ])
+
+  const advancedLighting = useStore((s) => s.advancedLighting)
+  useEffect(() => {
+    setAdvancedLighting(advancedLighting)
+  }, [advancedLighting])
 
   const lightIntensity = useStore((s) => s.lightIntensity)
   const lightAzimuth = useStore((s) => s.lightAzimuth)

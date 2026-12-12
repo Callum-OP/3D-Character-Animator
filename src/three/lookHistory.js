@@ -27,7 +27,7 @@ export const LOOK_HISTORY_KEYS = [
   'rimLightColor', 'rimSideOnly', 'rimSoftEnabled', 'rimSoftIntensity', 'rimSoftWidth',
   'rimHardEnabled', 'rimHardIntensity', 'rimHardWidth', 'rimFollowLight', 'rimFollowLightId',
   'lightIntensity', 'lightAzimuth', 'lightElevation', 'defaultLightingEnabled',
-  'envLightingEnabled', 'envLightingIntensity',
+  'envLightingEnabled', 'envLightingIntensity', 'toneMapping',
   'outlineEnabled', 'outlineWidth', 'outlineColor', 'outlineOpacity',
   'softenEnabled', 'softenAmount', 'shadows', 'night',
   // Material tab

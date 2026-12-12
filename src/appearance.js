@@ -212,6 +212,7 @@ export const ACCESSIBILITY_KEYS = [
 ]
 export const VIEWPORT_KEYS = [
   'transformOuterRing', 'showGrid', 'showGround', 'solidBackground', 'backgroundColor', 'dofEnabled', 'blurEnabled',
+  'bloomEnabled', 'bloomStrength', 'shinyFloor', 'shinyFloorStrength',
   'showStats', 'showTimelineBar', 'performanceMode', 'performanceBackgroundObjects', 'performanceLowPoly',
   'performanceResolution', 'performanceEffects', 'autoDecimate', 'edgeSmoothing', 'importTextureLimit', 'qualityPreset',
 ]

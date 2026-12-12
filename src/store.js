@@ -17,7 +17,7 @@ const APP_SETTINGS_FIELDS = [
   'exportVideoFps', 'exportVideoQuality', 'exportVideoFormat', 'showTargetFrameRateInPreview', 'exportBvhApplySpeed',
   'showGrid', 'showGround', 'solidBackground', 'backgroundColor', 'shadows', 'showStats', 'showTimelineBar',
   'performanceMode', 'performanceBackgroundObjects', 'performanceLowPoly',
-  'performanceResolution', 'performanceEffects', 'autoDecimate', 'importTextureLimit', 'edgeSmoothing', 'qualityPreset',
+  'performanceResolution', 'performanceEffects', 'autoDecimate', 'importTextureLimit', 'edgeSmoothing', 'qualityPreset', 'advancedLighting',
   'windEnabled', 'windDirection', 'windStrength', 'windFluctuation',
   'materialMode', 'toonSteps', 'colorGrading', 'materialLook', 'ambientOcclusionStrength',
   'backlightColor', 'backlightFalloff', 'rimLightColor', 'rimSideOnly',
@@ -28,6 +28,7 @@ const APP_SETTINGS_FIELDS = [
   'outlineColor', 'outlineOpacity', 'softenEnabled', 'softenAmount',
   'dofEnabled', 'dofFocusDistance', 'dofAperture', 'dofMaxBlur',
   'blurEnabled', 'blurAmount', 'transformOuterRing',
+  'bloomEnabled', 'bloomStrength', 'shinyFloor', 'shinyFloorStrength', 'toneMapping',
   // Appearance & accessibility (see src/appearance.js)
   'uiTheme', 'uiHighContrast', 'uiTextScale', 'uiControlScale', 'uiReduceMotion', 'uiStrongFocus',
   'uiEasySliders', 'uiReadableFont', 'uiTextSpacing', 'uiUnderlineLinks', 'uiColors',
@@ -521,6 +522,10 @@ export const useStore = create((set) => ({
   // Smooth edges with MSAA. Costs graphics memory (roughly 4x the canvas); read once when the viewport starts.
   edgeSmoothing: true,
   setEdgeSmoothing: (edgeSmoothing) => set({ edgeSmoothing: !!edgeSmoothing }),
+  // Advanced lighting (Settings > Quality): real glass refraction, studio reflections on shiny surfaces and
+  // background shader building. Off by default: glass alone makes every frame draw the scene twice.
+  advancedLighting: false,
+  setAdvancedLighting: (advancedLighting) => set({ advancedLighting: !!advancedLighting }),
   importTextureLimit: 0, // an extra, stricter limit (Advanced); the Quality preset sets the normal one
   setImportTextureLimit: (importTextureLimit) => set({ importTextureLimit: Number(importTextureLimit) || 0 }),
 
@@ -564,6 +569,10 @@ export const useStore = create((set) => ({
   lightLinks: {}, // light id -> character id[]; empty means every character
 
   setMaterialMode: (materialMode) => set({ materialMode }),
+  // Film look (tone mapping): 'auto' (filmic in Realistic only, as it always was), 'aces' (punchy),
+  // 'agx' (gentle), 'neutral' (true colours) or 'off'.
+  toneMapping: 'auto',
+  setToneMapping: (toneMapping) => set({ toneMapping }),
   setToonSteps: (toonSteps) => set({ toonSteps }),
   setColorGrading: (colorGrading) => set({ colorGrading }),
   // Change any of the material controls; once you've touched one by hand it is no longer "the preset".
@@ -663,6 +672,18 @@ export const useStore = create((set) => ({
   setDofMaxBlur: (dofMaxBlur) => set({ dofMaxBlur }),
   setBlurEnabled: (blurEnabled) => set({ blurEnabled }),
   setBlurAmount: (blurAmount) => set({ blurAmount }),
+
+  // ---- Glow + shiny floor (see three/postfx.js, three/shinyFloor.js) ----
+  // Glow only does any work while something in the scene glows, so it is on by default.
+  // The shiny floor draws the scene a second time, so it is off until asked for.
+  bloomEnabled: true,
+  bloomStrength: 0.8, // 0..2
+  shinyFloor: false,
+  shinyFloorStrength: 0.5, // 0..1
+  setBloomEnabled: (bloomEnabled) => set({ bloomEnabled }),
+  setBloomStrength: (bloomStrength) => set({ bloomStrength }),
+  setShinyFloor: (shinyFloor) => set({ shinyFloor }),
+  setShinyFloorStrength: (shinyFloorStrength) => set({ shinyFloorStrength }),
 
   // Apply a bundled "Style" preset (see STYLE_PRESETS in MaterialPanel.jsx) —
   // one atomic update covering material mode, lighting and outline, so the

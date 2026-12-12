@@ -6,7 +6,10 @@
 //   Low        for modest laptops: 1024 px textures, small shadow maps, native-resolution viewport, no edge smoothing,
 //              30 fps playback, very dense meshes thinned on import.
 //   Very low   for weak hardware: 512 px textures, a soft blob instead of real shadows, a reduced-resolution
-//              viewport, 30 fps playback, dense meshes thinned harder, distant props hidden.
+//              viewport, 30 fps playback, dense meshes thinned harder, distant props hidden, no glow or
+//              shiny floor.
+//
+// `effects`: whether Glow and the Shiny floor may run (false keeps them off whatever the setting).
 //
 // A preset only sets ceilings. It never changes a project: the project's own shadow quality etc. are kept and
 // are simply capped; textures and meshes are reduced as models come in (see textureImport.js), so a project
@@ -52,7 +55,7 @@ export const QUALITY_PRESETS = [
   {
     id: 'verylow',
     label: 'Potato',
-    hint: 'Lowest quality, for very weak computers or very limited memory, disables shadows.',
+    hint: 'Lowest quality, for very weak computers or very limited memory, disables shadows, glow and the shiny floor.',
     textureMax: 512,
     shadowCap: 'blob',
     pixelRatioCap: 0.75,
@@ -60,6 +63,7 @@ export const QUALITY_PRESETS = [
     frameCap: 30,
     meshBudget: 40000,
     hideDistant: true,
+    effects: false,
   },
 ]
 

@@ -7,7 +7,8 @@ import { textureMaxOf, reduceMaterial } from './textureReduce.js'
 import {
   recordMaterialSlots, buildPhysical, applySurface, applyOpacity, applyColorReplace,
   hasSurface, hasReplace, hasAnySlot, isStyledCopy, markStyledCopy, hasSlotOpacity,
-  applyToonSurface, toonOpacityLook, applyRegionLooks, hasRegions,
+  applyToonSurface, toonOpacityLook,
+  isSurfaceAdvancedLighting, applyRegionLooks, hasRegions,
 } from './surfaceMaterials.js'
 import { applyTextureLook } from './textureLook.js'
 
@@ -152,6 +153,14 @@ function hasRimHook(material) {
 }
 
 function installRimLight(material) {
+  // An unlit (MeshBasicMaterial) original, e.g. a glTF using KHR_materials_unlit, shown in Studio /
+  // Realistic: it has no lighting, normals or shadows, so the rim hook cannot link on it (and a failed
+  // link used to trip the shader safety net in scene.js, rebuilding every material and dropping the
+  // contact-hardening shadow filter). Give it the colour grade only, as Unlit mode does.
+  if (material.isMeshBasicMaterial) {
+    if (!isGradeInstalled(material)) installStyleGrade(material)
+    return
+  }
   const u = material.userData
   // The flag alone isn't proof: a cloned material (character paste, prop copy) or a
   // model imported from a file exported by the app keeps the flag in its userData
@@ -225,7 +234,7 @@ function installRimLight(material) {
       .replace(
         '#include <dithering_fragment>',
         `
-        #ifdef USE_NORMALMAP
+        #if defined( USE_NORMALMAP ) || defined( FLAT_SHADED )
           vec3 rimNormal = normal;
         #else
           vec3 rimNormal = normalize( vNormal );
@@ -364,6 +373,11 @@ function updateStyleControls(material, style = {}) {
     const su = u.styleUniforms
     if (su) su.styleColorGrading.value = u.colorGrading
   }
+}
+
+function isGradeInstalled(material) {
+  return typeof material.customProgramCacheKey === 'function' &&
+    String(material.customProgramCacheKey()).includes('charanim-grade')
 }
 
 function installStyleGrade(material) {
@@ -889,7 +903,7 @@ function applyColorOverride(target, original, ov, { surface = false, toon = null
     if (hasReplace(look) || (t.userData && t.userData.recolorUniforms)) applyColorReplace(t, look)
     // Per-face regions (never on a shared original: a mesh with regions always has its own copies)
     if (!skipRegions && (hasRegions(ov) || (t.userData && t.userData.regionUniforms))) applyRegionLooks(t, ov && ov.regions)
-    const opLook = toon ? toonOpacityLook(look) : look
+    const opLook = toon || !isSurfaceAdvancedLighting() ? toonOpacityLook(look) : look
     if ((opLook && opLook.opacity != null) || hasSlotOpacity(t)) {
       if (applyOpacity(t, src, opLook)) opacityCleared = true
     }

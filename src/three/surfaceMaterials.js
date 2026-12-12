@@ -53,6 +53,25 @@ export const SURFACE_CONTROLS = [
 
 const ALL_NULL = Object.fromEntries(SURFACE_KEYS.map((k) => [k, null]))
 
+// The baked studio environment (set by scene.js once the renderer exists). Reflective looks use
+// it directly, so chrome, gold and mirror read as shiny even with studio lighting off.
+// Advanced lighting (Settings, under Quality; off by default): real glass refraction and studio reflections
+// on shiny surfaces. Glass makes three draw the whole scene a second time every frame, so with it off glass is
+// shown as plain see-through (as the cartoon modes already show it) and shiny surfaces only reflect the
+// studio when Studio environment lighting is on.
+let advancedLighting = false
+export function setSurfaceAdvancedLighting(on) {
+  advancedLighting = !!on
+}
+export function isSurfaceAdvancedLighting() {
+  return advancedLighting
+}
+
+let reflectionEnvMap = null
+export function setReflectionEnvMap(texture) {
+  reflectionEnvMap = texture || null
+}
+
 // Presets set EVERY surface key (unset ones go back to the model's own value), so
 // switching from one to another never leaves leftovers behind. A preset may also carry
 // a colour (metals) — the panel lets you choose whether that is applied.
@@ -69,6 +88,7 @@ export const SURFACE_PRESETS = {
   velvet: P('Velvet', { roughness: 1, metalness: 0, sheen: 1, sheenRoughness: 0.4, sheenColor: '#ffffff', specularIntensity: 0 }),
   satin: P('Satin / silk', { roughness: 0.4, metalness: 0, sheen: 1, sheenRoughness: 0.25, sheenColor: '#ffffff', specularIntensity: 0.8 }),
   metal: P('Brushed metal', { roughness: 0.38, metalness: 1 }),
+  mirror: P('Mirror', { roughness: 0, metalness: 1, specularIntensity: 1, envMapIntensity: 1.2 }, { color: '#ffffff', title: 'A perfect mirror: reflects its surroundings' }),
   chrome: P('Chrome', { roughness: 0.04, metalness: 1 }, { color: '#ffffff' }),
   gold: P('Gold', { roughness: 0.22, metalness: 1 }, { color: '#ffc94a' }),
   copper: P('Copper', { roughness: 0.28, metalness: 1 }, { color: '#e08a5c' }),
@@ -238,12 +258,18 @@ export function applySurface(mat, src, look) {
   if (o.sheenColor) mat.sheenColor.set(o.sheenColor)
   else if (src.sheenColor) mat.sheenColor.copy(src.sheenColor)
   else mat.sheenColor.set('#000000')
-  mat.transmission = pick('transmission', src.transmission ?? 0)
+  // Without Advanced lighting glass is drawn as transparency instead (see glassOpacityLook), which skips
+  // three's extra full-scene pass.
+  mat.transmission = advancedLighting ? pick('transmission', src.transmission ?? 0) : 0
   mat.ior = THREE.MathUtils.clamp(pick('ior', src.ior ?? 1.5), 1, 2.333)
   mat.thickness = pick('thickness', src.thickness ?? 0)
   mat.iridescence = pick('iridescence', src.iridescence ?? 0)
   mat.specularIntensity = pick('specularIntensity', src.specularIntensity ?? 1)
   mat.envMapIntensity = pick('envMapIntensity', src.envMapIntensity ?? 1)
+  // Mirror-like looks (metals, very smooth or lacquered surfaces) always get something to reflect:
+  // without the studio environment switched on they would otherwise render dark or flat.
+  const reflective = mat.metalness >= 0.5 || mat.roughness <= 0.15 || mat.clearcoat >= 0.5
+  setMap(mat, 'envMap', src.envMap || (reflective && advancedLighting ? reflectionEnvMap : null))
 
   if (o.emissive) mat.emissive.set(o.emissive)
   else if (src.emissive) mat.emissive.copy(src.emissive)
@@ -475,7 +501,8 @@ function ensureToonSurface(mat) {
   return uniforms
 }
 
-// The slot look as the toon renderer should see it: glass becomes transparency.
+// The slot look as the toon renderer (or a lit material without Advanced lighting) should see it: glass
+// becomes transparency.
 export function toonOpacityLook(look) {
   if (look && look.transmission > 0 && look.opacity == null) return { ...look, opacity: 1 - 0.65 * look.transmission }
   return look

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { confirmDialog } from '../dialogs.js'
 import { useStore } from '../store.js'
 import QualitySection from './QualitySection.jsx'
+import { getQualityPreset } from '../three/qualityPresets.js'
 import { hasUndoHistory, clearUndoHistory } from '../three/undoHistory.js'
 
 // Side-panel section: viewport display toggles (grid, ground, background,
@@ -136,6 +137,8 @@ export default function ViewPanel() {
           strength in Scene ▸ Cameras.
         </p>
       )}
+
+      <SparkleEffects />
 
       <QualitySection />
 
@@ -297,6 +300,73 @@ export default function ViewPanel() {
     </div>
   )
 }
+// Glow and Shiny floor: two simple switches, each with one "how much" slider.
+function SparkleEffects() {
+  const bloomEnabled = useStore((s) => s.bloomEnabled)
+  const bloomStrength = useStore((s) => s.bloomStrength)
+  const shinyFloor = useStore((s) => s.shinyFloor)
+  const shinyFloorStrength = useStore((s) => s.shinyFloorStrength)
+  const setBloomEnabled = useStore((s) => s.setBloomEnabled)
+  const setBloomStrength = useStore((s) => s.setBloomStrength)
+  const setShinyFloor = useStore((s) => s.setShinyFloor)
+  const setShinyFloorStrength = useStore((s) => s.setShinyFloorStrength)
+  const qualityPreset = useStore((s) => s.qualityPreset)
+  const performanceMode = useStore((s) => s.performanceMode)
+  const performanceEffects = useStore((s) => s.performanceEffects)
+  const blockedBy = getQualityPreset(qualityPreset).effects === false
+    ? `the ${getQualityPreset(qualityPreset).label} quality setting`
+    : performanceMode && performanceEffects
+      ? '"Reduce expensive effects"'
+      : null
+
+  return (
+    <div className="sparkle-effects">
+      <label className="toggle-row" title="Glowing parts (Glow material, glow regions, lights made from parts) shine with a soft halo. Only works while something glows, so it costs nothing otherwise.">
+        <input type="checkbox" checked={bloomEnabled} onChange={(e) => setBloomEnabled(e.target.checked)} />
+        Glow
+      </label>
+      {bloomEnabled && (
+        <label className="slider-row" style={{ paddingLeft: 22 }}>
+          <span className="slider-label">Glow size</span>
+          <input
+            type="range"
+            min={0.1}
+            max={2}
+            step={0.05}
+            value={bloomStrength}
+            aria-label="Glow size"
+            onChange={(e) => setBloomStrength(Number(e.target.value))}
+          />
+          <span className="slider-value">{Math.round(bloomStrength * 100)}%</span>
+        </label>
+      )}
+
+      <label className="toggle-row" title="The floor reflects your characters and props, like a polished stage. Draws the scene twice, so it is a little slower.">
+        <input type="checkbox" checked={shinyFloor} onChange={(e) => setShinyFloor(e.target.checked)} />
+        Shiny floor
+      </label>
+      {shinyFloor && (
+        <label className="slider-row" style={{ paddingLeft: 22 }}>
+          <span className="slider-label">Shine</span>
+          <input
+            type="range"
+            min={0.05}
+            max={1}
+            step={0.05}
+            value={shinyFloorStrength}
+            aria-label="Floor shine"
+            onChange={(e) => setShinyFloorStrength(Number(e.target.value))}
+          />
+          <span className="slider-value">{Math.round(shinyFloorStrength * 100)}%</span>
+        </label>
+      )}
+      {blockedBy && (bloomEnabled || shinyFloor) && (
+        <p className="panel-hint">Glow and Shiny floor are switched off by {blockedBy}.</p>
+      )}
+    </div>
+  )
+}
+
 // Desktop app only: where Blender is, for opening .blend files. The app runs the user's
 // own Blender in the background to convert the file; nothing is bundled.
 export function BlenderSettings() {
