@@ -1,7 +1,7 @@
 import { PRIVACY_POLICY_URL } from '../links.js'
 import { autoRigAvailable } from '../three/autoRig.js'
 import { openAccordion } from './Accordion.jsx'
-import { MODEL_FORMATS, saveImagePNG, saveFramesZip, saveBVH, saveSceneModel } from '../three/exportActions.js'
+import { MODEL_FORMATS, FBX_NEEDS_DESKTOP, canExportFbx, saveImagePNG, saveFramesZip, saveBVH, saveSceneModel, saveUnityPackage } from '../three/exportActions.js'
 import { switchToClip, switchToEditAnimation } from '../three/clipSwitch.js'
 import { afterClipSaveGuard } from '../three/clipSave.js'
 import SaveErrorDialog from './SaveErrorDialog.jsx'
@@ -613,7 +613,14 @@ export default function TitleBar({ onOpenSettings, onOpenPoseFinder, onOpenMotio
 
   const onExportModel = (format) =>
     withMenuClosed(async () => {
-      const result = await saveSceneModel(format, name)
+      const slow = MODEL_FORMATS.find((f) => f.value === format)?.needsBlender
+      const result = await (slow ? saveSceneModel(format, name, { onStatus: setMsg }) : saveSceneModel(format, name))
+      setMsg(result.message)
+    })
+
+  const onExportUnity = () =>
+    withMenuClosed(async () => {
+      const result = await saveUnityPackage(name, { onStatus: setMsg })
       setMsg(result.message)
     })
 
@@ -930,10 +937,17 @@ export default function TitleBar({ onOpenSettings, onOpenPoseFinder, onOpenMotio
                       key={f.value}
                       label={`Scene model (.${f.ext})${f.value === 'glb' ? ' — recommended' : ''}`}
                       onClick={() => onExportModel(f.value)}
-                      title={f.hint}
+                      disabled={!!f.needsBlender && !canExportFbx()}
+                      title={f.needsBlender && !canExportFbx() ? FBX_NEEDS_DESKTOP : f.hint}
                     />
                   ))}
                 </SubMenu>
+                <MenuItem
+                  label="Unity package (.unitypackage)"
+                  onClick={onExportUnity}
+                  disabled={!canExportFbx()}
+                  title={canExportFbx() ? 'Every character and object as .fbx, with clips and import settings ready for Unity' : FBX_NEEDS_DESKTOP}
+                />
                 <MenuSep />
                 <MenuItem label="More export options…" onClick={onMoreExportOptions} title="Size, frame rate, quality, pose and material options live in the Export section of the side panel" />
               </SubMenu>

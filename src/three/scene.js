@@ -205,6 +205,9 @@ import {
   applyBVHRetarget,
   setPinBaker,
   getCurrentTime,
+  getCharacterClips,
+  getCharacterHome,
+  sampleCharacterAnimation,
 } from './animation.js'
 import { startWorkingFromClip } from './clipSave.js'
 import {
@@ -3214,6 +3217,230 @@ export async function exportSceneModel(format = 'glb', name = 'scene', poseMode 
     for (const c of blended) setPartRigBodyFollow(c, true)
     resumeSoftCloth()
   }
+}
+
+// ---------------------------------------------------------------------------
+// Export: .fbx and Unity package (desktop app + the user's own Blender)
+//
+// Each model is built as a clean rig with its animation (exportRig.js), written as a .glb, and turned into an .fbx by
+// Blender (electron/fbxExport.cjs).
+//   'fbx'    one file: everything visible where it stands, with the animation that is selected
+//   'unity'  one .fbx per character and per object, each at its own origin, with every clip, in a .unitypackage
+// ---------------------------------------------------------------------------
+
+const FBX_WEB_MESSAGE =
+  'FBX and Unity export need the desktop app, which uses your own copy of Blender (free from blender.org) to write the file. ' +
+  'In the browser, export a GLB instead.'
+
+function fbxBridge() {
+  const b = typeof window !== 'undefined' && window.animare && window.animare.blender
+  return b && b.exportFbx ? b : null
+}
+
+// What a character can play: its selected animation, or (all) every clip plus the in-app animation if it has keys.
+function animationSpecs(id, all) {
+  const store = useStore.getState()
+  const isActive = id === state.activeCharacterId
+  const c = isActive ? store : store.characters[id]
+  if (!c) return []
+  const animData = c.animData
+  const keyed = hasKeys(animData) || (animData?.root || []).length > 0
+  const common = { animData, meshTracks: isActive }
+  const edit = { ...common, source: 'edit', name: 'In-app animation', duration: store.animDuration }
+  const clips = getCharacterClips(id).filter((k) => k.duration > 0)
+  const spec = (k) => ({
+    ...common, source: 'clip', name: k.name, clipName: k.name,
+    inPlace: k.name === c.activeClipName ? !!c.removeClipMovement : k.inPlace,
+  })
+  if (all) return [...clips.map(spec), ...(keyed ? [edit] : [])]
+  if (c.playbackSource === 'edit') return keyed ? [edit] : []
+  return clips.filter((k) => k.name === c.activeClipName).map(spec)
+}
+
+const breathe = () => new Promise((resolve) => setTimeout(resolve, 0)) // let the progress text paint
+
+export async function exportFbxModel(target, name = 'scene', {
+  animation = true, poseMode = 'current', clips = 'all', rig = 'auto', bakeLook = false, combineMeshes: combineOption = false, onStatus = () => {},
+} = {}) {
+  const bridge = fbxBridge()
+  if (!bridge) return { ok: false, message: FBX_WEB_MESSAGE }
+  const unity = target === 'unity'
+  const all = getAllRootsForExport()
+  // A prop held by a bone is already inside its character, and moves with it there.
+  const isInside = (root) => all.some((other) => other.root !== root && !!root.parent && isWithin(root.parent, other.root))
+  const items = all.filter((item) => !isInside(item.root))
+  if (!items.length) return { ok: false, message: 'Nothing to export — load a character or add an object first.' }
+
+  suspendSoftCloth()
+  const blended = [...state.characters.values()].filter((c) => c.__partRigBodyFollow)
+  for (const c of blended) setPartRigBodyFollow(c, false)
+  let restored = false
+  const restore = () => {
+    if (restored) return
+    restored = true
+    for (const c of blended) setPartRigBodyFollow(c, true)
+    resumeSoftCloth()
+  }
+  try {
+    const [{ GLTFExporter }, rigs, unityPackage] = await Promise.all([
+      import('three/examples/jsm/exporters/GLTFExporter.js'),
+      import('./exportRig.js'),
+      import('./unityPackage.js'),
+    ])
+    const look = useStore.getState().materialLook
+    const lookApplies = resolveTextureLook(look, 'character') !== null || resolveTextureLook(look, 'object') !== null
+    const bake = bakeLook && lookApplies ? { look, cache: new Map(), stats: { baked: 0, failed: 0 } } : null
+    const fps = Math.min(120, Math.max(1, Math.round(useStore.getState().animFps) || 30))
+
+    const jobs = [] // { name, glb, fps, frames, clips, rig }
+    const notes = []
+    let lostMorphs = 0
+    let unreadable = 0
+    let animatedCharacters = 0
+    let clipCount = 0
+
+    const writeGlb = async (group, builder) => {
+      if (combineOption) combineExportMeshes(group)
+      const { clip, frames, lostMorphs: lost } = builder.finish(group)
+      lostMorphs += lost
+      unreadable += checkExportTextures(group).unreadable
+      const glb = await withExportSafeMaterials(group, () => new Promise((resolve, reject) => {
+        new GLTFExporter().register(rigs.nameMeshData).parse(group, resolve, reject, { binary: true, onlyVisible: true, animations: clip ? [clip] : [] })
+      }))
+      return { glb: new Uint8Array(glb), fps, frames }
+    }
+
+    const scene = new THREE.Group()
+    scene.name = 'Scene'
+    let builder = rigs.createTrackBuilder(fps)
+    for (const { root, name: objName } of items) {
+      const id = [...state.characters.entries()].find(([, c]) => c.root === root)?.[0]
+      const model = id != null ? state.characters.get(id) : null
+      onStatus(`Preparing ${objName}…`)
+      await breathe()
+
+      // Animations first: they play on the live character, which is put back afterwards.
+      const samples = []
+      if (model && (unity ? clips !== 'none' : animation)) {
+        for (const spec of animationSpecs(id, unity && clips === 'all')) {
+          const sample = sampleCharacterAnimation(id, spec, fps)
+          if (sample) samples.push({ name: spec.name, sample })
+          await breathe()
+        }
+      }
+      // An animated file must open in the rest pose: that is what its keys (and Unity's Humanoid rig) start from.
+      const useRest = !!model && (unity || samples.length > 0 || poseMode === 'rest')
+      const rest = useRest ? model.__animRest || { quats: model.__poseRestQuats, pos: null } : null
+      root.updateWorldMatrix(true, true)
+      const built = rigs.buildCleanRig(root, {
+        rest,
+        prepare: (copy) => {
+          useExportMaterials(root, copy, model, bake)
+          rigs.useStandardMaterials(copy)
+        },
+      })
+      built.root.name = objName || built.root.name
+
+      // Where it stands. Position keys are measured from the character's home, not from the frame on screen.
+      const home = model ? samples[0]?.sample.home || getCharacterHome(id) : null
+      if (unity) {
+        built.root.position.set(0, home ? home.pos[1] : 0, 0) // keep the height that puts its feet on the floor
+        built.root.quaternion.identity()
+      } else if (samples.length) {
+        built.root.position.fromArray(home.pos)
+        built.root.quaternion.fromArray(home.quat)
+      } else {
+        root.matrixWorld.decompose(built.root.position, built.root.quaternion, new THREE.Vector3())
+      }
+      built.root.updateMatrixWorld(true)
+
+      if (samples.length) animatedCharacters++
+      if (!unity) {
+        for (const { sample } of samples) builder.add(built, sample)
+        clipCount += samples.length
+        scene.add(built.root)
+        continue
+      }
+
+      // Clips are laid end to end on one timeline and cut apart again by Unity's import settings.
+      const clipNames = unityPackage.unityClipNames(samples.map((s) => s.name))
+      const ranges = []
+      let at = 0
+      samples.forEach(({ sample }, i) => {
+        builder.add(built, sample, at)
+        ranges.push({ name: clipNames[i], firstFrame: at, lastFrame: at + sample.frames - 1, loop: rigs.endsWhereItStarts(sample) })
+        at += sample.frames
+      })
+      const bones = model ? model.bones || [] : []
+      let rigType = 'none'
+      if (bones.length) {
+        const fits = unityPackage.looksHumanoid(bones.map((b) => b.name))
+        rigType = rig === 'auto' ? (fits ? 'humanoid' : 'generic') : rig
+      }
+      onStatus(`Packing ${objName}…`)
+      const out = await writeGlb(built.root, builder)
+      builder = rigs.createTrackBuilder(fps)
+      const used = out.frames ? ranges : []
+      clipCount += used.length
+      jobs.push({ name: objName || 'Model', ...out, clips: used, rig: rigType })
+    }
+    if (!unity) jobs.push({ name, ...(await writeGlb(scene, builder)) })
+    restore() // the scene is no longer needed; don't hold cloth still while Blender works
+
+    onStatus(unity ? `Blender is writing ${jobs.length} FBX file${jobs.length === 1 ? '' : 's'}…` : 'Blender is writing the FBX file…')
+    const result = await bridge.exportFbx({
+      models: jobs.map(({ name: n, glb, fps: f, frames }) => ({ name: n, glb, fps: f, frames })),
+      embedTextures: !unity,
+    })
+    if (!result || !result.ok) return { ok: false, message: (result && result.error) || 'Blender could not write the FBX file.' }
+
+    if (combineOption && lostMorphs) notes.push('Shape-key animation was left out because Combine meshes is on.')
+    if (unreadable) notes.push(`${unreadable} texture${unreadable === 1 ? ' was' : 's were'} not ready to embed and left out.`)
+    if (objectKeysExist(useStore.getState())) notes.push('Object motion is not included.')
+    if (bake && bake.stats.failed) notes.push(`${bake.stats.failed} materials could not take the Material look and keep their own.`)
+    for (const w of result.warnings || []) if (/could not write texture/i.test(w)) notes.push(w)
+    const tail = notes.length ? ` ${notes.join(' ')}` : ''
+    const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`
+
+    if (!unity) {
+      const file = result.files.find((f) => /\.fbx$/i.test(f.path))
+      if (!file) return { ok: false, message: 'Blender did not return an FBX file.' }
+      downloadBlob(new Blob([file.data], { type: 'application/octet-stream' }), `${name}_${timestamp()}.fbx`)
+      const motion = clipCount ? `, with the animation of ${plural(animatedCharacters, 'character')} at ${fps} fps` : animation ? ' (no animation is selected)' : ''
+      return { ok: true, message: `Exported ${plural(items.length, 'object')} as .fbx${motion}.${tail}` }
+    }
+
+    const safe = (s) => String(s).replace(/[<>:"/\\|?*]/g, '_').trim() || 'Animare'
+    const folder = `Assets/Animare/${safe(name)}`
+    const normalMaps = new Set(result.models.flatMap((m) => m.normalMaps || []))
+    const files = result.files.map((f) => {
+      const path = `${folder}/${f.path}`
+      const index = result.models.findIndex((m) => m.fbx === f.path)
+      if (index >= 0) {
+        const job = jobs[index]
+        return { path, data: f.data, meta: (guid) => unityPackage.modelMeta(guid, { clips: job.clips, rig: job.rig }) }
+      }
+      return { path, data: f.data, meta: (guid) => unityPackage.textureMeta(guid, { normalMap: normalMaps.has(f.path.split('/').pop()) }) }
+    })
+    onStatus('Packing the Unity package…')
+    downloadBlob(await unityPackage.buildUnityPackage(files), `${safe(name)}_${timestamp()}.unitypackage`)
+    const humanoids = jobs.filter((j) => j.rig === 'humanoid').length
+    return {
+      ok: true,
+      message:
+        `Unity package saved: ${plural(jobs.length, 'model')}${clipCount ? `, ${plural(clipCount, 'animation clip')}` : ''}` +
+        `${humanoids ? `, ${humanoids} set up as Humanoid` : ''}. Double-click it with your Unity project open; it goes in ${folder}.${tail}`,
+    }
+  } catch (err) {
+    return { ok: false, message: 'Export failed: ' + (err && err.message ? err.message : String(err)) }
+  } finally {
+    restore()
+  }
+}
+
+function isWithin(node, root) {
+  for (let n = node; n; n = n.parent) if (n === root) return true
+  return false
 }
 
 // Swap the export copy's materials for the model's real ones (see materialsForExport): the

@@ -1,5 +1,5 @@
 import { useStore } from '../store.js'
-import { exportPNG, captureAnimationPNGs, getAllTimelineDuration, exportSceneModel } from './scene.js'
+import { exportPNG, captureAnimationPNGs, getAllTimelineDuration, exportSceneModel, exportFbxModel } from './scene.js'
 import { exportAnimationBVH } from './animation.js'
 import { hideGizmosForShot } from './exportShot.js'
 import { createZip } from './zipStore.js'
@@ -12,6 +12,7 @@ import { createZip } from './zipStore.js'
 export const MODEL_FORMATS = [
   { value: 'glb', ext: 'glb', rigged: true, label: 'GLB (.glb)', hint: 'Recommended. One file with the skeleton, skin weights, materials and textures. Opens in Blender, Unity, Godot and most 3D tools.' },
   { value: 'gltf', ext: 'gltf', rigged: true, label: 'glTF (.gltf)', hint: 'The same content as GLB, written as readable JSON with the textures embedded.' },
+  { value: 'fbx', ext: 'fbx', rigged: true, needsBlender: true, label: 'FBX (.fbx)', hint: 'Skeleton, materials, textures and the selected animation in one file. For Unity, Unreal, Maya and other tools that prefer FBX. Written by your own copy of Blender.' },
   { value: 'obj', ext: 'obj', rigged: false, label: 'OBJ (.obj)', hint: 'Posed shape and UVs only — no skeleton, animation or materials. Opens almost anywhere.' },
   { value: 'stl', ext: 'stl', rigged: false, label: 'STL (.stl)', hint: 'Posed shape only, no colours or UVs. Made for 3D printing and CAD.' },
   { value: 'ply', ext: 'ply', rigged: false, label: 'PLY (.ply)', hint: 'Posed shape with UVs and vertex colours, no skeleton or materials.' },
@@ -103,8 +104,21 @@ export function saveBVH(name = 'render', { applySpeed } = {}) {
 }
 
 // The whole scene as a 3D file. Pose / look / combine follow the Export panel's defaults unless given.
-export async function saveSceneModel(format, name = 'scene', { poseMode, bakeLook = false, combineMeshes = false } = {}) {
+export async function saveSceneModel(format, name = 'scene', { poseMode, bakeLook = false, combineMeshes = false, animation = true, onStatus } = {}) {
   const info = MODEL_FORMATS.find((f) => f.value === format) || MODEL_FORMATS[0]
+  if (info.value === 'fbx') {
+    return exportFbxModel('fbx', name, { animation, poseMode: poseMode === 'rest' ? 'rest' : 'current', bakeLook, combineMeshes, onStatus })
+  }
   const pose = poseMode || (info.rigged ? 'baked' : 'current')
   return exportSceneModel(info.value, name, pose, { bakeLook: info.rigged && bakeLook, combineMeshes })
+}
+
+// FBX and Unity files are written by the user's own Blender, which only the desktop app can start.
+export const canExportFbx = () => typeof window !== 'undefined' && !!window.animare?.blender?.exportFbx
+export const FBX_NEEDS_DESKTOP = 'Needs the desktop app and Blender 2.80 or newer (free from blender.org).'
+
+// Every character and object as its own .fbx in one .unitypackage, import settings included.
+// clips: 'all' | 'current' | 'none'; rig: 'auto' | 'humanoid' | 'generic'.
+export async function saveUnityPackage(name = 'scene', { clips = 'all', rig = 'auto', bakeLook = false, combineMeshes = false, onStatus } = {}) {
+  return exportFbxModel('unity', name, { clips, rig, bakeLook, combineMeshes, onStatus })
 }

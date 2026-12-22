@@ -2647,6 +2647,116 @@ export function exportAnimationBVH(animData, fps, duration, clipName, playbackSo
 
 // --- internals ---------------------------------------------------------------
 
+// Every clip a loaded character has, in list order: [{ name, duration, inPlace }]. inPlace is the clip's own saved
+// "remove built-in movement" choice.
+export function getCharacterClips(id) {
+  const e = perChar.get(id)
+  if (!e) return []
+  return [...(e.bakedClips || []), ...(e.importedClips || [])].map((c) => ({
+    name: c.name, duration: c.duration, inPlace: c.savedInPlace === true,
+  }))
+}
+
+// Play one animation of ANY loaded character on a throwaway mixer and record where everything is on each frame, for
+// the FBX / Unity export. Like exportAnimationBVH it works from the SELECTED animation, not from what is
+// armed or playing, and puts the character back exactly as it was. The recorded animation is what plays in the
+// app: position keys, shape keys, locked limbs and "remove built-in movement" included.
+//
+// spec: { source: 'clip' | 'edit', clipName, animData, duration, inPlace, meshTracks }
+//   meshTracks: also play keyed parts. Only possible for the character being edited (see updateAnimation).
+// → { frames, duration, home, nodes, matrices, morphs } or null when there is nothing to play:
+//   home      where the character stands before any key moves it: { pos, quat }
+//   nodes     every object below the root; matrices: Float32Array, 16 per node per frame, relative to `home`
+//   morphs    Map(mesh -> Float32Array of all its shape-key values per frame)
+export function sampleCharacterAnimation(id, spec, fps) {
+  if (!perChar.has(id)) return null
+  const uiActiveId = activeId
+  activeId = id
+  try {
+    const model = a.model
+    if (!model || !model.bones || !model.bones.length) return null
+    const named = spec.source === 'clip' ? findClip(spec.clipName) : null
+    if (spec.source === 'clip' && !named) return null
+    const data = named ? withClipOverlay(overlayForClip(spec.animData, spec.clipName), named) : spec.animData
+    const clip = named ? (spec.inPlace ? getInPlaceClip(named) : named) : buildEditClip(spec.animData?.tracks || {}, spec.duration)
+    const duration = named ? clip.duration : spec.duration
+    if (!(duration > 0)) return null
+
+    const root = model.root
+    const nodes = []
+    root.traverse((n) => { if (n !== root) nodes.push(n) })
+    const morphMeshes = nodes.filter((n) => n.isMesh && n.morphTargetInfluences && n.morphTargetInfluences.length)
+    const saved = [root, ...nodes].map((n) => ({ n, p: n.position.clone(), q: n.quaternion.clone(), s: n.scale.clone() }))
+    const savedMorphs = morphMeshes.map((n) => [...n.morphTargetInfluences])
+    const home = getHomePlacement() || captureRootPlacement()
+    const rootKeys = sortedRootKeys(data?.root)
+    const meshTracks = spec.meshTracks && hasKeys(data?.meshes) ? sortTracks(data.meshes) : null
+    const morphTracks = hasMorphKeys(data?.morphs) ? sortMorphTracks(data.morphs) : null
+
+    const frames = Math.max(2, Math.round(duration * fps) + 1)
+    const matrices = new Float32Array(frames * nodes.length * 16)
+    const morphs = new Map(morphMeshes.map((n) => [n, new Float32Array(frames * n.morphTargetInfluences.length)]))
+    const mixer = new THREE.AnimationMixer(root)
+    try {
+      setRootPlacement(home)
+      restoreRest()
+      const toHome = new THREE.Matrix4()
+        .compose(new THREE.Vector3(...home.pos), new THREE.Quaternion(...home.quat), new THREE.Vector3(1, 1, 1))
+        .invert()
+      const action = mixer.clipAction(clip)
+      action.setLoop(THREE.LoopOnce)
+      action.clampWhenFinished = true
+      action.play()
+      const m = new THREE.Matrix4()
+      for (let f = 0; f < frames; f++) {
+        const t = Math.min(duration, f / fps)
+        mixer.setTime(t)
+        if (rootKeys.length) applyRootAt(rootKeys, t, root)
+        if (meshTracks) sampleMeshTracks(meshTracks, t)
+        if (morphTracks) sampleMorphTracks(morphTracks, t)
+        root.updateWorldMatrix(true, true)
+        if (pinBaker) {
+          pinBaker.apply(model, t)
+          root.updateWorldMatrix(true, true)
+        }
+        if (named && named.groundY != null) groundCharacter(model, named.groundY)
+        for (let i = 0; i < nodes.length; i++) {
+          m.multiplyMatrices(toHome, nodes[i].matrixWorld).toArray(matrices, (f * nodes.length + i) * 16)
+        }
+        for (const [mesh, out] of morphs) out.set(mesh.morphTargetInfluences, f * mesh.morphTargetInfluences.length)
+      }
+    } finally {
+      mixer.stopAllAction()
+      mixer.uncacheRoot(root)
+      for (const { n, p, q, s } of saved) {
+        n.position.copy(p)
+        n.quaternion.copy(q)
+        n.scale.copy(s)
+      }
+      morphMeshes.forEach((n, i) => n.morphTargetInfluences.splice(0, savedMorphs[i].length, ...savedMorphs[i]))
+      root.updateMatrixWorld(true)
+    }
+    return { frames, duration, home, nodes, matrices, morphs }
+  } finally {
+    activeId = uiActiveId
+  }
+}
+
+function sortedRootKeys(keys) {
+  return (keys || []).slice().sort((x, y) => x.time - y.time)
+}
+
+// The home placement of any loaded character (see getHomePlacement), or where it stands now.
+export function getCharacterHome(id) {
+  const uiActiveId = activeId
+  activeId = id
+  try {
+    return getHomePlacement() || captureRootPlacement()
+  } finally {
+    activeId = uiActiveId
+  }
+}
+
 // Duration of a named clip on ANY loaded character (not just the active one),
 // 0 if that character has no such clip. Read-only: the all-animation
 // timeline uses it to size itself without switching the active character.

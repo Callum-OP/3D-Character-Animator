@@ -116,6 +116,11 @@ mocap retargeting, allows mesh-level edits for accessories and clothing, and add
   and use fullscreen capture for screen recordings and presentation work. Play
   All and video export can optionally stop when the shortest active character
   clip ends.
+- **FBX and Unity export** (desktop app, needs Blender 2.80+ installed) — save the scene as one `.fbx` with its
+  skeletons, textures and selected animations, or as a `.unitypackage`: every character and object as its own
+  `.fbx` at its own origin, with every clip named and split, textures, and the import settings (Humanoid or Generic rig,
+  normal maps) already made. Double-click it with a Unity project open. Object motion, cameras and lights are not
+  included, and see-through materials may need their Surface Type set in Unity.
 - **Extra usability tools** — one-click presets, help overlays, per-part hide/
   show controls, FPS/memory readouts, a reference grid, and a practical UI tuned
   for quick iteration.

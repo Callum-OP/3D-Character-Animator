@@ -6,17 +6,18 @@ import {
   previewOutputSize,
   enterFullscreen,
 } from '../three/scene.js'
-import { MODEL_FORMATS, saveImagePNG, saveFramesZip, saveBVH, saveSceneModel } from '../three/exportActions.js'
+import { MODEL_FORMATS, FBX_NEEDS_DESKTOP, canExportFbx, saveImagePNG, saveFramesZip, saveBVH, saveSceneModel, saveUnityPackage } from '../three/exportActions.js'
 import { pickVideoFormat, videoBitrate, VIDEO_FPS, MIN_VIDEO_FPS, MAX_VIDEO_FPS, normalizeVideoFps } from '../three/exportSize.js'
 import { webCodecsAvailable } from '../three/videoCapture.js'
 import { runExportShot, resolveShotView, canRecordVideo, hideGizmosForShot } from '../three/exportShot.js'
 import { inCrossOriginFrame } from '../three/fsAccess.js'
 
-// Side-panel section: get your work out of the app. Four collapsible groups, most-used first —
+// Side-panel section: get your work out of the app. Five collapsible groups, most-used first —
 //   Export video   preview + record the animation (open by default), then its settings
 //   Export image   a transparent PNG, copy to clipboard, or every frame as a zip
 //   Export mocap   the in-app animation as a .bvh
-//   Export 3D model  GLB / glTF (rigged) or OBJ / STL / PLY (static mesh), with their settings
+//   Export 3D model  GLB / glTF / FBX (rigged) or OBJ / STL / PLY (static mesh), with their settings
+//   Export to Unity  every character and object as .fbx in one .unitypackage (desktop app + Blender)
 // Each group has ONE orange main action; everything else is a grey secondary button.
 const SCALES = [1, 2, 4]
 const IMAGE_RESOLUTIONS = [
@@ -100,6 +101,10 @@ export default function ExportPanel() {
   const [exportBakeLook, setExportBakeLook] = useState(false)
   // Merge each character's / object's meshes into one in the exported file (the scene itself is untouched).
   const [exportCombine, setExportCombine] = useState(false)
+  const [exportAnimation, setExportAnimation] = useState(true) // FBX only: include the selected animation
+  const [unityClips, setUnityClips] = useState('all')
+  const [unityRig, setUnityRig] = useState('auto')
+  const fbxReady = canExportFbx()
   const bvhApplySpeed = useStore((s) => s.exportBvhApplySpeed)
   const playSpeed = useStore((s) => Number(s.speed) || 1)
   const [modelFormat, setModelFormat] = useState('glb')
@@ -216,9 +221,25 @@ export default function ExportPanel() {
       poseMode: formatInfo.rigged ? exportPoseMode : staticPose,
       bakeLook: exportBakeLook,
       combineMeshes: exportCombine,
+      ...(formatInfo.needsBlender ? { animation: exportAnimation, onStatus: (text) => notify('model', text) } : {}),
     })
     setExportingModel(false)
     notify('model', result.message)
+  }
+
+  async function onExportUnity() {
+    if (exportingModel) return
+    setExportingModel(true)
+    notify('unity', 'Preparing the Unity package…')
+    const result = await saveUnityPackage(name, {
+      clips: unityClips,
+      rig: unityRig,
+      bakeLook: exportBakeLook,
+      combineMeshes: exportCombine,
+      onStatus: (text) => notify('unity', text),
+    })
+    setExportingModel(false)
+    notify('unity', result.message)
   }
 
   // Play every loaded character's own selected clip/animation once from the
@@ -455,9 +476,9 @@ export default function ExportPanel() {
         {status('mocap')}
       </Accordion>
 
-      <Accordion id="export-model" remember icon="🧊" title="Export 3D model" subtitle="GLB, glTF, OBJ, STL or PLY">
+      <Accordion id="export-model" remember icon="🧊" title="Export 3D model" subtitle="GLB, glTF, FBX, OBJ, STL or PLY">
         <div className="export-actions">
-          <button className="btn" onClick={onExportModel} disabled={exportingModel || busy}>
+          <button className="btn" onClick={onExportModel} disabled={exportingModel || busy || (formatInfo.needsBlender && !fbxReady)}>
             {exportingModel ? 'Exporting…' : `Save as .${formatInfo.ext}`}
           </button>
         </div>
@@ -481,10 +502,25 @@ export default function ExportPanel() {
               </optgroup>
             </select>
           </Row>
-          <div className="radio-hint" style={{ marginTop: 4 }}>{formatInfo.hint}</div>
+          <div className="radio-hint" style={{ marginTop: 4 }}>
+            {formatInfo.hint}
+            {formatInfo.needsBlender && !fbxReady ? ` ${FBX_NEEDS_DESKTOP}` : ''}
+          </div>
+
+          {formatInfo.needsBlender && (
+            <label className="toggle-row" style={{ marginTop: 8 }} title="Each character's selected clip or in-app animation, starting together at frame 0.">
+              <input type="checkbox" checked={exportAnimation} onChange={(e) => setExportAnimation(e.target.checked)} />
+              Include animation
+            </label>
+          )}
 
           <Row label="Pose">
-            {formatInfo.rigged ? (
+            {formatInfo.needsBlender ? (
+              <select aria-label="Pose" value={exportPoseMode === 'rest' ? 'rest' : 'baked'} onChange={(e) => setExportPoseMode(e.target.value)}>
+                <option value="baked">Current pose</option>
+                <option value="rest">Rest pose</option>
+              </select>
+            ) : formatInfo.rigged ? (
               <select aria-label="Pose" value={exportPoseMode} onChange={(e) => setExportPoseMode(e.target.value)}>
                 <option value="baked">Current, baked</option>
                 <option value="current">Current, skinned</option>
@@ -501,7 +537,9 @@ export default function ExportPanel() {
           {formatInfo.rigged && (
             <>
               <div className="radio-hint" style={{ marginTop: 4 }}>
-                Baked makes the pose the file’s rest pose (best for Blender); skinned keeps the model’s original bind data.
+                {formatInfo.needsBlender
+                  ? 'The pose becomes the file’s rest pose. Animated characters always use their own rest pose, so the animation plays correctly.'
+                  : 'Baked makes the pose the file’s rest pose (best for Blender); skinned keeps the model’s original bind data.'}
               </div>
               <label className="toggle-row" style={{ marginTop: 8 }} title="Writes the Look > Material settings into the file's textures and colours, so the model keeps its look in Blender, Unity and other programs.">
                 <input type="checkbox" checked={exportBakeLook} onChange={(e) => setExportBakeLook(e.target.checked)} />
@@ -530,6 +568,52 @@ export default function ExportPanel() {
             {formatInfo.rigged
               ? 'One mesh per character and per object in the file, each part keeping its own material. Parts with shape keys (a face) form a mesh of their own.'
               : 'One single mesh for everything in the file.'}
+          </div>
+        </Settings>
+      </Accordion>
+
+      <Accordion id="export-unity" remember icon="🎮" title="Export to Unity" subtitle="A package with rigs and clips set up">
+        <div className="export-actions">
+          <button className="btn" onClick={onExportUnity} disabled={exportingModel || busy || !fbxReady} title={fbxReady ? undefined : FBX_NEEDS_DESKTOP}>
+            {exportingModel ? 'Exporting…' : 'Save Unity package'}
+          </button>
+        </div>
+        <div className="radio-hint" style={{ marginTop: 6 }}>
+          {fbxReady
+            ? 'Every visible character and object as its own .fbx at its own origin, with textures and import settings, in one .unitypackage. Double-click it with your Unity project open. Uses your own copy of Blender.'
+            : FBX_NEEDS_DESKTOP}
+        </div>
+        {status('unity')}
+
+        <Settings>
+          <Row label="Clips" title="Which animations go in each character's file. They arrive as separate, named clips.">
+            <select aria-label="Unity clips" value={unityClips} onChange={(e) => setUnityClips(e.target.value)} disabled={exportingModel}>
+              <option value="all">All clips</option>
+              <option value="current">Selected clip only</option>
+              <option value="none">No animation</option>
+            </select>
+          </Row>
+          <Row label="Rig">
+            <select aria-label="Unity rig" value={unityRig} onChange={(e) => setUnityRig(e.target.value)} disabled={exportingModel}>
+              <option value="auto">Automatic</option>
+              <option value="humanoid">Humanoid</option>
+              <option value="generic">Generic</option>
+            </select>
+          </Row>
+          <div className="radio-hint" style={{ marginTop: 4 }}>
+            Automatic picks Humanoid (shares animations between characters) when the skeleton has every bone Unity needs, and Generic otherwise.
+          </div>
+          <label className="toggle-row" style={{ marginTop: 8 }}>
+            <input type="checkbox" checked={exportBakeLook} onChange={(e) => setExportBakeLook(e.target.checked)} />
+            Include Material look
+          </label>
+          <label className="toggle-row">
+            <input type="checkbox" checked={exportCombine} onChange={(e) => setExportCombine(e.target.checked)} />
+            Combine each model’s meshes into one
+          </label>
+          <div className="radio-hint" style={{ marginTop: 2 }}>
+            Colour, normal and glow textures carry over. See-through materials (hair, glass) may need their Surface Type
+            set to Transparent in Unity. Exporting again under the same name updates the assets already in your project.
           </div>
         </Settings>
       </Accordion>

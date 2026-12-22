@@ -369,9 +369,9 @@ describe('IPC registration', () => {
     return { handlers, dialog, userData }
   }
 
-  it('registers status / choose / clear / convert', () => {
+  it('registers status / choose / clear / convert / export', () => {
     const { handlers } = setup({})
-    expect(Object.keys(handlers).sort()).toEqual(['animare:blender-choose', 'animare:blender-clear', 'animare:blender-convert', 'animare:blender-status'])
+    expect(Object.keys(handlers).sort()).toEqual(['animare:blender-choose', 'animare:blender-clear', 'animare:blender-convert', 'animare:blender-export-fbx', 'animare:blender-status'])
   })
 
   it('convert: not found → a structured, readable failure (never a thrown error across IPC)', async () => {

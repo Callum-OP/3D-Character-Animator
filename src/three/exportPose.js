@@ -34,7 +34,7 @@ import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js
 // scene.js places each copy at its source's world transform, so joint worlds
 // in the file equal the ones used here. glTF ignores a skinned mesh node's own
 // transform, so this is the spec-correct way to store it.
-export function cloneForExport(root, { pose = 'current', restQuats = null } = {}) {
+export function cloneForExport(root, { pose = 'current', restQuats = null, restPositions = null } = {}) {
   root.updateWorldMatrix(true, true)
   const dup = cloneSkinned(root)
 
@@ -58,6 +58,8 @@ export function cloneForExport(root, { pose = 'current', restQuats = null } = {}
     if (pose === 'rest' && src.isBone && restQuats) {
       const rest = restQuats.get(src)
       if (rest) out.quaternion.copy(rest)
+      const at = restPositions && restPositions.get(src)
+      if (at) out.position.copy(at)
     }
   }
   dup.updateMatrixWorld(true)

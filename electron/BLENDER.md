@@ -65,6 +65,22 @@ file may come from anyone. So Blender is always started with:
 in a throw-away temp folder that is deleted afterwards. Paths sent from the renderer are
 validated (relative only, nothing that climbs out of the folder). There is a 5-minute timeout.
 
+## Writing `.fbx` files and Unity packages
+
+The same bridge runs the other way for **Export ▸ FBX** and **Export to Unity**:
+
+* `src/three/animation.js` (`sampleCharacterAnimation`) records what a character's animation looks like, frame by frame.
+* `src/three/exportRig.js` rebuilds each model as a clean rig (bones at scale 1, bound at the pose the file opens in) and
+  puts the recording on it. A character's travel goes on its top bones, where engines look for root motion.
+* `electron/fbxExport.cjs` turns the resulting `.glb` files into `.fbx` in one Blender run. It also straightens out
+  materials, because Blender's FBX exporter only keeps an image plugged directly into the shader: a tint is
+  multiplied into the texture, and textures are written out with readable names.
+* `src/three/unityPackage.js` wraps the files in a `.unitypackage`. All clips sit end to end on one take
+  (`Take 001`) and the `.meta` cuts them into named clips: Blender's one-take-per-action modes mix up shape keys and
+  multiple objects. Asset GUIDs come from the path, so exporting again updates the assets in a project.
+
+`Blender.fbx.test.js` reads the result back with the real Blender and compares every vertex with the app's.
+
 ## Licensing notes (not legal advice)
 
 * Blender is GPL software. This app **does not include, link to or copy any of Blender's

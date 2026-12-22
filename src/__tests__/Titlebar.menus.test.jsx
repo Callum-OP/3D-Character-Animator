@@ -200,6 +200,7 @@ describe('File > Export As', () => {
       'Current view (.png)',
       'All animation frames (.zip)',
       'Animation (.bvh)',
+      'Unity package (.unitypackage)',
       'More export options…',
     ]) {
       expect(item(label)).toBeTruthy()
@@ -208,6 +209,7 @@ describe('File > Export As', () => {
     for (const label of [
       'Scene model (.glb) — recommended',
       'Scene model (.gltf)',
+      'Scene model (.fbx)',
       'Scene model (.obj)',
       'Scene model (.stl)',
       'Scene model (.ply)',

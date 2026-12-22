@@ -15,6 +15,7 @@ vi.mock('../three/scene.js', () => ({
   getAllTimelineDuration: vi.fn(() => 1),
   previewOutputSize: vi.fn(() => ({ width: 100, height: 100 })),
   exportSceneModel: vi.fn(async () => ({ ok: true, message: 'Exported.' })),
+  exportFbxModel: vi.fn(async () => ({ ok: true, message: 'Wrote FBX.' })),
   enterFullscreen: vi.fn(),
 }))
 vi.mock('../three/animation.js', () => ({ exportAnimationBVH: vi.fn() }))
@@ -27,7 +28,7 @@ vi.mock('../three/exportShot.js', () => ({
 
 import ExportPanel from '../panels/ExportPanel.jsx'
 import { forgetAccordionStates } from '../panels/Accordion.jsx'
-import { capturePNG, captureAnimationPNGs, exportSceneModel } from '../three/scene.js'
+import { capturePNG, captureAnimationPNGs, exportFbxModel, exportSceneModel } from '../three/scene.js'
 import { hideGizmosForShot } from '../three/exportShot.js'
 import * as fsAccess from '../three/fsAccess.js'
 import { useStore } from '../store.js'
@@ -282,13 +283,13 @@ describe('Export panel — Combine meshes into one', () => {
 })
 
 describe('Export panel — layout', () => {
-  const TITLES = ['Export video', 'Export image', 'Export mocap', 'Export 3D model']
+  const TITLES = ['Export video', 'Export image', 'Export mocap', 'Export 3D model', 'Export to Unity']
   const heads = () => TITLES.map((t) => screen.getByRole('button', { name: new RegExp(t) }))
 
-  it('has the four groups in priority order, with only Export video open', () => {
+  it('has the five groups in priority order, with only Export video open', () => {
     render(<ExportPanel />)
     const all = heads()
-    expect(all.map((h) => h.getAttribute('aria-expanded'))).toEqual(['true', 'false', 'false', 'false'])
+    expect(all.map((h) => h.getAttribute('aria-expanded'))).toEqual(['true', 'false', 'false', 'false', 'false'])
     for (let i = 1; i < all.length; i++) {
       expect(all[i - 1].compareDocumentPosition(all[i]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     }
@@ -305,9 +306,9 @@ describe('Export panel — layout', () => {
     render(<ExportPanel />)
     TITLES.slice(1).forEach(openSection)
     const sections = document.querySelectorAll('.acc')
-    expect(sections).toHaveLength(4)
+    expect(sections).toHaveLength(5)
     const main = [...sections].map((s) => [...s.querySelectorAll('button.btn:not(.secondary)')].map((b) => b.textContent))
-    expect(main).toEqual([['Record video'], ['Save image (PNG)'], ['Export mocap file (bvh)'], ['Save as .glb']])
+    expect(main).toEqual([['Record video'], ['Save image (PNG)'], ['Export mocap file (bvh)'], ['Save as .glb'], ['Save Unity package']])
   })
 
   it('keeps each group open or closed as you left it when the panel is reopened', () => {
@@ -316,7 +317,7 @@ describe('Export panel — layout', () => {
     fireEvent.click(screen.getByRole('button', { name: /Export video/ })) // close the default one
     first.unmount()
     render(<ExportPanel />)
-    expect(heads().map((h) => h.getAttribute('aria-expanded'))).toEqual(['false', 'false', 'false', 'true'])
+    expect(heads().map((h) => h.getAttribute('aria-expanded'))).toEqual(['false', 'false', 'false', 'true', 'false'])
   })
 
   it('shows a result next to the button that made it', async () => {
@@ -336,7 +337,7 @@ describe('Export panel — 3D model formats', () => {
     render(<ExportPanel />)
     openSection('Export 3D model')
     expect(format().value).toBe('glb')
-    expect([...format().querySelectorAll('option')].map((o) => o.value)).toEqual(['glb', 'gltf', 'obj', 'stl', 'ply'])
+    expect([...format().querySelectorAll('option')].map((o) => o.value)).toEqual(['glb', 'gltf', 'fbx', 'obj', 'stl', 'ply'])
     expect([...format().querySelectorAll('optgroup')].map((g) => g.label)).toEqual(['Rigged, with materials', 'Static mesh (geometry only)'])
   })
 
@@ -376,5 +377,39 @@ describe('Export panel — 3D model formats', () => {
     fireEvent.change(format(), { target: { value: 'gltf' } })
     expect(screen.getByLabelText('Pose').value).toBe('rest')
     expect(screen.getByText('Save as .gltf')).toBeTruthy()
+  })
+})
+
+describe('Export panel — FBX and Unity (need the desktop app and Blender)', () => {
+  afterEach(() => delete window.animare)
+  const chooseFbx = () => {
+    openSection('Export 3D model')
+    fireEvent.change(screen.getByLabelText('3D model format'), { target: { value: 'fbx' } })
+  }
+
+  it('are offered but switched off in the browser, with the reason shown', () => {
+    render(<ExportPanel />)
+    chooseFbx()
+    openSection('Export to Unity')
+    expect(screen.getByText('Save as .fbx').disabled).toBe(true)
+    expect(screen.getByText('Save Unity package').disabled).toBe(true)
+    expect(screen.getAllByText(/Needs the desktop app and Blender/).length).toBe(2)
+  })
+
+  it('send the chosen options in the desktop app', async () => {
+    window.animare = { blender: { exportFbx: vi.fn() } }
+    render(<ExportPanel />)
+    chooseFbx()
+    fireEvent.click(screen.getByLabelText('Include animation'))
+    fireEvent.click(screen.getByText('Save as .fbx'))
+    await waitFor(() => expect(screen.getByText('Wrote FBX.')).toBeTruthy())
+    expect(exportFbxModel).toHaveBeenLastCalledWith('fbx', 'render', expect.objectContaining({ animation: false, poseMode: 'current' }))
+
+    openSection('Export to Unity')
+    fireEvent.change(screen.getByLabelText('Unity clips'), { target: { value: 'current' } })
+    fireEvent.change(screen.getByLabelText('Unity rig'), { target: { value: 'generic' } })
+    fireEvent.click(screen.getByText('Save Unity package'))
+    await waitFor(() => expect(exportFbxModel).toHaveBeenCalledTimes(2))
+    expect(exportFbxModel).toHaveBeenLastCalledWith('unity', 'render', expect.objectContaining({ clips: 'current', rig: 'generic' }))
   })
 })

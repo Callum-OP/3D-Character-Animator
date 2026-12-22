@@ -79,6 +79,8 @@ contextBridge.exposeInMainWorld('animare', {
     clear: () => ipcRenderer.invoke('animare:blender-clear'),
     // payload: { main, files: [{ path, data }] } → { ok, glb, warnings } | { ok:false, error, code }
     convert: (payload) => ipcRenderer.invoke('animare:blender-convert', payload),
+    // payload: { models: [{ name, glb, fps, frames }], embedTextures } → { ok, files: [{ path, data }], models, warnings } | { ok:false, error, code }
+    exportFbx: (payload) => ipcRenderer.invoke('animare:blender-export-fbx', payload),
   },
 
   // Auto Rigger: runs the pipeline in the user's Blender.

@@ -18,6 +18,7 @@ const fs = require('node:fs')
 const fsp = require('node:fs/promises')
 const os = require('node:os')
 const path = require('node:path')
+const { exportFbx } = require('./fbxExport.cjs')
 
 // glTF export has shipped with Blender since 2.80.
 const MIN_VERSION = { major: 2, minor: 80 }
@@ -506,6 +507,7 @@ function registerBlenderIpc({ ipcMain, dialog, app, deps = {} }) {
   const status = deps.getStatus || getStatus
   const version = deps.getVersion || getVersion
   const convert = deps.convertBlend || convertBlend
+  const writeFbx = deps.exportFbx || exportFbx
   const configFile = () => path.join(app.getPath('userData'), 'blender.json')
   const readConfig = () => {
     try {
@@ -537,7 +539,8 @@ function registerBlenderIpc({ ipcMain, dialog, app, deps = {} }) {
     return status({})
   })
 
-  ipcMain.handle('animare:blender-convert', async (_e, payload = {}) => {
+  // Run `job(blender)` with the user's Blender, or say why it can't be used.
+  const withBlender = async (job) => {
     try {
       const st = await status({ configuredPath: readConfig().path })
       if (!st.path) {
@@ -546,12 +549,20 @@ function registerBlenderIpc({ ipcMain, dialog, app, deps = {} }) {
       if (!st.available) {
         return { ok: false, code: 'too-old', error: `Blender ${st.version || ''} is too old: version 2.80 or newer is needed.`.replace('  ', ' ') }
       }
-      const { glb, warnings } = await convert({ blenderPath: st.path, files: payload.files, main: payload.main })
-      return { ok: true, glb, warnings, blenderVersion: st.version }
+      return { ok: true, ...(await job(st.path)), blenderVersion: st.version }
     } catch (err) {
       return { ok: false, code: 'failed', error: err && err.message ? err.message : String(err) }
     }
-  })
+  }
+
+  ipcMain.handle('animare:blender-convert', (_e, payload = {}) =>
+    withBlender(async (blenderPath) => {
+      const { glb, warnings } = await convert({ blenderPath, files: payload.files, main: payload.main })
+      return { glb, warnings }
+    }))
+
+  ipcMain.handle('animare:blender-export-fbx', (_e, payload = {}) =>
+    withBlender((blenderPath) => writeFbx({ blenderPath, models: payload.models, embedTextures: payload.embedTextures !== false })))
 }
 
 module.exports = {
