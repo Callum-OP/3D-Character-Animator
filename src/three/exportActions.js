@@ -103,14 +103,17 @@ export function saveBVH(name = 'render', { applySpeed } = {}) {
   }
 }
 
+// The Export panel's "Leave out hidden objects and parts", which File > Export follows too.
+const hiddenOption = () => (useStore.getState().exportSkipHidden === false ? { includeHidden: true } : {})
+
 // The whole scene as a 3D file. Pose / look / combine follow the Export panel's defaults unless given.
 export async function saveSceneModel(format, name = 'scene', { poseMode, bakeLook = false, combineMeshes = false, animation = true, onStatus } = {}) {
   const info = MODEL_FORMATS.find((f) => f.value === format) || MODEL_FORMATS[0]
   if (info.value === 'fbx') {
-    return exportFbxModel('fbx', name, { animation, poseMode: poseMode === 'rest' ? 'rest' : 'current', bakeLook, combineMeshes, onStatus })
+    return exportFbxModel('fbx', name, { animation, poseMode: poseMode === 'rest' ? 'rest' : 'current', bakeLook, combineMeshes, onStatus, ...hiddenOption() })
   }
   const pose = poseMode || (info.rigged ? 'baked' : 'current')
-  return exportSceneModel(info.value, name, pose, { bakeLook: info.rigged && bakeLook, combineMeshes })
+  return exportSceneModel(info.value, name, pose, { bakeLook: info.rigged && bakeLook, combineMeshes, ...hiddenOption() })
 }
 
 // FBX and Unity files are written by the user's own Blender, which only the desktop app can start.
@@ -120,5 +123,5 @@ export const FBX_NEEDS_DESKTOP = 'Needs the desktop app and Blender 2.80 or newe
 // Every character and object as its own .fbx in one .unitypackage, import settings included.
 // clips: 'all' | 'current' | 'none'; rig: 'auto' | 'humanoid' | 'generic'.
 export async function saveUnityPackage(name = 'scene', { clips = 'all', rig = 'auto', bakeLook = false, combineMeshes = false, onStatus } = {}) {
-  return exportFbxModel('unity', name, { clips, rig, bakeLook, combineMeshes, onStatus })
+  return exportFbxModel('unity', name, { clips, rig, bakeLook, combineMeshes, onStatus, ...hiddenOption() })
 }

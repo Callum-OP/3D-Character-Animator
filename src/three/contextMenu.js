@@ -13,6 +13,7 @@ import {
 import { resetMesh, resetMeshes } from './meshedit.js'
 import { removeLight, setLightVisible } from './lights.js'
 import { removeCamera } from './cameras.js'
+import { isolateItem, toggleIsolate } from './isolate.js'
 import { objectSettingItems, runObjectSetting, partSettingItems, runPartSetting } from '../panels/rowMenus.js'
 
 // ---------------------------------------------------------------------------
@@ -104,6 +105,8 @@ export function getContextMenuItems(target, state = useStore.getState()) {
   if (target.kind === 'objects') {
     const hidden = state.sceneObjects.find((o) => o.id === target.ids[0])?.visible === false
     items.push({ id: 'visibility', label: hidden ? 'Show' : 'Hide', shortcut: 'H' })
+    const isolate = isolateItem(target, state)
+    if (isolate) items.push(isolate)
     if (canMerge(target.ids, state)) {
       items.push({ id: 'merge', label: `Merge ${target.ids.length} objects into one`, hint: 'Join them into a single object; attached lights and cameras follow it' })
     }
@@ -140,11 +143,13 @@ function getPartMenuItems(target, state, paste) {
   const hidden = state.meshOverrides[target.uuids[0]]?.visible === false
   // The same Look / Light & shadow switches the Parts list's menu has (and objects get as "Look & shadow").
   const { look, shadow } = partSettingItems(target.uuids, state)
+  const isolate = isolateItem(target, state)
   return [
     { id: 'copy', label: 'Copy', shortcut: 'Ctrl+C', hint: "Copy this part's move / rotate / resize" },
     paste,
     ...(count === 1 ? [{ id: 'rename', label: 'Rename' }] : []),
     { id: 'visibility', label: hidden ? 'Show' : 'Hide', shortcut: 'H' },
+    ...(isolate ? [isolate] : []),
     { separator: true },
     { label: 'Look & shadow', children: [...look, { separator: true }, ...shadow] },
     { separator: true },
@@ -190,6 +195,7 @@ export function runContextMenuAction(actionId, target, state = useStore.getState
   if (!target || target.kind === 'empty') return null
 
   if (actionId === 'copy') return copyCurrentEdit(state)
+  if (actionId === 'isolate') return toggleIsolate(target, state)
   if (target.kind === 'meshes') return runPartAction(actionId, target, state)
 
   if (target.kind === 'objects') {

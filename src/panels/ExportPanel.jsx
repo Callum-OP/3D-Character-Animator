@@ -106,6 +106,7 @@ export default function ExportPanel() {
   const [unityRig, setUnityRig] = useState('auto')
   const fbxReady = canExportFbx()
   const bvhApplySpeed = useStore((s) => s.exportBvhApplySpeed)
+  const skipHidden = useStore((s) => s.exportSkipHidden !== false) // shared by the 3D model and Unity exports
   const playSpeed = useStore((s) => Number(s.speed) || 1)
   const [modelFormat, setModelFormat] = useState('glb')
   // OBJ / STL / PLY have no skeleton, so their pose choice is just current or rest.
@@ -483,7 +484,7 @@ export default function ExportPanel() {
           </button>
         </div>
         <div className="radio-hint" style={{ marginTop: 6 }}>
-          Combines every visible character and object into one file at their current positions.
+          Combines every {skipHidden ? 'visible ' : ''}character and object into one file at their current positions.
         </div>
         {status('model')}
 
@@ -555,10 +556,18 @@ export default function ExportPanel() {
           <label
             className="toggle-row"
             style={{ marginTop: 8 }}
+            title="On: anything hidden with the eye button or H stays out of the file. Off: hidden characters, objects and parts are exported as if they were showing."
+          >
+            <input type="checkbox" checked={skipHidden} onChange={(e) => st().setExportSkipHidden(e.target.checked)} />
+            Leave out hidden objects and parts
+          </label>
+          <label
+            className="toggle-row"
+            style={{ marginTop: 8 }}
             title={
               formatInfo.rigged
                 ? "Merges each object's parts into one mesh in the exported file, and each object's pieces into one mesh. Every part keeps its own material; parts with shape keys (a face) become a mesh of their own. Only the exported file changes; the scene is untouched."
-                : 'Merges every visible mesh into a single mesh in the exported file. Only the exported file changes; the scene is untouched.'
+                : 'Merges every exported mesh into a single mesh in the exported file. Only the exported file changes; the scene is untouched.'
             }
           >
             <input type="checkbox" checked={exportCombine} onChange={(e) => setExportCombine(e.target.checked)} />
@@ -580,7 +589,7 @@ export default function ExportPanel() {
         </div>
         <div className="radio-hint" style={{ marginTop: 6 }}>
           {fbxReady
-            ? 'Every visible character and object as its own .fbx at its own origin, with textures and import settings, in one .unitypackage. Double-click it with your Unity project open. Uses your own copy of Blender.'
+            ? `Every ${skipHidden ? 'visible ' : ''}character and object as its own .fbx at its own origin, with textures and import settings, in one .unitypackage. Double-click it with your Unity project open. Uses your own copy of Blender.`
             : FBX_NEEDS_DESKTOP}
         </div>
         {status('unity')}
@@ -603,6 +612,14 @@ export default function ExportPanel() {
           <div className="radio-hint" style={{ marginTop: 4 }}>
             Automatic picks Humanoid (shares animations between characters) when the skeleton has every bone Unity needs, and Generic otherwise.
           </div>
+          <label
+            className="toggle-row"
+            style={{ marginTop: 8 }}
+            title="On: anything hidden with the eye button or H stays out of the file. Off: hidden characters, objects and parts are exported as if they were showing."
+          >
+            <input type="checkbox" checked={skipHidden} onChange={(e) => st().setExportSkipHidden(e.target.checked)} />
+            Leave out hidden objects and parts
+          </label>
           <label className="toggle-row" style={{ marginTop: 8 }}>
             <input type="checkbox" checked={exportBakeLook} onChange={(e) => setExportBakeLook(e.target.checked)} />
             Include Material look

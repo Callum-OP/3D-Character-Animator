@@ -602,8 +602,13 @@ export function setMeshVisible(uuid, visible) {
 
 // Show/hide several parts as ONE undo step.
 export function setMeshesVisible(uuids, visible) {
+  setMeshVisibilities((uuids || []).map((uuid) => ({ uuid, visible })))
+}
+
+// The same when some are shown and others hidden. changes: [{ uuid, visible }]
+export function setMeshVisibilities(changes) {
   const batch = []
-  for (const uuid of uuids || []) {
+  for (const { uuid, visible } of changes) {
     const mesh = m.meshByUuid.get(uuid)
     if (!mesh || mesh.visible === visible) continue
     batch.push({ mesh, beforeVisible: mesh.visible, afterVisible: visible })

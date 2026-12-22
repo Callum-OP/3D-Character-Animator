@@ -5,10 +5,11 @@ import * as THREE from 'three'
 const roots = []
 vi.mock('../three/objects.js', async (importOriginal) => ({
   ...(await importOriginal()),
-  getAllRootsForExport: () => roots,
+  getAllRootsForExport: ({ includeHidden = false } = {}) => roots.filter((r) => includeHidden || r.root.visible),
 }))
 
 import { exportSceneModel } from '../three/scene.js'
+import { useStore } from '../store.js'
 
 function skinnedBox() {
   const root = new THREE.Group()
@@ -90,6 +91,43 @@ describe('exportSceneModel — static formats', () => {
     const result = await exportSceneModel('obj', 'hero', 'current')
     expect(result.ok).toBe(false)
     expect(result.message).toMatch(/Nothing to export/)
+  })
+})
+
+describe('exportSceneModel — hidden objects and parts', () => {
+  const objects = (obj) => (obj.match(/^o .+$/gm) || []).map((l) => l.slice(2))
+  const addPart = (name, extra = {}) => {
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial())
+    Object.assign(mesh, { name, visible: false }, extra)
+    roots[0].root.add(mesh)
+    return mesh
+  }
+  afterEach(() => useStore.setState({ meshOverrides: {} }))
+
+  it('leaves them out, or includes them, without changing the scene', async () => {
+    const hat = addPart('Hat')
+    addPart('OldMouth', { userData: { faceRigHidden: true } }) // hidden by the Face Rigger, not by the user
+    addPart('Helper')
+    useStore.setState({ meshOverrides: { [hat.uuid]: { visible: false } } })
+    const other = skinnedBox()
+    other.root.children[0].name = 'Other'
+    other.root.visible = false
+    roots.push(other)
+
+    await exportSceneModel('obj', 'a', 'current')
+    expect(objects(await text(saved[0]))).toEqual(['Body_Mesh'])
+    await exportSceneModel('obj', 'a', 'current', { includeHidden: true })
+    expect(objects(await text(saved[1]))).toEqual(['Body_Mesh', 'Hat', 'Other'])
+    await exportSceneModel('gltf', 'a', 'current', { includeHidden: true })
+    const names = JSON.parse(await text(saved[2])).nodes.map((n) => n.name)
+    expect(names).toEqual(expect.arrayContaining(['Hat', 'Other']))
+    expect(names).not.toContain('OldMouth')
+    expect([hat.visible, other.root.visible]).toEqual([false, false])
+  })
+
+  it('says so when everything is hidden', async () => {
+    roots[0].root.visible = false
+    expect((await exportSceneModel('obj', 'a')).message).toMatch(/everything is hidden/)
   })
 })
 

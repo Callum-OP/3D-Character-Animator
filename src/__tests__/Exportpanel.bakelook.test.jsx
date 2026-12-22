@@ -413,3 +413,17 @@ describe('Export panel — FBX and Unity (need the desktop app and Blender)', ()
     expect(exportFbxModel).toHaveBeenLastCalledWith('unity', 'render', expect.objectContaining({ clips: 'current', rig: 'generic' }))
   })
 })
+
+describe('Leave out hidden objects and parts', () => {
+  it('is on by default, and switching it off exports the hidden things too', async () => {
+    const { saveSceneModel } = await import('../three/exportActions.js')
+    const { useStore } = await import('../store.js')
+    exportSceneModel.mockClear()
+    await saveSceneModel('glb', 'a')
+    expect(exportSceneModel.mock.calls[0][3].includeHidden).toBeUndefined()
+    useStore.getState().setExportSkipHidden(false)
+    await saveSceneModel('glb', 'a')
+    expect(exportSceneModel.mock.calls[1][3].includeHidden).toBe(true)
+    useStore.getState().setExportSkipHidden(true)
+  })
+})

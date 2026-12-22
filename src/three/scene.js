@@ -3109,6 +3109,31 @@ function downloadBlob(blob, filename) {
   URL.revokeObjectURL(url)
 }
 
+// Runs fn (which must copy what it needs before returning) with everything the user has hidden in `root` showing:
+// the object itself, props riding on it, and parts. What the app hides for its own reasons, such as a mouth the
+// Face Rigger replaced, stays hidden. Nothing is drawn in between, so the viewport never shows it.
+function withHiddenShown(root, fn) {
+  const s = useStore.getState()
+  const maps = [s.meshOverrides]
+  for (const [id, c] of Object.entries(s.characters)) if (id !== String(s.activeCharacterId)) maps.push(c?.meshOverrides || {})
+  const shown = []
+  root.traverse((node) => {
+    if (node.visible) return
+    const hiddenPart = node.isMesh && !node.userData.faceRigHidden && maps.some((map) => map[node.uuid]?.visible === false)
+    if (node === root || isObjectRoot(node) || hiddenPart) shown.push(node)
+  })
+  for (const node of shown) node.visible = true
+  try {
+    return fn()
+  } finally {
+    for (const node of shown) node.visible = false
+  }
+}
+
+const nothingToExport = () => getAllRootsForExport({ includeHidden: true }).length
+  ? 'Nothing to export — everything is hidden. Show something, or switch off "Leave out hidden objects and parts" in the Export panel.'
+  : 'Nothing to export — load a character or add an object first.'
+
 // Export every visible character and prop combined into a single .glb/.gltf
 // file (or, for the geometry-only formats .obj / .stl / .ply, one static mesh file — see
 // exportStatic.js), each one baked at its current saved position/rotation/scale. Props
@@ -3126,10 +3151,10 @@ function downloadBlob(blob, filename) {
 // character in its un-posed rest pose (on the export copy only — the live
 // character is never touched). See exportPose.js. The static formats have no skeleton
 // to bake, so for them 'baked' means 'current'.
-export async function exportSceneModel(format = 'glb', name = 'scene', poseMode = 'current', { bakeLook = false, combineMeshes: combineOption = false } = {}) {
-  const items = getAllRootsForExport()
+export async function exportSceneModel(format = 'glb', name = 'scene', poseMode = 'current', { bakeLook = false, combineMeshes: combineOption = false, includeHidden = false } = {}) {
+  const items = getAllRootsForExport({ includeHidden })
   if (!items.length) {
-    return { ok: false, message: 'Nothing to export — load a character or add an object first.' }
+    return { ok: false, message: nothingToExport() }
   }
   suspendSoftCloth() // a file always gets the clean pose, never a mid-swing one
   // Blended clothing keeps its added-bone share in a shader-only offset; a file needs the real skin weights.
@@ -3157,7 +3182,8 @@ export async function exportSceneModel(format = 'glb', name = 'scene', poseMode 
       // original inverse-bind data, and (poseMode 'rest') un-poses the copy.
       const model = [...state.characters.values()].find((c) => c.root === root)
       const clonePose = staticInfo ? (poseMode === 'rest' ? 'rest' : 'current') : poseMode
-      const dup = cloneForExport(root, { pose: clonePose, restQuats: model?.__poseRestQuats || null })
+      const copy = () => cloneForExport(root, { pose: clonePose, restQuats: model?.__poseRestQuats || null })
+      const dup = includeHidden ? withHiddenShown(root, copy) : copy()
       dup.name = objName || dup.name
       root.matrixWorld.decompose(dup.position, dup.quaternion, dup.scale)
       if (!staticInfo) useExportMaterials(root, dup, model, bake) // static files carry no materials
@@ -3262,16 +3288,16 @@ function animationSpecs(id, all) {
 const breathe = () => new Promise((resolve) => setTimeout(resolve, 0)) // let the progress text paint
 
 export async function exportFbxModel(target, name = 'scene', {
-  animation = true, poseMode = 'current', clips = 'all', rig = 'auto', bakeLook = false, combineMeshes: combineOption = false, onStatus = () => {},
+  animation = true, poseMode = 'current', clips = 'all', rig = 'auto', bakeLook = false, combineMeshes: combineOption = false, includeHidden = false, onStatus = () => {},
 } = {}) {
   const bridge = fbxBridge()
   if (!bridge) return { ok: false, message: FBX_WEB_MESSAGE }
   const unity = target === 'unity'
-  const all = getAllRootsForExport()
+  const all = getAllRootsForExport({ includeHidden })
   // A prop held by a bone is already inside its character, and moves with it there.
   const isInside = (root) => all.some((other) => other.root !== root && !!root.parent && isWithin(root.parent, other.root))
   const items = all.filter((item) => !isInside(item.root))
-  if (!items.length) return { ok: false, message: 'Nothing to export — load a character or add an object first.' }
+  if (!items.length) return { ok: false, message: nothingToExport() }
 
   suspendSoftCloth()
   const blended = [...state.characters.values()].filter((c) => c.__partRigBodyFollow)
@@ -3334,13 +3360,14 @@ export async function exportFbxModel(target, name = 'scene', {
       const useRest = !!model && (unity || samples.length > 0 || poseMode === 'rest')
       const rest = useRest ? model.__animRest || { quats: model.__poseRestQuats, pos: null } : null
       root.updateWorldMatrix(true, true)
-      const built = rigs.buildCleanRig(root, {
+      const build = () => rigs.buildCleanRig(root, {
         rest,
         prepare: (copy) => {
           useExportMaterials(root, copy, model, bake)
           rigs.useStandardMaterials(copy)
         },
       })
+      const built = includeHidden ? withHiddenShown(root, build) : build()
       built.root.name = objName || built.root.name
 
       // Where it stands. Position keys are measured from the character's home, not from the frame on screen.

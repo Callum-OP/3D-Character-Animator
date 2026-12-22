@@ -645,6 +645,30 @@ export function setObjectVisible(id, visible, recordHistory = true) {
   o.requestRender()
 }
 
+// Show / hide several at once as ONE undo step. changes: [{ id, visible }]
+export function setObjectVisibilities(changes) {
+  const entries = []
+  for (const { id, visible } of changes) {
+    const root = rootFor(id)
+    if (!root || root.visible === visible) continue
+    const before = snapshot(root)
+    root.visible = visible
+    entries.push({ root, before, after: snapshot(root) })
+  }
+  if (entries.length) pushUndoBatch('object', { entries })
+  o.requestRender()
+}
+
+// Everything this object is riding on, directly or not: the prop it is attached to, the character whose bone holds it.
+export function getObjectAncestorIds(id) {
+  const out = []
+  for (let node = rootFor(id)?.parent; node; node = node.parent) {
+    const parentId = idForRoot(node)
+    if (parentId != null) out.push(parentId)
+  }
+  return out
+}
+
 // What one copied object remembers. `local` is its transform relative to the object it is
 // attached to (null for the top one, whose root carries its WORLD transform instead, so a copy
 // of something riding a bone or another prop still lands exactly where it is).
@@ -1675,12 +1699,18 @@ export function getObjectRootById(id) {
 // export (see scene.js exportSceneModel). Each root keeps its own current
 // world transform (including any bone attachment), so the caller just needs
 // to bake that world transform when flattening into one export group.
-export function getAllRootsForExport() {
+// Hidden ones are left out unless includeHidden. A prop riding on something hidden is off screen too, so it counts as hidden.
+export function getAllRootsForExport({ includeHidden = false } = {}) {
+  const wanted = (e) => {
+    if (includeHidden) return true
+    for (let node = e.root; node; node = node.parent) if (!node.visible) return false
+    return true
+  }
   const props = o.objects
-    .filter((e) => e.root.visible)
+    .filter(wanted)
     .map((e) => ({ root: e.root, name: e.name || 'Object' }))
   const chars = [...o.characterRoots.entries()]
-    .filter(([, e]) => e.root.visible)
+    .filter(([, e]) => wanted(e))
     .map(([, e]) => ({ root: e.root, name: e.name || 'Character' }))
   return props.concat(chars)
 }

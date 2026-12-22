@@ -23,6 +23,7 @@ import { MIN_UNIFORM_SCALE, clampUniformScale } from '../three/scaleLimits.js'
 import TransformEditor from './TransformEditor.jsx'
 import ColorControl from './ColorControl.jsx'
 import { modelFileFromInput, MODEL_ACCEPT } from '../three/modelBundle.js'
+import { isolateItem, toggleIsolate } from '../three/isolate.js'
 import { useRowMenu, RowMenuButton, RowName } from './rowMenu.jsx'
 import { objectMenu, objectTargets } from './rowMenus.js'
 
@@ -51,6 +52,10 @@ export default function ObjectsPanel() {
   const toggleObjectSelection = useStore((s) => s.toggleObjectSelection)
   const setObjectMode = useStore((s) => s.setObjectMode)
   const multiSelected = selectedObjectIds.length > 1
+  const isolateOn = selectedObjectId != null
+    ? { kind: 'objects', ids: multiSelected ? selectedObjectIds : [selectedObjectId] }
+    : null
+  const isolate = isolateItem(isolateOn)
 
   const fileRef = useRef(null)
   const imageRef = useRef(null)
@@ -340,6 +345,12 @@ export default function ObjectsPanel() {
               ›
             </button>
           </div>
+
+          {isolate && (
+            <button className="btn secondary" style={{ width: '100%', marginBottom: 8 }} title={`${isolate.hint} (${isolate.shortcut})`} onClick={() => toggleIsolate(isolateOn)}>
+              {isolate.label}
+            </button>
+          )}
 
           <div className="obj-list">
             {sceneObjects.map((o) => {

@@ -198,9 +198,9 @@ describe('selectContextTarget', () => {
 describe('getContextMenuItems', () => {
   const ids = (items) => items.filter((i) => !i.separator && i.id).map((i) => i.id)
 
-  it('an object offers Copy, Paste, Hide and Delete', () => {
+  it('an object offers Copy, Paste, Hide, Hide everything else and Delete', () => {
     const items = getContextMenuItems({ kind: 'objects', ids: [2] }, st())
-    expect(ids(items)).toEqual(['copy', 'paste', 'visibility', 'delete'])
+    expect(ids(items)).toEqual(['copy', 'paste', 'visibility', 'isolate', 'delete'])
     expect(items.find((i) => i.id === 'visibility').label).toBe('Hide')
     expect(items.find((i) => i.id === 'delete').danger).toBe(true)
   })

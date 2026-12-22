@@ -26,6 +26,7 @@ import {
   setObjectParentById,
   mergeObjectsToOne,
 } from '../three/scene.js'
+import { isolateItem, toggleIsolate } from '../three/isolate.js'
 import { setPartLook } from '../three/materialHistory.js'
 import { copyCurrentEdit, pasteCurrentEdit } from '../three/editClipboard.js'
 import { copySceneItem, pasteSceneItem } from '../three/sceneClipboard.js'
@@ -201,6 +202,9 @@ export function objectMenu(targets, ctx, state = useStore.getState()) {
     })
   }
   items.push({ id: 'visibility', label: first.visible === false ? 'Show' : 'Hide', shortcut: 'H' })
+  const isolateOn = { kind: 'objects', ids: targets.map((o) => o.id) }
+  const isolate = isolateItem(isolateOn, state)
+  if (isolate) items.push(isolate)
 
   const { look, shadow } = objectSettingItems(targets, state)
   if (look.length) items.push({ separator: true }, ...look)
@@ -286,6 +290,7 @@ export function objectMenu(targets, ctx, state = useStore.getState()) {
       for (const o of targets) setObjectVisibleById(o.id, visible)
       return
     }
+    if (id === 'isolate') return toggleIsolate(isolateOn)
     if (runObjectSetting(id, targets, state)) return
     if (id === 'merge') {
       return mergeObjectsToOne(targets.map((o) => o.id)).then((r) => ctx.notify?.(r.message))
@@ -612,12 +617,15 @@ export function partMenu(uuids, ctx, state = useStore.getState()) {
   const canKey = !multi && ctx.isCharacterPart?.(first)
 
   const { look, shadow } = partSettingItems(uuids, state)
+  const isolateOn = { kind: 'meshes', uuids }
+  const isolate = isolateItem(isolateOn, state)
 
   // Laid out like an object's menu: name, rename / hide, then Look, then Light & shadow.
   const items = [
     { header: multi ? plural(uuids.length, 'part') + ' selected' : ctx.nameOf?.(first) || 'Part' },
     ...(!multi ? [{ id: 'rename', label: 'Rename', shortcut: 'Dbl-click' }] : []),
     { id: 'visibility', label: hidden ? 'Show' : 'Hide', shortcut: 'H' },
+    ...(isolate ? [isolate] : []),
     { separator: true },
     ...look,
     { separator: true },
@@ -643,6 +651,7 @@ export function partMenu(uuids, ctx, state = useStore.getState()) {
       else setMeshVisibleByUuid(first, hidden)
       return
     }
+    if (id === 'isolate') return toggleIsolate(isolateOn)
     if (runPartSetting(id, uuids, state)) return
     if (id === 'only') return st.setSelectedMeshUuid(first)
     if (id === 'reset') return multi ? resetMeshes(uuids) : resetMesh(first)

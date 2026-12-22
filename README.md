@@ -116,6 +116,9 @@ mocap retargeting, allows mesh-level edits for accessories and clothing, and add
   and use fullscreen capture for screen recordings and presentation work. Play
   All and video export can optionally stop when the shortest active character
   clip ends.
+- **Hide everything else** — `Shift+H`, the right-click menu or the button in the Objects and Parts panels leaves only
+  the selection showing (in Mesh mode, only the selected parts of that model); use it again to bring the rest back. 3D
+  exports leave out hidden objects and parts, unless you switch that off in the Export panel.
 - **FBX and Unity export** (desktop app, needs Blender 2.80+ installed) — save the scene as one `.fbx` with its
   skeletons, textures and selected animations, or as a `.unitypackage`: every character and object as its own
   `.fbx` at its own origin, with every clip named and split, textures, and the import settings (Humanoid or Generic rig,

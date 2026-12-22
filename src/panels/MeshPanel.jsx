@@ -50,6 +50,7 @@ import SymmetrySection from './SymmetrySection.jsx'
 import { isRigCapable } from '../three/partRig.js'
 import DecimateEditor from './DecimateEditor.jsx'
 import TextureReduceEditor from './TextureReduceEditor.jsx'
+import { isolateItem, toggleIsolate } from '../three/isolate.js'
 import { useRowMenu, RowMenuButton, RowName } from './rowMenu.jsx'
 import { partMenu, partTargets } from './rowMenus.js'
 import LightFromPart from './LightFromPart.jsx'
@@ -138,6 +139,8 @@ export default function MeshPanel() {
   const snap = (t) => Math.round(t * animFps) / animFps
   const objectPartGroups = getObjectMeshesInfo()
   const multi = selectedMeshUuids.length > 1
+  const isolateOn = selectedMeshUuid ? { kind: 'meshes', uuids: multi ? selectedMeshUuids : [selectedMeshUuid] } : null
+  const isolate = isolateItem(isolateOn)
   // The colour controls edit EVERY selected part; what they show is the
   // primary (last-picked) part's current colour.
   const colorOverride = selectedMeshUuid ? meshOverrides[selectedMeshUuid] : null
@@ -395,6 +398,13 @@ export default function MeshPanel() {
               Reset all
             </button>
           </FxButtons>
+          {isolate && (
+            <FxButtons wide>
+              <button className="btn secondary" onClick={() => toggleIsolate(isolateOn)} title={`${isolate.hint} (${isolate.shortcut})`}>
+                {isolate.label}
+              </button>
+            </FxButtons>
+          )}
 
           <div className="mesh-part-lists">
             {meshes.length > 0 && (

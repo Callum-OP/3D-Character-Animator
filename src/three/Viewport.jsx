@@ -88,6 +88,7 @@ import {
   cutCurrentEdit,
   toggleCurrentVisibility,
 } from './editClipboard.js'
+import { toggleIsolate } from './isolate.js'
 import {
   selectCamera,
   setCameraGizmoMode,
@@ -923,7 +924,8 @@ function Viewport() {
         else if (s.selectedLightId != null) setCameraToTarget('light', s.selectedLightId)
         else setCameraToSelection()
       } else if (plainKey && e.key.toLowerCase() === 'h') {
-        toggleCurrentVisibility(s)
+        if (e.shiftKey) toggleIsolate()
+        else toggleCurrentVisibility(s)
       } else if ((e.ctrlKey || e.metaKey) && (e.key === 'c' || e.key === 'C')) {
         if (copyCurrentEdit(s)) e.preventDefault()
       } else if ((e.ctrlKey || e.metaKey) && ['v', 'V', 'p', 'P'].includes(e.key)) {

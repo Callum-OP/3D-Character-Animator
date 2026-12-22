@@ -220,7 +220,7 @@ describe('Objects list menu', () => {
   it('Hide runs on the row, and the menu then offers Show', () => {
     render(<ObjectsPanel />)
     fireEvent.contextMenu(row('Sword'))
-    fireEvent.click(screen.getByRole('menuitem', { name: /^Hide/ }))
+    fireEvent.click(screen.getByRole('menuitem', { name: /^Hide(?! everything)/ }))
     expect(sceneCalls.visible).toHaveBeenCalledWith(1, false)
     fireEvent.contextMenu(row('Sword'))
     expect(screen.getByRole('menuitem', { name: /^Show/ })).toBeTruthy()

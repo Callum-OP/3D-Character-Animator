@@ -122,6 +122,7 @@ const SHORTCUTS = [
       { keys: ['W', 'E', 'R'], what: 'Move, rotate or resize (Object & Mesh mode)' },
       { keys: ['F'], what: 'Frame the selected object, part or joint' },
       { keys: ['H'], what: 'Hide / show the selected object, character or mesh part' },
+      { keys: ['Shift+H'], what: 'Hide everything except the selection (or the other parts, in Mesh mode); again to show it' },
       { keys: ['0'], what: 'Look through a camera / back to the free view' },
       { keys: ['Shift'], what: 'While rotating a joint: snap to 15° steps' },
     ],

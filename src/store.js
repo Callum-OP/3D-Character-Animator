@@ -14,7 +14,7 @@ const APP_SETTINGS_FIELDS = [
   'undoLimit', 'cameraIgnoresUndo', 'settingsVersion',
   'startWithSampleBaseModel',
   'exportScale', 'exportImageResolution', 'exportVideoResolution', 'exportAspect',
-  'exportVideoFps', 'exportVideoQuality', 'exportVideoFormat', 'showTargetFrameRateInPreview', 'exportBvhApplySpeed',
+  'exportVideoFps', 'exportVideoQuality', 'exportVideoFormat', 'showTargetFrameRateInPreview', 'exportBvhApplySpeed', 'exportSkipHidden',
   'showGrid', 'showGround', 'solidBackground', 'backgroundColor', 'shadows', 'showStats', 'showTimelineBar',
   'performanceMode', 'performanceBackgroundObjects', 'performanceLowPoly',
   'performanceResolution', 'performanceEffects', 'autoDecimate', 'importTextureLimit', 'edgeSmoothing', 'qualityPreset', 'advancedLighting',
@@ -539,6 +539,7 @@ export const useStore = create((set) => ({
   exportVideoQuality: 'high', // 'standard' | 'high' | 'max' (sets the bitrate)
   exportVideoFormat: 'mp4', // 'mp4' (falls back to webm if unsupported) | 'webm'
   exportBvhApplySpeed: false, // bake the Animate panel's playback speed into an exported .bvh
+  exportSkipHidden: true, // leave hidden objects and parts out of exported 3D files
   recording: false, // true while capturing a video
   previewing: false, // true while playing a shot preview (no capture)
 
@@ -551,6 +552,7 @@ export const useStore = create((set) => ({
   setExportVideoQuality: (exportVideoQuality) => set({ exportVideoQuality }),
   setExportVideoFormat: (exportVideoFormat) => set({ exportVideoFormat }),
   setExportBvhApplySpeed: (exportBvhApplySpeed) => set({ exportBvhApplySpeed: !!exportBvhApplySpeed }),
+  setExportSkipHidden: (exportSkipHidden) => set({ exportSkipHidden: !!exportSkipHidden }),
   setRecording: (recording) => set({ recording }),
   setPreviewing: (previewing) => set({ previewing }),
 
@@ -882,6 +884,16 @@ export const useStore = create((set) => ({
         [uuid]: { outline: true, shading: 'full', ...s.meshOverrides[uuid], visible },
       },
     })),
+
+  // Several parts in one update. changes: [{ uuid, visible }]
+  setMeshesVisibility: (changes) =>
+    set((s) => {
+      const meshOverrides = { ...s.meshOverrides }
+      for (const { uuid, visible } of changes) {
+        meshOverrides[uuid] = { outline: true, shading: 'full', ...meshOverrides[uuid], visible }
+      }
+      return { meshOverrides }
+    }),
 
   // ---- Dangle bones (gravity/physics on selected bones — hair, accessories) ----
   // dangleChains: [{ id, name, boneNames, type, stiffness, gravity, damping, collideWithBones, collideWithMesh, collideWithSelf }]
@@ -1225,6 +1237,12 @@ export const useStore = create((set) => ({
     set((s) => ({
       sceneObjects: s.sceneObjects.map((o) => (o.id === id ? { ...o, visible } : o)),
     })),
+  // Several objects in one update. changes: [{ id, visible }]
+  setObjectsVisibility: (changes) =>
+    set((s) => {
+      const next = new Map(changes.map((c) => [c.id, c.visible]))
+      return { sceneObjects: s.sceneObjects.map((o) => (next.has(o.id) ? { ...o, visible: next.get(o.id) } : o)) }
+    }),
   setObjectStyle: (id, style) =>
     set((s) => ({
       sceneObjects: s.sceneObjects.map((o) => (o.id === id ? { ...o, style } : o)),

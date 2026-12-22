@@ -1,6 +1,7 @@
 import { PRIVACY_POLICY_URL } from '../links.js'
 import { autoRigAvailable } from '../three/autoRig.js'
 import { openAccordion } from './Accordion.jsx'
+import { isolateItem, isolateTarget, toggleIsolate } from '../three/isolate.js'
 import { MODEL_FORMATS, FBX_NEEDS_DESKTOP, canExportFbx, saveImagePNG, saveFramesZip, saveBVH, saveSceneModel, saveUnityPackage } from '../three/exportActions.js'
 import { switchToClip, switchToEditAnimation } from '../three/clipSwitch.js'
 import { afterClipSaveGuard } from '../three/clipSave.js'
@@ -781,6 +782,7 @@ export default function TitleBar({ onOpenSettings, onOpenPoseFinder, onOpenMotio
     ? meshOverrides[selectedMeshUuid]?.visible !== false
     : visibilityObject?.visible !== false
   const anyObjectHidden = sceneObjects.some((entry) => entry.visible === false)
+  const isolate = openMenu === 'edit' ? isolateItem(isolateTarget()) : null
   const editCopyAvailable = canCopyCurrentEdit()
   const editPasteAvailable = canPasteCurrentEdit()
 
@@ -1006,6 +1008,13 @@ export default function TitleBar({ onOpenSettings, onOpenPoseFinder, onOpenMotio
                   disabled={!visibilityAvailable}
                   title={visibilityAvailable ? undefined : 'Select an object (Object mode) or a part (Mesh mode) first'}
                   onClick={run(() => toggleCurrentVisibility())}
+                />
+                <MenuItem
+                  label={isolate?.label || 'Hide everything else'}
+                  hint="Shift+H"
+                  disabled={!isolate}
+                  title={isolate ? isolate.hint : 'Select an object (Object mode) or a part (Mesh mode) first'}
+                  onClick={run(() => toggleIsolate())}
                 />
                 <MenuItem label={anyObjectHidden ? 'Show all objects' : 'Hide all objects'} onClick={onToggleAllVisibility} disabled={sceneObjects.length === 0} />
               </SubMenu>
