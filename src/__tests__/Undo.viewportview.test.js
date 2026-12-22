@@ -3,6 +3,7 @@ import * as THREE from 'three'
 import { useStore } from '../store.js'
 import { __setViewCameraRefsForTest, dollyViewport } from '../three/scene.js'
 import { performUndo, performRedo } from '../three/undoPriority.js'
+import { isProjectDirty, markProjectClean } from '../three/projectDirty.js'
 import { clearUndoHistory, getHistorySequence } from '../three/undoHistory.js'
 
 const ctx = () => ({ selectedObjectId: null, mode: 'bone' })
@@ -47,6 +48,18 @@ describe('the view camera in undo history', () => {
     expect(cam.position.distanceTo(start)).toBeLessThan(1e-6)
     performRedo(ctx())
     expect(cam.position.distanceTo(moved)).toBeLessThan(1e-6)
+  })
+
+  it('looking around is not unsaved work, even when undone and redone; a real edit is', () => {
+    setup()
+    markProjectClean()
+    dollyViewport(-3)
+    vi.advanceTimersByTime(500)
+    performUndo(ctx())
+    performRedo(ctx())
+    expect(isProjectDirty()).toBe(false)
+    useStore.getState().addKeyframe('Hips', 0, [0, 0, 0, 1])
+    expect(isProjectDirty()).toBe(true)
   })
 
   it('a view change that goes nowhere (clamped zoom — like a plain click) records nothing', () => {

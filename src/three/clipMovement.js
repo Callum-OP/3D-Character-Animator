@@ -1,6 +1,7 @@
 import { useStore } from '../store.js'
 import { play, stop, selectClip, setClipInPlacePreference } from './animation.js'
 import { scrubTimeline } from './scene.js'
+import { markProjectChanged } from './projectDirty.js'
 
 // Play the active clip with or without its built-in travel through the scene (the "remove built-in movement" setting).
 // The clip itself is never changed, so this can be switched back and forth. The Animate panel's checkbox and the Pose
@@ -11,7 +12,7 @@ export function setClipMovementRemoved(on) {
   const time = st().currentTime
   st().setRemoveClipMovement(on)
   const name = st().activeClipName
-  if (name) setClipInPlacePreference(name, on)
+  if (name && setClipInPlacePreference(name, on)) markProjectChanged() // remembered with the clip
   if (st().playbackSource !== 'clip' || !name) return
   stop()
   st().setPlayback('stopped')

@@ -14,7 +14,7 @@ import {
   loadDefaultCharacter,
   startNewProject,
 } from '../three/defaultCharacter.js'
-import { beginProjectLoad } from '../three/projectDirty.js'
+import { beginProjectLoad, isProjectDirty, markProjectClean } from '../three/projectDirty.js'
 
 function resetStore() {
   useStore.getState().clearAllCharacters()
@@ -139,6 +139,36 @@ describe('built-in default character', () => {
     endProjectLoad()
     expect(sceneMocks.loadModelFile).not.toHaveBeenCalled()
     expect(useStore.getState().characterOrder).toEqual([])
+  })
+
+  it('does not count its own starting character as unsaved work, but does count edits made to it', async () => {
+    markProjectClean()
+    await ensureDefaultCharacterForFreshSession()
+    expect(useStore.getState().characterOrder).toEqual(['default-character'])
+    expect(isProjectDirty()).toBe(false)
+
+    useStore.getState().addKeyframe('Hips', 0, [0, 0, 0, 1])
+    expect(isProjectDirty()).toBe(true)
+
+    // clearProjectScene marks the new project clean before the character is loaded into it
+    sceneMocks.clearProjectScene.mockImplementation(() => {
+      useStore.getState().clearAllCharacters()
+      markProjectClean()
+    })
+    await startNewProject()
+    expect(isProjectDirty()).toBe(false)
+  })
+
+  it('keeps work done while the default character was still loading marked as unsaved', async () => {
+    markProjectClean()
+    const load = sceneMocks.loadModelFile.getMockImplementation()
+    sceneMocks.loadModelFile.mockImplementationOnce(async (file, options) => {
+      useStore.setState({ showGrid: !useStore.getState().showGrid })
+      options.shouldAbort()
+      return load(file)
+    })
+    await loadDefaultCharacter()
+    expect(isProjectDirty()).toBe(true)
   })
 
   it('allows the default character to be deleted', async () => {

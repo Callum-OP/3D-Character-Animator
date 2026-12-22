@@ -1,5 +1,6 @@
 const histories = new Map()
 let sequence = 0
+let editSequence = 0 // like `sequence`, but skips steps that only move the view (batch.viewOnly)
 let epoch = 0 // bumped whenever the whole history is thrown away (project load / new project)
 let historyLimit = 100
 
@@ -17,10 +18,15 @@ function discardBatch(batch) {
   }
 }
 
+function stampBatch(batch) {
+  batch.historyOrder = ++sequence
+  if (!batch.viewOnly) editSequence++
+}
+
 export function pushUndoBatch(domain, batch) {
   const stacks = histories.get(domain)?.()
   if (!stacks) return
-  batch.historyOrder = ++sequence
+  stampBatch(batch)
   stacks.undo.push(batch)
   for (const getHistory of histories.values()) {
     const redo = getHistory().redo
@@ -34,6 +40,11 @@ export function pushUndoBatch(domain, batch) {
 // been pushed since its own last batch (used to coalesce rapid keyframe edits).
 export function getHistorySequence() {
   return sequence
+}
+
+// Changes only when the project itself does: looking around the scene can be undone, but it is not something to save.
+export function getEditSequence() {
+  return editSequence
 }
 
 // While suspended, observers that auto-record history (the keyframe recorder)
@@ -78,7 +89,7 @@ export function clearUndoHistory() {
 }
 
 export function markHistoryAction(batch) {
-  if (batch) batch.historyOrder = ++sequence
+  if (batch) stampBatch(batch)
 }
 
 export function setUndoHistoryLimit(value) {

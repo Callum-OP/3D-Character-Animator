@@ -1022,6 +1022,8 @@ function commitViewportView(before, after = snapshotViewportView()) {
   pushSceneHistory(
     () => applyViewportView(before),
     () => applyViewportView(after),
+    undefined,
+    { viewOnly: true },
   )
 }
 

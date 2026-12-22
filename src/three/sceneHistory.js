@@ -16,7 +16,7 @@ export function runAsOneSceneStep(fn) {
   } finally {
     const steps = group
     group = null
-    if (steps.length === 1) pushSceneHistory(steps[0].undo, steps[0].redo, steps[0].discard)
+    if (steps.length === 1) pushSceneHistory(steps[0].undo, steps[0].redo, steps[0].discard, steps[0])
     else if (steps.length > 1) {
       pushSceneHistory(
         () => [...steps].reverse().forEach((step) => step.undo()),
@@ -27,9 +27,10 @@ export function runAsOneSceneStep(fn) {
   }
 }
 
-export function pushSceneHistory(undo, redo, discard) {
+// viewOnly: the step only moves the viewport's view, so it does not count as a change to the project.
+export function pushSceneHistory(undo, redo, discard, { viewOnly = false } = {}) {
   if (group) {
-    group.push({ undo, redo, discard })
+    group.push({ undo, redo, discard, viewOnly })
     return
   }
   pushUndoBatch('scene', {
@@ -38,6 +39,7 @@ export function pushSceneHistory(undo, redo, discard) {
       else redo()
     },
     discard,
+    viewOnly,
   })
 }
 

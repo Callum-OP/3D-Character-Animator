@@ -1,10 +1,10 @@
 import { useStore } from '../store.js'
-import { getHistorySequence, getHistoryEpoch } from './undoHistory.js'
+import { getEditSequence, getHistoryEpoch } from './undoHistory.js'
 import { askAboutUnsavedWork } from './unsavedPrompt.js'
 
 const WATCHED = [
   'sceneObjects', 'sceneLights', 'sceneCameras', 'characterOrder',
-  'animData', 'objectAnimData', 'objectAttachmentData', 'objectAnimDuration', 'meshOverrides',
+  'objectAnimData', 'objectAttachmentData', 'objectAnimDuration',
   'materialMode', 'toonSteps', 'colorGrading', 'materialLook', 'ambientOcclusionStrength', 'backlightColor', 'backlightFalloff',
   'lightLinks', 'rimLightColor', 'rimSideOnly', 'rimSoftEnabled', 'rimSoftIntensity', 'rimSoftWidth',
   'rimHardEnabled', 'rimHardIntensity', 'rimHardWidth', 'rimFollowLight', 'rimFollowLightId',
@@ -15,46 +15,52 @@ const WATCHED = [
   'autoDecimate', 'animFps', 'animDuration', 'boneViewMode', 'stopAtFirstClipEnd',
 ]
 
+// Kept per character: the store holds the active character's copy, so picking another character swaps all of these at
+// once. That is not an edit (adding or removing a character shows up in characterOrder).
+const WATCHED_PER_CHARACTER = [
+  'animData', 'meshOverrides', 'importedClipNames', 'dangleEnabled', 'dangleChains', 'partRigBodyFollow',
+  'ikEnabled', 'ikPins', 'flattenerEnabled', 'flatteners',
+]
+
 let dirty = false
 let revision = 0
-let savedSequence = getHistorySequence()
-let savedEpoch = getHistoryEpoch()
+let savedSequence = getEditSequence()
 let settleTimer = null
 
-// Optimized watcher using a Set for O(1) lookup if needed, 
-// or selective subscriptions if performance becomes a bottleneck.
+const anyChanged = (keys, state, previous) => keys.some((key) => state[key] !== previous[key])
+
 useStore.subscribe((state, previous) => {
-  for (let i = 0; i < WATCHED.length; i++) {
-    const key = WATCHED[i]
-    if (state[key] !== previous[key]) {
-      dirty = true
-      revision++
-      return
-    }
+  const sameCharacter = state.activeCharacterId === previous.activeCharacterId
+  if (anyChanged(WATCHED, state, previous) || (sameCharacter && anyChanged(WATCHED_PER_CHARACTER, state, previous))) {
+    markProjectChanged()
   }
 })
 
+// For edits that neither the store nor the undo history sees.
+export function markProjectChanged() {
+  dirty = true
+  revision++
+}
+
 export function projectSaveRevision() {
   clearTimeout(settleTimer)
-  return { revision, sequence: getHistorySequence(), epoch: getHistoryEpoch() }
+  return { revision, sequence: getEditSequence(), epoch: getHistoryEpoch() }
 }
 
 export function markProjectCleanIfUnchanged(saved) {
-  if (revision === saved.revision && getHistorySequence() === saved.sequence && getHistoryEpoch() === saved.epoch) {
+  if (revision === saved.revision && getEditSequence() === saved.sequence && getHistoryEpoch() === saved.epoch) {
     markProjectClean()
   }
 }
 
 export function markProjectSaveFailed() {
   clearTimeout(settleTimer)
-  dirty = true
-  revision++
+  markProjectChanged()
 }
 
 export function markProjectClean() {
   dirty = false
-  savedSequence = getHistorySequence()
-  savedEpoch = getHistoryEpoch()
+  savedSequence = getEditSequence()
 }
 
 export function markProjectCleanAfterLoad(settleMs = 600) {
@@ -66,14 +72,13 @@ export function markProjectCleanAfterLoad(settleMs = 600) {
 // Changes whenever anything that counts as an edit changes (not the camera view). Used by crash recovery to
 // tell whether there is something new to snapshot.
 export function projectChangeStamp() {
-  return `${revision}:${getHistorySequence()}:${getHistoryEpoch()}`
+  return `${revision}:${getEditSequence()}:${getHistoryEpoch()}`
 }
 
 // A recovered session is unsaved work: keep it marked as such, even past the settle that follows a load.
 export function markProjectRecovered() {
   clearTimeout(settleTimer)
-  dirty = true
-  revision++
+  markProjectChanged()
 }
 
 // A project is being rebuilt (open / recover): its half-built state must not be snapshotted.
@@ -97,7 +102,7 @@ export function getProjectLoadGeneration() {
 }
 
 export function isProjectDirty() {
-  return dirty || getHistorySequence() !== savedSequence || getHistoryEpoch() !== savedEpoch
+  return dirty || getEditSequence() !== savedSequence
 }
 
 export async function confirmDiscardUnsaved(verb = 'continue') {

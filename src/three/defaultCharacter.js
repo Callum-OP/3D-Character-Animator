@@ -1,6 +1,6 @@
 import { useStore } from '../store.js'
 import { clearProjectScene, loadModelFile } from './scene.js'
-import { getProjectLoadGeneration } from './projectDirty.js'
+import { getProjectLoadGeneration, isProjectDirty, markProjectClean } from './projectDirty.js'
 
 export const DEFAULT_CHARACTER_URL = `${import.meta.env.BASE_URL}models/Base_rigged.glb`
 
@@ -41,10 +41,18 @@ export async function loadDefaultCharacter() {
       store.setLoading(false)
       return null
     }
-    return await loadModelFile(file, {
+    // The app adding its own starting character is not a change to save. Anything the person did before it
+    // arrived still is, so this is read again at the last moment, just before the character goes in.
+    let untouched = !isProjectDirty()
+    const character = await loadModelFile(file, {
       addNew: false,
-      shouldAbort: () => getProjectLoadGeneration() !== loadGeneration,
+      shouldAbort: () => {
+        untouched = !isProjectDirty()
+        return getProjectLoadGeneration() !== loadGeneration
+      },
     })
+    if (character && untouched) markProjectClean()
+    return character
   } catch (error) {
     const detail = error?.message || String(error)
     store.setLoadError(`Could not load the built-in default character: ${detail} You can still use the app and load another model from a file.`)
