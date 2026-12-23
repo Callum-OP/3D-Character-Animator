@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import { easeAt, keepEase } from './speedCurves.js'
 
 // "Carry edits forward" for pose keyframes.
 //
@@ -39,7 +40,7 @@ export function sampleBoneKeys(keys, time) {
     for (let i = 0; i < list.length - 1; i++) {
       const a = list[i]
       const b = list[i + 1]
-      if (time >= a.time && time <= b.time) return { a, b, f: b.time > a.time ? (time - a.time) / (b.time - a.time) : 0 }
+      if (time >= a.time && time <= b.time) return { a, b, f: b.time > a.time ? easeAt(a.ease, (time - a.time) / (b.time - a.time)) : 0 }
     }
     return { a: last, b: last, f: 0 }
   }
@@ -64,7 +65,7 @@ export function keyBone(existing, time, quat, pos, carry = false, replace = null
   }
   const key = { time, quat }
   if (pos || previousPos) key.pos = pos || previousPos
-  return [...keys, key].sort((a, b) => a.time - b.time)
+  return [...keys, keepEase(key, existing)].sort((a, b) => a.time - b.time)
 }
 
 // "Replace edits forward" scopes: which parts of the later keys take the new values instead of keeping their own.
@@ -99,7 +100,7 @@ export function keyRoot(existing, time, key, flags) {
     flags && flags.movement
       ? others.map((k) => (k.time > time + TIME_EPS ? { ...k, pos: [...key.pos], quat: [...key.quat] } : k))
       : others
-  return [...keys, { time, pos: key.pos, quat: key.quat }].sort((x, y) => x.time - y.time)
+  return [...keys, keepEase({ time, pos: key.pos, quat: key.quat }, existing)].sort((x, y) => x.time - y.time)
 }
 
 // Apply the change from `before` ({ quat, pos } as the animation stood) to the new values onto every key after `time`.
@@ -145,7 +146,7 @@ export function sampleScaleKeys(keys, time) {
     const a = sorted[i]
     const b = sorted[i + 1]
     if (time >= a.time && time <= b.time) {
-      const f = b.time > a.time ? (time - a.time) / (b.time - a.time) : 0
+      const f = b.time > a.time ? easeAt(a.ease, (time - a.time) / (b.time - a.time)) : 0
       return [0, 1, 2].map((axis) => a.scale[axis] + (b.scale[axis] - a.scale[axis]) * f)
     }
   }
@@ -168,5 +169,5 @@ export function keyTransform(existing, time, key, carry = false) {
       }
     }
   }
-  return [...keys, { time, ...key }].sort((a, b) => a.time - b.time)
+  return [...keys, keepEase({ time, ...key }, existing)].sort((a, b) => a.time - b.time)
 }

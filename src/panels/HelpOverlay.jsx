@@ -55,7 +55,7 @@ const STEPS = [
       <>
         In <b>Animate</b>, play a built-in clip, import motion capture (<code>.bvh</code>), or make your own: set the
         Duration, move the playhead and press <b>Key Position</b> to save the character's place, pose and shape keys at
-        that moment. Tick <b>Motion path</b> to see outlines of the frames before and after. Sliding feet, jitter or floor clipping? <b>Tools ▸ Tidy Poses…</b> cleans a clip up and can make
+        that moment. Tick <b>Motion path</b> to see outlines of the frames before and after. Open <b>Speed</b> to make a move start slowly, stop softly or bounce. Sliding feet, jitter or floor clipping? <b>Tools ▸ Tidy Poses…</b> cleans a clip up and can make
         it loop seamlessly.
       </>
     ),

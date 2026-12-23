@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import { easeAt } from './speedCurves.js'
 import { CombinedTransform } from './combinedTransform.js'
 import { disposeObject } from './loadModel.js'
 import { markHistoryAction, pushUndoBatch, registerUndoHistory } from './undoHistory.js'
@@ -1567,7 +1568,7 @@ function sampleObjectTrack(keys, time) {
   const from = keys[index]
   const to = keys[index + 1]
   const span = to.time - from.time
-  const amount = span > 0 ? (time - from.time) / span : 0
+  const amount = span > 0 ? easeAt(from.ease, (time - from.time) / span) : 0
   const quaternion = new THREE.Quaternion(...from.quaternion).slerp(new THREE.Quaternion(...to.quaternion), amount)
   return {
     position: from.position.map((value, axis) => value + (to.position[axis] - value) * amount),

@@ -25,6 +25,7 @@ import {
 } from './animation.js'
 import { keepEditorKeys } from './clipSwitch.js'
 import { startWorkingFromClip } from './clipSave.js'
+import { easeAt } from './speedCurves.js'
 
 // ---------------------------------------------------------------------------
 // Key position — ONE rule, whatever state the clip is in.
@@ -64,7 +65,7 @@ export function sampleBoneKeys(keys, time) {
   const k0 = sorted[i]
   const k1 = sorted[Math.min(i + 1, sorted.length - 1)]
   const span = k1.time - k0.time
-  const f = span > 0 ? Math.min(1, Math.max(0, (time - k0.time) / span)) : 0
+  const f = span > 0 ? easeAt(k0.ease, Math.min(1, Math.max(0, (time - k0.time) / span))) : 0
   const q = new THREE.Quaternion().fromArray(k0.quat).slerp(new THREE.Quaternion().fromArray(k1.quat), f)
   let pos = null
   if (k0.pos) {
@@ -82,7 +83,7 @@ export function sampleRootKeys(keys, time) {
   const k0 = sorted[i]
   const k1 = sorted[Math.min(i + 1, sorted.length - 1)]
   const span = k1.time - k0.time
-  const f = span > 0 ? Math.min(1, Math.max(0, (time - k0.time) / span)) : 0
+  const f = span > 0 ? easeAt(k0.ease, Math.min(1, Math.max(0, (time - k0.time) / span))) : 0
   const quat = new THREE.Quaternion().fromArray(k0.quat).slerp(new THREE.Quaternion().fromArray(k1.quat), f)
   return { pos: [0, 1, 2].map((n) => k0.pos[n] + (k1.pos[n] - k0.pos[n]) * f), quat: quat.toArray() }
 }

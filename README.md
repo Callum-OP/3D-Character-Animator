@@ -78,6 +78,13 @@ mocap retargeting, allows mesh-level edits for accessories and clothing, and add
   (or the selected keyed object) is on the frames before (orange) and after (blue)
   the current one. Choose how many outlines to show each side and how many frames
   apart they are, and turn down their visibility if they are too bright. It is hidden during playback and never appears in exports.
+- **Speed curves** — open **Speed (ease in, ease out, bounce)** in Animate, pick the
+  part between two keys and choose **Steady**, **Ease in**, **Ease out**, **Ease in & out**,
+  **Hold** or **Bounce**, or drag the two dots on the curve to shape it yourself. A **Strength** slider makes the
+  effect gentler or stronger. It works on
+  your own keyframes and on moving objects. Imported and built-in clips get one curve for the
+  whole clip, which can be split into parts; the change goes into a copy, so the original
+  clip is never altered.
 - **Cameras and shots** — place multiple cameras from the current view, look
   through any camera, adjust FOV, keyframe camera motion, and add cuts to switch
   camera views at specific times. Rendering and video export follow the active

@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import { easeAt } from './speedCurves.js'
 import { CombinedTransform } from './combinedTransform.js'
 import { markHistoryAction, pushUndoBatch, registerUndoHistory } from './undoHistory.js'
 import { showMarquee, hideMarquee, pointInRect } from './marquee.js'
@@ -825,7 +826,7 @@ function sampleMeshKeys(keys, t, pivot) {
   const k0 = keys[i]
   const k1 = keys[i + 1]
   const span = k1.time - k0.time
-  const f = span > 0 ? (t - k0.time) / span : 0
+  const f = span > 0 ? easeAt(k0.ease, (t - k0.time) / span) : 0
   const lerp3 = (out, v0, v1) =>
     out.set(v0[0] + (v1[0] - v0[0]) * f, v0[1] + (v1[1] - v0[1]) * f, v0[2] + (v1[2] - v0[2]) * f)
   lerp3(pivot.position, k0.pos, k1.pos)

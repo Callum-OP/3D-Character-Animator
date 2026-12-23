@@ -5,6 +5,7 @@ import EditableValue from './EditableValue.jsx'
 import RetargetEditor from './RetargetEditor.jsx'
 import LockInPlaceSection from './LockInPlaceSection.jsx'
 import MotionPathControl from './MotionPathControl.jsx'
+import { CharacterSpeed, ObjectSpeed } from './SpeedPanel.jsx'
 import ShapeKeyPicker from './ShapeKeyPicker.jsx'
 import ReplaceForwardControl from './ReplaceForwardControl.jsx'
 import { useRowMenu, RowMenuButton, RowName } from './rowMenu.jsx'
@@ -739,6 +740,10 @@ function ObjectMovementEditor({ onScrub, onCharacterKeyframe, onCharacterTrackCh
             </div>
           ))}
         </div>
+      )}
+
+      {selected.animationKey && (
+        <ObjectSpeed animationKey={selected.animationKey} onScrub={scrubObjectAnimation} onPlay={onPlay} playing={playing} />
       )}
 
       {selected.animationKey && !selected.isCharacter && (
@@ -2443,6 +2448,10 @@ export default function AnimationPanel() {
           </details>
           )}
         </div>
+      )}
+
+      {hasBones && (
+        <CharacterSpeed onKeysChange={onCharacterTrackChange} onScrub={onScrub} onPlay={onPauseToggle} playing={playback === 'playing'} />
       )}
 
       {selectedSceneObject && (!selectedSceneObject.isCharacter || !hasBones) && (

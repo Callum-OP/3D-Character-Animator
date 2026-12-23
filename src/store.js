@@ -5,6 +5,7 @@ import { create } from 'zustand'
 import { setUndoHistoryLimit } from './three/undoHistory.js'
 import { DEFAULT_NIGHT, normalizeNight, DEFAULT_SHADOWS, normalizeShadows, shadowStyleValues, shadowsFromLegacy } from './three/shadowSettings.js'
 import { normalizeVideoFps } from './three/exportSize.js'
+import { easeAt, keepEase } from './three/speedCurves.js'
 import { keyBone, keyRoot, keyTransform, replaceFlags } from './three/carryEdits.js'
 
 // These are app-wide preferences rather than project content. They are kept
@@ -64,7 +65,7 @@ function sampleRootPosAt(keys, t) {
     const a = sorted[i]
     const b = sorted[i + 1]
     if (t >= a.time && t <= b.time) {
-      const f = (b.time - a.time) > 0 ? (t - a.time) / (b.time - a.time) : 0
+      const f = (b.time - a.time) > 0 ? easeAt(a.ease, (t - a.time) / (b.time - a.time)) : 0
       return [0, 1, 2].map((i) => a.pos[i] + (b.pos[i] - a.pos[i]) * f)
     }
   }
@@ -1584,6 +1585,7 @@ export const useStore = create((set) => ({
   // "Make your own" clip automatically records a root keyframe at the
   // playhead — no need to remember to press "Keyframe position" afterwards.
   autoKeyMovement: false,
+  clipSpeedVersion: 0, // bumped when a clip's speed curve changes (the clip itself lives in the animation engine)
   // Motion path: outline the frames before and after the current one (see motionPath.js).
   motionPath: false,
   motionPathCount: 1, // outlines on each side
@@ -1775,7 +1777,7 @@ export const useStore = create((set) => ({
           }
         }
       }
-      root.push({ time, pos, quat })
+      root.push(keepEase({ time, pos, quat }, existing))
       root.sort((a, b) => a.time - b.time)
       return { animData: { ...s.animData, root } }
     }),
@@ -1927,7 +1929,7 @@ export const useStore = create((set) => ({
       const existingMorphs = { ...(s.animData.morphs || {}) }
       const meshMorphs = { ...(existingMorphs[meshIndex] || {}) }
       const keys = (meshMorphs[morphName] || []).filter((k) => k.time !== time)
-      keys.push({ time, value })
+      keys.push(keepEase({ time, value }, meshMorphs[morphName]))
       keys.sort((a, b) => a.time - b.time)
       meshMorphs[morphName] = keys
       existingMorphs[meshIndex] = meshMorphs
@@ -1952,7 +1954,7 @@ export const useStore = create((set) => ({
       const meshMorphs = { ...(existingMorphs[meshIndex] || {}) }
       for (const { morphName, value } of list) {
         const keys = (meshMorphs[morphName] || []).filter((k) => k.time !== time)
-        keys.push({ time, value })
+        keys.push(keepEase({ time, value }, meshMorphs[morphName]))
         keys.sort((a, b) => a.time - b.time)
         meshMorphs[morphName] = keys
       }
@@ -1972,7 +1974,7 @@ export const useStore = create((set) => ({
         const meshMorphs = { ...(morphs[meshIndex] || {}) }
         for (const { morphName, value } of list) {
           const keys = (meshMorphs[morphName] || []).filter((k) => k.time !== time)
-          keys.push({ time, value })
+          keys.push(keepEase({ time, value }, meshMorphs[morphName]))
           keys.sort((a, b) => a.time - b.time)
           meshMorphs[morphName] = keys
         }

@@ -3,6 +3,7 @@ import { makeClipNamesUnique, uniqueClipName } from './clipNames.js'
 import { blendTracks, mirrorRootContinuation } from './clipTrackEdits.js'
 import { mirrorBodyBones } from './mirrorBodyRegion.js'
 import { groundCharacter } from './clipGround.js'
+import { clipSectionRanges, easeAt, expandEasedKeys, retimeKeys, retimeTracks } from './speedCurves.js'
 import { parseBVH, retargetParsed, buildSlotMapping, buildNameMatch, mergeNames } from './bvh.js'
 import { captureLibraryRig, libraryMapping, libraryPoseClip, libraryRigsMatch, retargetLibraryClip } from './libraryRetarget.js'
 import {
@@ -462,6 +463,51 @@ export function addGeneratedClip(clip) {
   return name
 }
 
+// --- Speed curve over a whole clip ---------------------------------------------
+//
+// A copy of the clip whose tracks are re-timed by `sections` (see speedCurves.js). The untimed originals are kept on
+// it, so the curve can be changed or taken off again at any time; everything else (playback, exports, trimming, the
+// library) just sees an ordinary clip.
+export function addSpeedCopy(name) {
+  const clip = findClip(name)
+  if (!clip || !a.model) return null
+  const copy = copyClipPresentationTracks(clip, clip.clone())
+  copy.name = `${name} (speed)`
+  copy.speedEdit = {
+    source: name,
+    sections: [{ time: 0, ease: null }],
+    base: clip.clone(),
+    meshTracks: cloneKeys(clip.charMeshTracks),
+    morphTracks: cloneKeys(clip.charMorphTracks),
+  }
+  return addGeneratedClip(copy)
+}
+
+// { source, sections } of a clip made by addSpeedCopy, or null.
+export function getClipSpeed(name) {
+  const speed = a.model && findClip(name)?.speedEdit
+  return speed ? { source: speed.source, sections: speed.sections } : null
+}
+
+// Re-time a speed copy in place. The caller stops it first and re-arms it afterwards if it is on screen.
+export function setClipSpeed(characterId, name, sections) {
+  const clip = perChar.get(characterId)?.importedClips.find((c) => c.name === name)
+  if (!clip?.speedEdit) return false
+  const { base, meshTracks, morphTracks } = clip.speedEdit
+  const ranges = clipSectionRanges(sections, clip.duration)
+  const eachList = (lists, fn) => lists && Object.fromEntries(Object.entries(lists).map(([key, keys]) => [key, fn(keys)]))
+  clip.tracks = retimeTracks(base.tracks, ranges)
+  clip.charMeshTracks = eachList(meshTracks, (keys) => retimeKeys(keys, ranges))
+  clip.charMorphTracks = eachList(morphTracks, (byName) => eachList(byName, (keys) => retimeKeys(keys, ranges)))
+  clip.speedEdit = { ...clip.speedEdit, sections }
+  inPlaceClipCache.delete(clip)
+  // The mixer keeps the old curves for a clip it has already played, so drop it (it is armed afresh on the next play).
+  const entry = perChar.get(characterId)
+  if (entry.sourceClip === clip) Object.assign(entry, { action: null, clip: null, sourceClip: null })
+  entry.mixer?.uncacheClip(clip)
+  return true
+}
+
 // Make a separate clip so the original can still be used without grounding.
 export function groundClip(name, groundY) {
   const clip = findClip(name)
@@ -535,6 +581,7 @@ function wrapClipJSON(clip) {
     editKeys: clip.editKeys || null, // the keyframes this clip was made from — see clipFromTracks
     groundY: clip.groundY ?? null,
     inPlace: clip.savedInPlace ?? null,
+    speedEdit: clip.speedEdit ? { ...clip.speedEdit, base: clip.speedEdit.base.toJSON() } : null, // see addSpeedCopy
   }
 }
 
@@ -551,6 +598,7 @@ function unwrapClipJSON(json) {
   clip.editKeys = isWrapped ? json.editKeys || null : null
   if (isWrapped && Number.isFinite(json.groundY)) clip.groundY = json.groundY
   if (isWrapped && typeof json.inPlace === 'boolean') clip.savedInPlace = json.inPlace
+  if (isWrapped && json.speedEdit?.base) clip.speedEdit = { ...json.speedEdit, base: THREE.AnimationClip.parse(json.speedEdit.base) }
   // The baked position track is a copy of the remembered position keys, and
   // is only kept in step with them (see rebakeClipRoot) when this is set.
   if (clip.editKeys?.root?.length) clip.rootFromKeys = true
@@ -714,6 +762,7 @@ export function prepareLibraryClip(json, rig, options = {}) {
     }
     const targetRig = captureLibraryRig(model)
     const original = unwrapClipJSON(json)
+    delete original.speedEdit // its untimed tracks are not matched to this rig; the timed ones below are
     if (rig && !libraryRigsMatch(rig, targetRig)) {
       return { clip: retargetLibraryClip(json, rig, model), retargeted: true }
     }
@@ -1875,7 +1924,7 @@ function setupOverlayTracks(animData) {
 // Root-travel tracks for the AnimationMixer's own root object (an unqualified
 // ".position"/".quaternion" name binds to a.model.root — see buildEditClip).
 function makeRootTracks(root) {
-  const sorted = [...root].sort((x, y) => x.time - y.time)
+  const sorted = expandEasedKeys([...root].sort((x, y) => x.time - y.time))
   const times = sorted.map((k) => k.time)
   const posValues = []
   const quatValues = []
@@ -2027,7 +2076,7 @@ function applyMorphKey(mesh, index, keys, t) {
   const k0 = keys[i]
   const k1 = keys[i + 1]
   const span = k1.time - k0.time
-  const f = span > 0 ? (t - k0.time) / span : 0
+  const f = span > 0 ? easeAt(k0.ease, (t - k0.time) / span) : 0
   mesh.morphTargetInfluences[index] = k0.value + (k1.value - k0.value) * f
 }
 
@@ -2416,7 +2465,7 @@ function applyRootAt(keys, t, obj) {
   const k0 = keys[i]
   const k1 = keys[i + 1]
   const span = k1.time - k0.time
-  const f = span > 0 ? (t - k0.time) / span : 0
+  const f = span > 0 ? easeAt(k0.ease, (t - k0.time) / span) : 0
   obj.position.set(
     k0.pos[0] + (k1.pos[0] - k0.pos[0]) * f,
     k0.pos[1] + (k1.pos[1] - k0.pos[1]) * f,
@@ -2892,7 +2941,7 @@ function sampleRoot(t) {
   const k0 = keys[i]
   const k1 = keys[i + 1]
   const span = k1.time - k0.time
-  const f = span > 0 ? (t - k0.time) / span : 0
+  const f = span > 0 ? easeAt(k0.ease, (t - k0.time) / span) : 0
   root.position.set(
     k0.pos[0] + (k1.pos[0] - k0.pos[0]) * f,
     k0.pos[1] + (k1.pos[1] - k0.pos[1]) * f,
@@ -2983,7 +3032,8 @@ export function buildEditClip(tracks, duration, morphs = {}, root = null) {
   if (root && root.length) kfTracks.push(...makeRootTracks(root))
   for (const [name, keys] of Object.entries(tracks)) {
     if (!keys || keys.length === 0) continue
-    const sorted = [...keys].sort((x, y) => x.time - y.time)
+    const byTime = [...keys].sort((x, y) => x.time - y.time)
+    const sorted = expandEasedKeys(byTime)
     const times = sorted.map((k) => k.time)
     const values = []
     for (const k of sorted) values.push(k.quat[0], k.quat[1], k.quat[2], k.quat[3])
@@ -2994,7 +3044,7 @@ export function buildEditClip(tracks, duration, morphs = {}, root = null) {
     // translate (the hip on a retargeted/mocap clip, mainly — see restPos)
     // get one too, or their contribution to foot placement/ground contact
     // would silently vanish when this clip is rebuilt from sampled data.
-    const positionKeys = sorted.filter((k) => k.pos)
+    const positionKeys = expandEasedKeys(byTime.filter((k) => k.pos))
     const first = positionKeys[0]?.pos
     const bone = a.model?.bones?.find((item) => item.name === name)
     const restPosition = bone && a.restPos?.get(bone)
@@ -3013,7 +3063,7 @@ export function buildEditClip(tracks, duration, morphs = {}, root = null) {
       if (!keys?.length) continue
       const index = mesh.morphTargetDictionary[morphName]
       if (index == null) continue
-      const sorted = [...keys].sort((x, y) => x.time - y.time)
+      const sorted = expandEasedKeys([...keys].sort((x, y) => x.time - y.time))
       kfTracks.push(
         new THREE.NumberKeyframeTrack(
           `${mesh.uuid}.morphTargetInfluences[${index}]`,

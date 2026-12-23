@@ -4217,3 +4217,31 @@ img.pl-thumb-model { object-fit: contain; }
 .motion-path > .toggle-row { padding: 0; }
 .motion-path-key { display: inline-flex; gap: 10px; margin-left: auto; font-size: calc(11px * var(--ui-text, 1)); color: var(--text-dim); }
 .motion-path-key > span::before { content: ''; display: inline-block; width: 10px; height: 10px; margin-right: 4px; border: 2px solid var(--swatch); border-radius: 50%; vertical-align: -1px; }
+
+/* Animate panel: speed curves */
+.speed-editor { display: grid; gap: 8px; }
+.speed-step { font-size: calc(12px * var(--ui-text, 1)); font-weight: 600; }
+.speed-strip { width: 100%; height: 40px; border-radius: 6px; background: var(--panel-bg); }
+.speed-strip g { cursor: pointer; }
+.speed-strip rect { fill: transparent; stroke: var(--panel-border); vector-effect: non-scaling-stroke; }
+.speed-strip g:hover rect { fill: rgba(var(--tint-rgb), 0.06); }
+.speed-strip g.active rect { fill: rgba(var(--tint-rgb), 0.14); }
+.speed-strip polyline { fill: none; stroke: var(--text-dim); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.speed-strip g.active polyline { stroke: var(--accent); stroke-width: 2; }
+.speed-strip > line { stroke: var(--text); stroke-width: 1.5; vector-effect: non-scaling-stroke; pointer-events: none; }
+.speed-nav { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: calc(12px * var(--ui-text, 1)); color: var(--text-dim); }
+.speed-presets { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.speed-preset { display: grid; justify-items: center; gap: 2px; padding: 6px 2px; border: 1px solid var(--panel-border); border-radius: 7px; background: var(--panel-bg); color: var(--text); font-size: calc(11px * var(--ui-text, 1)); cursor: pointer; }
+.speed-preset:hover:not(:disabled) { border-color: var(--text-dim); }
+.speed-preset.active { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.speed-preset:disabled { opacity: 0.5; cursor: default; }
+.speed-preset svg { width: 36px; height: 24px; }
+.speed-preset polyline { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; }
+.speed-graph { width: 100%; touch-action: none; user-select: none; }
+.speed-graph-box { fill: var(--panel-bg); stroke: var(--panel-border); }
+.speed-graph-steady { stroke: var(--panel-border); stroke-dasharray: 4 4; }
+.speed-graph-curve { fill: none; stroke: var(--accent); stroke-width: 2.5; stroke-linejoin: round; }
+.speed-graph-arm { stroke: var(--text-dim); }
+.speed-graph-dot { fill: var(--text); stroke: var(--accent); stroke-width: 2; cursor: grab; }
+.speed-graph-dot:active { cursor: grabbing; }
+.speed-graph-dot:focus-visible { outline: none; stroke-width: 4; }
