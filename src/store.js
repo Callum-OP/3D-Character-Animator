@@ -18,6 +18,7 @@ const APP_SETTINGS_FIELDS = [
   'showGrid', 'showGround', 'solidBackground', 'backgroundColor', 'shadows', 'showStats', 'showTimelineBar',
   'performanceMode', 'performanceBackgroundObjects', 'performanceLowPoly',
   'performanceResolution', 'performanceEffects', 'autoDecimate', 'importTextureLimit', 'edgeSmoothing', 'qualityPreset', 'advancedLighting',
+  'motionPath', 'motionPathCount', 'motionPathGap', 'motionPathOpacity',
   'windEnabled', 'windDirection', 'windStrength', 'windFluctuation',
   'materialMode', 'toonSteps', 'colorGrading', 'materialLook', 'ambientOcclusionStrength',
   'backlightColor', 'backlightFalloff', 'rimLightColor', 'rimSideOnly',
@@ -1583,6 +1584,11 @@ export const useStore = create((set) => ({
   // "Make your own" clip automatically records a root keyframe at the
   // playhead — no need to remember to press "Keyframe position" afterwards.
   autoKeyMovement: false,
+  // Motion path: outline the frames before and after the current one (see motionPath.js).
+  motionPath: false,
+  motionPathCount: 1, // outlines on each side
+  motionPathGap: 1, // frames between them
+  motionPathOpacity: 1, // how strongly they show, 0.05 to 1
   duration: 0, // current source duration (seconds)
   currentTime: 0, // playhead (updated during playback)
 
@@ -1620,6 +1626,10 @@ export const useStore = create((set) => ({
     })),
   setReplaceEditsScope: (replaceEditsScope) => set({ replaceEditsScope }),
   setAutoKeyMovement: (autoKeyMovement) => set({ autoKeyMovement }),
+  setMotionPath: (motionPath) => set({ motionPath: !!motionPath }),
+  setMotionPathCount: (n) => set({ motionPathCount: Math.max(1, Math.min(5, Math.round(Number(n)) || 1)) }),
+  setMotionPathOpacity: (n) => set({ motionPathOpacity: Math.max(0.05, Math.min(1, Number(n) || 1)) }),
+  setMotionPathGap: (n) => set({ motionPathGap: Math.max(1, Math.min(12, Math.round(Number(n)) || 1)) }),
   setDuration: (duration) => set({ duration }),
   setCurrentTime: (currentTime) => set({ currentTime }),
 

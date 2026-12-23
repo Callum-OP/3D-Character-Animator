@@ -74,6 +74,10 @@ mocap retargeting, allows mesh-level edits for accessories and clothing, and add
 - **Animation** — play baked animation clips or build in-app keyframe
   animation for bones, parts, cameras, lights, and root motion. Set duration,
   FPS, scrub the timeline, preview playback, and save/load clips locally.
+- **Motion path** — tick **Motion path** in Animate to outline where the character
+  (or the selected keyed object) is on the frames before (orange) and after (blue)
+  the current one. Choose how many outlines to show each side and how many frames
+  apart they are, and turn down their visibility if they are too bright. It is hidden during playback and never appears in exports.
 - **Cameras and shots** — place multiple cameras from the current view, look
   through any camera, adjust FOV, keyframe camera motion, and add cuts to switch
   camera views at specific times. Rendering and video export follow the active

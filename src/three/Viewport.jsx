@@ -40,6 +40,7 @@ import {
   getObjectScreenPosition,
   mirrorSelectedMeshes,
   getPhysicsBoneNames,
+  refreshMotionPath,
 } from './scene.js'
 import RadialScale from '../panels/RadialScale.jsx'
 import { getSelectedUniformScale, setSelectedUniformScale, commitUniformScale, snapshotObject } from './objects.js'
@@ -315,6 +316,18 @@ function Viewport() {
   const showGround = useStore((s) => s.showGround)
   const solidBackground = useStore((s) => s.solidBackground)
   const backgroundColor = useStore((s) => s.backgroundColor)
+
+  // Motion path outlines: redraw when the option, the frame rate or an object's keys change.
+  const motionPath = useStore((s) => s.motionPath)
+  const motionPathCount = useStore((s) => s.motionPathCount)
+  const motionPathGap = useStore((s) => s.motionPathGap)
+  const motionPathOpacity = useStore((s) => s.motionPathOpacity)
+  const animFps = useStore((s) => s.animFps)
+  const objectAnimData = useStore((s) => s.objectAnimData)
+  const motionPathObjectId = useStore((s) => s.selectedObjectId)
+  useEffect(() => {
+    refreshMotionPath()
+  }, [motionPath, motionPathCount, motionPathGap, motionPathOpacity, animFps, objectAnimData, motionPathObjectId])
 
   useEffect(() => {
     setGridVisible(showGrid)

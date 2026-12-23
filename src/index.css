@@ -4211,3 +4211,9 @@ img.pl-thumb-model { object-fit: contain; }
 }
 .face-link:hover { text-decoration: underline; }
 .pl-face-warning .btn { width: auto; flex: none; white-space: nowrap; padding: 6px 12px; }
+
+/* Animate panel: motion path (before / after outlines) */
+.motion-path { margin-top: 6px; }
+.motion-path > .toggle-row { padding: 0; }
+.motion-path-key { display: inline-flex; gap: 10px; margin-left: auto; font-size: calc(11px * var(--ui-text, 1)); color: var(--text-dim); }
+.motion-path-key > span::before { content: ''; display: inline-block; width: 10px; height: 10px; margin-right: 4px; border: 2px solid var(--swatch); border-radius: 50%; vertical-align: -1px; }

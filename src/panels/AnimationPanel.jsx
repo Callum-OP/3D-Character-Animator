@@ -4,6 +4,7 @@ import { useStore } from '../store.js'
 import EditableValue from './EditableValue.jsx'
 import RetargetEditor from './RetargetEditor.jsx'
 import LockInPlaceSection from './LockInPlaceSection.jsx'
+import MotionPathControl from './MotionPathControl.jsx'
 import ShapeKeyPicker from './ShapeKeyPicker.jsx'
 import ReplaceForwardControl from './ReplaceForwardControl.jsx'
 import { useRowMenu, RowMenuButton, RowName } from './rowMenu.jsx'
@@ -566,6 +567,7 @@ function ObjectMovementEditor({ onScrub, onCharacterKeyframe, onCharacterTrackCh
               />
               Auto-key changes
             </label>
+            <MotionPathControl />
           </>
         )}
         {characterKeys.length > 0 && (
@@ -701,6 +703,7 @@ function ObjectMovementEditor({ onScrub, onCharacterKeyframe, onCharacterTrackCh
         <input type="checkbox" checked={autoKey} onChange={(event) => st().setObjectAutoKeyMovement(event.target.checked)} />
         Auto-key when moving objects
       </label>
+      <MotionPathControl />
 
       {keys.length > 0 && (
         <div className="kf-list" style={{ marginTop: 8 }}>
@@ -2273,6 +2276,7 @@ export default function AnimationPanel() {
               <output className="slider-value">+{blendNearbyFrames}f</output>
             </label>
           )}
+          <MotionPathControl />
           <ShapeKeyPicker />
 
           {selectedSceneObject?.isCharacter && (

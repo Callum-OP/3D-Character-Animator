@@ -1576,6 +1576,40 @@ function sampleObjectTrack(keys, time) {
   }
 }
 
+// The selected prop's keyed movement, for the motion path: { time, duration }, or null when it has none.
+export function getObjectMotionPathMoment(id) {
+  const entry = o.objects.find((e) => e.id === id)
+  const store = useStore.getState()
+  if (!entry || !((store.objectAnimData?.[entry.animationKey]?.length || 0) > 1)) return null
+  if (store.objectAttachmentData?.[entry.animationKey]?.base) return null // carried by a hand for part of it
+  return { time: store.objectAnimTime || 0, duration: getObjectAnimationDuration(store) }
+}
+
+// Place a prop where its keys have it at each moment ({ time }), call draw(moment, root, meshes), then put it back.
+export function withObjectPoses(id, moments, draw) {
+  const entry = o.objects.find((e) => e.id === id)
+  const keys = entry && useStore.getState().objectAnimData?.[entry.animationKey]
+  if (!keys?.length) return
+  const { root } = entry
+  const position = root.position.clone()
+  const quaternion = root.quaternion.clone()
+  const scale = root.scale.clone()
+  const meshes = []
+  root.traverse((n) => { if (n.isMesh) meshes.push(n) })
+  try {
+    for (const moment of moments) {
+      applyObjectTransform(root, sampleObjectTrack(keys, moment.time))
+      root.updateWorldMatrix(true, true)
+      draw(moment, root, meshes)
+    }
+  } finally {
+    root.position.copy(position)
+    root.quaternion.copy(quaternion)
+    root.scale.copy(scale)
+    root.updateMatrixWorld(true)
+  }
+}
+
 function applyObjectAnimationAt(time, includeSceneTracks = true) {
   const store = useStore.getState()
   const tracks = store.objectAnimData || {}

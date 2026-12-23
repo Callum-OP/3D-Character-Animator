@@ -2742,6 +2742,61 @@ export function sampleCharacterAnimation(id, spec, fps) {
   }
 }
 
+// Where the active character's playhead is, for the motion path. Null while nothing is armed (Stop shows the rest
+// pose, which is not a frame).
+export function getMotionPathMoment() {
+  if (!a.model || !a.action || !(a.clip?.duration > 0)) return null
+  return { time: a.action.time, duration: a.clip.duration }
+}
+
+// Pose the active character as the armed animation has it at each moment ({ time }), call draw(moment, root, meshes),
+// then put everything back exactly as it was. Synchronous: nothing else ever sees these poses.
+export function withActiveCharacterPoses(moments, draw) {
+  if (!getMotionPathMoment()) return
+  const model = a.model
+  const root = model.root
+  const nodes = []
+  root.traverse((n) => nodes.push(n))
+  const saved = nodes.map((n) => ({
+    n, p: n.position.clone(), q: n.quaternion.clone(), s: n.scale.clone(), morphs: n.morphTargetInfluences?.slice(),
+  }))
+  // A throwaway mixer: the live one only writes values that changed, so moving its playhead and back could drop an
+  // edit that has not been keyed yet.
+  const mixer = new THREE.AnimationMixer(root)
+  try {
+    // Bones the animation doesn't drive stay as they are on screen, as they would while playing.
+    if (a.rootRest) applyRootKey(root, a.rootRest)
+    const action = mixer.clipAction(a.clip)
+    action.setLoop(THREE.LoopOnce)
+    action.clampWhenFinished = true
+    action.play()
+    for (const moment of moments) {
+      const t = moment.time
+      mixer.setTime(t)
+      sampleRoot(t)
+      if (a.editMeshes) sampleMeshTracks(a.editMeshes, t)
+      if (a.editMorphs) sampleMorphTracks(a.editMorphs, t)
+      root.updateWorldMatrix(true, true)
+      if (pinBaker) {
+        pinBaker.apply(model, t)
+        root.updateWorldMatrix(true, true)
+      }
+      if (a.sourceClip?.groundY != null) groundCharacter(model, a.sourceClip.groundY)
+      draw(moment, root, model.meshes || [])
+    }
+  } finally {
+    mixer.stopAllAction()
+    mixer.uncacheRoot(root)
+    for (const { n, p, q, s, morphs } of saved) {
+      n.position.copy(p)
+      n.quaternion.copy(q)
+      n.scale.copy(s)
+      if (morphs) morphs.forEach((v, i) => { n.morphTargetInfluences[i] = v })
+    }
+    root.updateMatrixWorld(true)
+  }
+}
+
 function sortedRootKeys(keys) {
   return (keys || []).slice().sort((x, y) => x.time - y.time)
 }

@@ -208,7 +208,10 @@ import {
   getCharacterClips,
   getCharacterHome,
   sampleCharacterAnimation,
+  getMotionPathMoment,
+  withActiveCharacterPoses,
 } from './animation.js'
+import { motionPathTimes, renderMotionPath, disposeMotionPath } from './motionPath.js'
 import { startWorkingFromClip } from './clipSave.js'
 import {
   initMeshEdit,
@@ -292,6 +295,8 @@ import {
   resumeObjectAnimation,
   scrubObjectAnimation,
   getAllPropMeshes,
+  getObjectMotionPathMoment,
+  withObjectPoses,
 } from './objects.js'
 import { getPose, applyPose, setPosingEnabled } from './posing.js'
 import { detectFacingYaw } from './bvh.js'
@@ -1093,6 +1098,30 @@ function renderOnce({ cameraOnly = false, mayWait = false } = {}) {
     restoreLightEffects()
     restoreCulling()
   }
+  if (mayWait) drawMotionPath(camera) // on-screen frames only, never an exported or recorded one
+}
+
+// Motion path: outline the selected keyed object, or else the active character, on the neighbouring frames.
+function drawMotionPath(camera) {
+  const s = useStore.getState()
+  if (!s.motionPath || s.recording || s.previewing || state.recorder || state.videoCapture || state.outputOverride) return
+  if (state.continuousReasons.has('anim') || state.continuousReasons.has('object-animation')) return // playing
+  const objectMoment = getObjectMotionPathMoment(s.selectedObjectId)
+  const moment = objectMoment || getMotionPathMoment()
+  if (!moment) return
+  const shown = objectMoment ? getObjectRootById(s.selectedObjectId) : state.currentModel?.root
+  if (!shown?.visible) return
+  const ghosts = motionPathTimes(moment.time, {
+    fps: s.animFps || 24, count: s.motionPathCount, gap: s.motionPathGap, duration: moment.duration, visibility: s.motionPathOpacity,
+  })
+  renderMotionPath(state.renderer, camera, ghosts, objectMoment
+    ? (moments, draw) => withObjectPoses(s.selectedObjectId, moments, draw)
+    : withActiveCharacterPoses)
+}
+
+export function refreshMotionPath() {
+  if (!useStore.getState().motionPath) disposeMotionPath()
+  requestCameraRender() // nothing in the scene itself changed
 }
 
 // Are the shaders this frame needs compiled? If some are still compiling in the background, ask again
@@ -5913,6 +5942,7 @@ export function disposeScene() {
   disposeMeshEdit()
   disposeOutline()
   disposePostFX()
+  disposeMotionPath()
 
   if (state.resizeObserver) {
     state.resizeObserver.disconnect()
