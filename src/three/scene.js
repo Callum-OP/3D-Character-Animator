@@ -1107,7 +1107,7 @@ function renderOnce({ cameraOnly = false, mayWait = false } = {}) {
     rootOfObject: getObjectRootByAnimationKey,
     rootOfCharacter: (id) => state.characters.get(id)?.root,
   })
-  setBoneDotsInSight(!isBlastHidden(state.currentModel?.root))
+  setBoneDotsInSight(state.currentModel?.root?.visible !== false && !isBlastHidden(state.currentModel?.root))
   updateParticles(particleEntries, {
     moment,
     scene: state.scene,
@@ -1146,7 +1146,25 @@ function renderOnce({ cameraOnly = false, mayWait = false } = {}) {
     restoreLightEffects()
     restoreCulling()
   }
-  if (mayWait) drawMotionPath(camera) // on-screen frames only, never an exported or recorded one
+  if (mayWait) { // on-screen frames only, never an exported or recorded one
+    drawMotionPath(camera)
+    if (viewOverlay && isPlainView()) viewOverlay(state.renderer, camera)
+  }
+}
+
+const isPlainView = (s = useStore.getState()) => !s.recording && !s.previewing && !state.recorder && !state.videoCapture && !state.outputOverride
+
+// A guide drawn over the finished picture on screen: fn(renderer, camera), or null.
+let viewOverlay = null
+export function setViewOverlay(fn) {
+  if (!fn && !viewOverlay) return
+  viewOverlay = fn
+  requestCameraRender() // nothing in the scene itself changed
+}
+
+// What the person is looking through, and the canvas it is drawn on.
+export function getViewport() {
+  return { camera: state.viewCamera || state.camera, canvas: state.renderer?.domElement }
 }
 
 // The free view ("main camera") travels with the active character while the timeline moves, if that is switched on.
@@ -1168,7 +1186,7 @@ function followActiveCharacter() {
 // Motion path: outline the selected keyed object, or else the active character, on the neighbouring frames.
 function drawMotionPath(camera) {
   const s = useStore.getState()
-  if (!s.motionPath || s.recording || s.previewing || state.recorder || state.videoCapture || state.outputOverride) return
+  if (!s.motionPath || !isPlainView(s)) return
   if (state.continuousReasons.has('anim') || state.continuousReasons.has('object-animation')) return // playing
   const objectMoment = getObjectMotionPathMoment(s.selectedObjectId)
   const moment = objectMoment || getMotionPathMoment()
@@ -2717,19 +2735,32 @@ export function setObjectDebrisById(id, raw) {
   return debris
 }
 
-// Log several objects that were added together as one undo step.
-export function recordObjectsAdded(ids) {
+// Log several objects that were added together as one undo step. `instead`: the item they take the place of, which
+// goes in the same step (an object is deleted; a character is only hidden, so its rig and clips are kept).
+export function recordObjectsAdded(ids, { instead = null } = {}) {
   const batches = ids.map((id) => pushPresenceBatch('add', id))
+  const gone = instead && !instead.isCharacter ? pushPresenceBatch('delete', instead.id) : null
+  const swap = (away) => {
+    if (instead?.isCharacter) setObjectVisibleById(instead.id, !away, false)
+    else if (gone) away ? removePresence(gone) : restorePresence(gone)
+  }
+  swap(true)
   pushUndoBatch('object', {
     entries: [],
     kind: 'add',
     run(direction) {
-      if (direction === 'undo') for (const b of [...batches].reverse()) removePresence(b)
-      else for (const b of batches) restorePresence(b)
+      if (direction === 'undo') {
+        for (const b of [...batches].reverse()) removePresence(b)
+        swap(false)
+      } else {
+        for (const b of batches) restorePresence(b)
+        swap(true)
+      }
       requestRender()
     },
     discard() {
       batches.forEach((b) => b.discard())
+      gone?.discard()
     },
   })
 }
@@ -4698,6 +4729,7 @@ export function getProjectData() {
       pose: getPose(),
       meshEdits: getMeshEditsData(),
       meshOverridesByIndex: meshOverridesByIndexFor(model, live.meshOverrides),
+      hidden: !model.root.visible || undefined,
       nightImmune: isNightImmune(model) || undefined,
       shadowImmune: isShadowImmune(model) || undefined,
       rimImmune: isRimImmune(model) || undefined,
@@ -4886,6 +4918,7 @@ async function restoreCharacterRecord(c, { addNew, legacyAnimData = null, skippe
     }
   }
   applyMeshEditsData(c.meshEdits)
+  if (c.hidden) setObjectVisibleById(id, false, false)
   if (c.nightImmune) setObjectNightImmuneById(id, true, false)
   if (c.shadowImmune) setObjectShadowImmuneById(id, true, false)
   if (c.rimImmune) setObjectRimImmuneById(id, true, false)

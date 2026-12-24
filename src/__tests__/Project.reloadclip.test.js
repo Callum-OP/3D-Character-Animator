@@ -5,12 +5,12 @@ import { installImageStubs } from './helpers/imageStubs.js'
 import { initObjects } from '../three/objects.js'
 import { initPosing } from '../three/posing.js'
 import { initMeshEdit } from '../three/meshedit.js'
-import { __seedCharacterForTest, __setViewCameraRefsForTest, applyProjectData } from '../three/scene.js'
+import { __seedCharacterForTest, __setViewCameraRefsForTest, applyProjectData, getProjectData, setObjectVisibleById } from '../three/scene.js'
 import { useStore } from '../store.js'
 import { initAnimation } from '../three/animation.js'
 
 describe('reloading a project with a clip selected', () => {
-  it('restores the clip length so Play is enabled straight away', async () => {
+  it('restores the clip length so Play is enabled straight away, and keeps a hidden character hidden', async () => {
     const data = new Float32Array([0, 1, 0, 0, 0, 1, 0, 0])
     const gltf = {
       asset: { version: '2.0' }, scenes: [{ nodes: [0] }], scene: 0, nodes: [{ name: 'Root' }],
@@ -37,6 +37,10 @@ describe('reloading a project with a clip selected', () => {
       expect(s.activeClipName).toBe('Walk')
       expect(s.playbackSource).toBe('clip')
       expect(s.duration).toBeGreaterThan(0)
+      // A hidden character is still hidden when the project is opened again.
+      setObjectVisibleById(s.activeCharacterId, false, false)
+      await applyProjectData(getProjectData())
+      expect(useStore.getState().sceneObjects.map((o) => o.visible)).toEqual([false])
     } finally { stubs.restore() }
   })
 })

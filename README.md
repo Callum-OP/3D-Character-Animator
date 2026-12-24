@@ -86,7 +86,7 @@ mocap retargeting, allows mesh-level edits for accessories and clothing, and add
   (or the selected keyed object) is on the frames before (orange) and after (blue)
   the current one. Choose how many outlines to show each side and how many frames
   apart they are, and turn down their visibility if they are too bright. It is hidden during playback and never appears in exports.
-- **Speed curves** — open **Speed (ease in, ease out, bounce)** in Animate, pick the
+- **Speed curves** — open **Speed** in Animate, pick the
   part between two keys and choose **Steady**, **Ease in**, **Ease out**, **Ease in & out**,
   **Hold** or **Bounce**, or drag the two dots on the curve to shape it yourself. A **Strength** slider makes the
   effect gentler or stronger. It works on
@@ -135,14 +135,18 @@ mocap retargeting, allows mesh-level edits for accessories and clothing, and add
   jiggle and secondary motion for hair, accessories, and loose parts.
 - **Add bones to hair, hoods and capes** — in Mesh mode, pick faces across one or more compatible skinned parts, choose how many bones and chains, and the bones and skin weights are built for you. New rigs attach to the original skeleton by default; attaching one added rig to another is an explicit opt-in. Duplicate a rig with its physics, then edit its face selection and settings. The newest rig controls overlapping faces. Deleting never removes dependent rigs automatically. Rigs are saved with projects and scene layouts, restored before saved poses, included in glTF/GLB exports, and undoable.
 - **Blend clothing with body** — in either Pose view, blend the original body skinning with the added-bone skinning so clothing can follow body bends while its added bones can still swing during animation. This is an approximate blend, limited to the four strongest retained influences, not a cloth simulation. It applies to rigs created with Add bones, whose original weights are available; existing imported dangle bones are not changed. Turning it off restores the added-bone weights. The setting is saved per character with projects and scene layouts.
-- **Object ragdoll** — select a 3D object (or several) and press **Ragdoll** in the Animate panel: it falls over from where it
+- **Object ragdoll** — select a 3D object (or several) and press **Ragdoll** in Animate → **Ragdoll, slice and explode**: it falls over from where it
   is at the playhead, bumping into the ground, scenery, characters and the other falling objects. **Push** and **Falls** set how
   hard and which way it is knocked. The fall is saved as ordinary movement keys.
-- **Explosion** — right under Ragdoll, for objects (Animate panel) and characters (Animate → **Character** → Ragdoll and explode). **Explode**
+- **Explosion** — right under Ragdoll, for objects (Animate → **Ragdoll, slice and explode**) and characters (Animate → **Character** → Ragdoll, slice and explode). **Explode**
   breaks it into solid chunks at the playhead that fly, tumble and land. **Pieces** and **Strength** set how many and how hard;
   **Explosion effects** adds a fireball that turns into smoke. The original is not deleted: it shows until the blast, and
   undoing (or deleting the "pieces" object) makes it whole again. Chunks do not push other objects, and 3D exports hold the
   chunks as they are at the current moment, without their movement.
+- **Slice** — in the same place, for objects and characters. Press **Draw slices** and drag lines across it in the view: each line
+  cuts through whatever it crosses, so you can take off an arm and leave the body whole. **+ Level** and **+ Upright** add straight
+  cuts through the middle, and every slice has a slider to move it. Then the pieces **Fall apart**, **Explode**, or become
+  **Separate objects**: real objects in place of the original, with no simulation (a character is hidden, not deleted). Undo reverses it.
 - **Ragdoll and physics-based motion** — bake a ragdoll-style animation from a
   posed character or motion clip, then reuse it as a generated clip with the same
   timeline and export flow as other animation data.

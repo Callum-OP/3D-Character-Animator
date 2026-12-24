@@ -156,7 +156,8 @@ function spread(samples, count, random) {
 }
 
 // Keep what lies on the near side of the plane n.x = at, and fill the hole.
-function cut(soup, tris, n, at, size) {
+// soup.onCorner(a, b, onPlane), if set, is told of every corner made: between a and b, or a copy (a = b).
+export function cut(soup, tris, n, at, size) {
   const { pos, nrm, uv, col } = soup
   const side = (v) => n[0] * pos[v * 3] + n[1] * pos[v * 3 + 1] + n[2] * pos[v * 3 + 2] - at
   const made = new Map()
@@ -176,6 +177,7 @@ function cut(soup, tris, n, at, size) {
     const x = [0, 1, 2].map((k) => nrm[inside * 3 + k] + (nrm[outside * 3 + k] - nrm[inside * 3 + k]) * t)
     const len = Math.hypot(...x) || 1
     nrm.push(x[0] / len, x[1] / len, x[2] / len)
+    soup.onCorner?.(inside, outside, true)
     made.set(key, v)
     return v
   }
@@ -209,15 +211,16 @@ function cut(soup, tris, n, at, size) {
   return out
 }
 
-function keyer(pos, size) {
+// Corners with the same key are one: on the same spot and, when slicing, on the same side of every cut (soup.tag).
+export function keyer({ pos, tag }, size) {
   const grid = 1e6 / size
-  return (v) => `${Math.round(pos[v * 3] * grid)},${Math.round(pos[v * 3 + 1] * grid)},${Math.round(pos[v * 3 + 2] * grid)}`
+  return (v) => `${Math.round(pos[v * 3] * grid)},${Math.round(pos[v * 3 + 1] * grid)},${Math.round(pos[v * 3 + 2] * grid)}${tag ? `:${tag[v]}` : ''}`
 }
 
-// Close the hole: join the rim's edges into loops and fill each loop (leaving out loops inside it).
+// Close the hole: join the rim's edges into loops and fill each loop (leaving out the loops inside it).
 function fill(soup, out, edges, n, size) {
   const { pos, nrm, uv, col } = soup
-  const key = keyer(pos, size)
+  const key = keyer(soup, size)
   const starts = new Map()
   for (let i = 0; i < edges.length; i += 3) {
     const from = key(edges[i])
@@ -252,8 +255,8 @@ function fill(soup, out, edges, n, size) {
       }
       if (closed && ring.length > 2) {
         const points = ring.map(flat)
-        const area = Math.abs(THREE.ShapeUtils.area(points))
-        if (area > size * size * 1e-9) loops.push({ ring, points, area, m, holes: [], depth: 0, parent: null })
+        const area = THREE.ShapeUtils.area(points)
+        if (Math.abs(area) > size * size * 1e-9) loops.push({ ring, points, area: Math.abs(area), way: Math.sign(area), m, holes: [], solid: true })
       }
     }
   }
@@ -261,14 +264,17 @@ function fill(soup, out, edges, n, size) {
   loops.forEach((loop, i) => {
     for (let j = i - 1; j >= 0; j--) {
       if (!inside(loop.points[0], loops[j].points)) continue
-      loop.parent = loops[j]
-      loop.depth = loops[j].depth + 1
+      // Running the other way round it is a hole; the same way, something solid inside (a body in its shirt), which
+      // gets a face of its own. Either way the outer face leaves room for it.
+      if (loops[j].solid) {
+        loops[j].holes.push(loop)
+        loop.solid = loop.way === loops[j].way
+      }
       break
     }
-    if (loop.depth % 2) loop.parent.holes.push(loop)
   })
   for (const loop of loops) {
-    if (loop.depth % 2) continue
+    if (!loop.solid) continue
     const ring = loop.ring.concat(...loop.holes.map((h) => h.ring))
     const points = loop.points.concat(...loop.holes.map((h) => h.points))
     const base = pos.length / 3
@@ -277,6 +283,7 @@ function fill(soup, out, edges, n, size) {
       col.push(col[v * 3], col[v * 3 + 1], col[v * 3 + 2])
       uv.push(uv[v * 2], uv[v * 2 + 1])
       nrm.push(n[0], n[1], n[2])
+      soup.onCorner?.(v, v, false)
     }
     for (const [a, b, c] of THREE.ShapeUtils.triangulateShape(loop.points, loop.holes.map((h) => h.points))) {
       const turn = (points[b].x - points[a].x) * (points[c].y - points[a].y) - (points[b].y - points[a].y) * (points[c].x - points[a].x)
@@ -298,7 +305,7 @@ function inside(p, ring) {
 // Split one chunk into the parts that hang together. Loose bits that sit against each other (an eye in its socket,
 // strands of hair) stay together.
 function separate(soup, tris, size) {
-  const key = keyer(soup.pos, size)
+  const key = keyer(soup, size)
   const ids = new Map()
   const parent = []
   const find = (i) => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i] } return i }

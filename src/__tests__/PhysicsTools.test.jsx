@@ -12,6 +12,7 @@ import { isBlastHidden, normalizeDebris, remapDebris, updateDebris } from '../th
 import { ragdollObjects } from '../three/physicsTools.js'
 import { evaluateParticles, normalizeParticles, STRIDE } from '../three/particleMath.js'
 import { ExplodeSection, ObjectRagdoll } from '../panels/PhysicsSection.jsx'
+import AnimationPanel from '../panels/AnimationPanel.jsx'
 
 let scene
 function prop(name, w, h, d, x = 0) {
@@ -70,6 +71,26 @@ describe('object ragdoll', () => {
     fireEvent.click(screen.getByRole('button', { name: /Ragdoll/ }))
     expect(screen.getByRole('status').textContent).toMatch(/Box fell/)
     expect(ragdollObjects([]).ok).toBe(false)
+  })
+})
+
+describe('the object tools in the Animate panel', () => {
+  it('fold away, open one at a time, and stay open when the panel is rebuilt', () => {
+    const box = prop('Box', 0.3, 1, 0.3)
+    useStore.setState({ modelInfo: null, selectedObjectId: box.id, selectedObjectIds: [box.id] })
+    const { unmount } = render(<AnimationPanel />)
+    expect(screen.getByRole('button', { name: /Key selected object/ })).toBeTruthy() // the basics are never folded away
+    expect(screen.queryByRole('button', { name: /💥 Explode/ })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Pick up / release' }))
+    expect(screen.getByLabelText(/^Pick up at/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Ragdoll, slice and explode' }))
+    expect(screen.queryByLabelText(/^Pick up at/)).toBeNull()
+    expect(screen.getByRole('button', { name: /💥 Explode/ })).toBeTruthy()
+    unmount()
+    render(<AnimationPanel />)
+    expect(screen.getByRole('button', { name: /💥 Explode/ })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Speed' }))
+    expect(screen.getByText(/Key the object in two places/)).toBeTruthy()
   })
 })
 

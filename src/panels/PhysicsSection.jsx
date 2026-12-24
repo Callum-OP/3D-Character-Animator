@@ -1,9 +1,12 @@
-import { useState, useSyncExternalStore } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import { useStore } from '../store.js'
-import { EXPLODE_LIMITS, PUSH_DIRECTIONS, explodeItem, ragdollObjects } from '../three/physicsTools.js'
+import { EXPLODE_LIMITS, PUSH_DIRECTIONS, explodeItem, ragdollObjects, sliceItem } from '../three/physicsTools.js'
+import {
+  MAX_SLICES, addReadySlice, clearSlices, getDrawingOn, getSlices, moveSlice, removeSlice, showSlices, sliceShare, startDrawing, stopDrawing, subscribeSlices, worldSlices,
+} from '../three/sliceTool.js'
 
 // The last settings used, kept while the panel comes and goes.
-const last = { push: 0.5, direction: 'right', pieces: 20, strength: 5, effects: true }
+const last = { push: 0.5, direction: 'right', pieces: 20, strength: 5, effects: true, after: 'fall', part: 0.35 }
 
 function useSetting(key) {
   const [value, setValue] = useState(last[key])
@@ -94,6 +97,104 @@ export function ExplodeSection({ id }) {
       </label>
       <button className="btn secondary" disabled={busy || id == null} onClick={onExplode} title="Blow it into chunks at the playhead. They fly, fall and bump into things">
         💥 Explode
+      </button>
+      {message && <div className="pose-msg" role="status">{message}</div>}
+    </div>
+  )
+}
+
+const AFTER = [
+  { id: 'fall', label: 'Fall apart', hint: 'The pieces come loose and drop.' },
+  { id: 'explode', label: 'Explode', hint: 'The pieces are blown apart.' },
+  { id: 'separate', label: 'Separate objects', hint: 'Nothing moves. Every piece becomes its own object that you can move, animate or drop, in place of the original.' },
+]
+
+// Slice a character or an object where the person says: draw lines over it in the view, then choose what happens.
+// onSeparate: told before a character's pieces are selected as objects, so that their tools can be open for the message.
+export function SliceSection({ id, onSeparate }) {
+  const slices = useSyncExternalStore(subscribeSlices, () => getSlices(id))
+  const drawing = useSyncExternalStore(subscribeSlices, getDrawingOn) === id
+  const [after, setAfter] = useSetting('after')
+  const [part, setPart] = useSetting('part')
+  const [strength, setStrength] = useSetting('strength')
+  const [effects, setEffects] = useSetting('effects')
+  const message = useSaid('slice', id)
+  const [busy, setBusy] = useState(false)
+  const full = slices.length >= MAX_SLICES
+
+  // The slices show in the view while these controls are open.
+  useEffect(() => {
+    showSlices(id)
+    return () => { stopDrawing(); showSlices(null) }
+  }, [id])
+
+  async function onSlice() {
+    stopDrawing()
+    setBusy(true)
+    if (after === 'separate') onSeparate?.()
+    say('slice', id, 'Slicing…')
+    await new Promise((r) => setTimeout(r, 30)) // let the message show
+    try {
+      const done = await sliceItem(id, worldSlices(id), { mode: after, push: part, strength, effects, seed: 1 + Math.floor(Math.random() * 9000) })
+      say('slice', done.ok && after === 'separate' ? done.id : id, done.message) // the original's panel is gone with it
+    } catch (err) {
+      say('slice', id, `Could not slice it: ${err?.message || err}`)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="physics-section">
+      <div className="movement-heading">Slice</div>
+      <button
+        className={'btn' + (drawing ? '' : ' secondary')}
+        aria-pressed={drawing}
+        disabled={id == null || busy || (full && !drawing)}
+        title="Drag lines across it in the view, as many as you like. Each line cuts through what it crosses"
+        onClick={() => (drawing ? stopDrawing() : startDrawing(id))}
+      >
+        {drawing ? '✓ Done drawing' : '✏️ Draw slices'}
+      </button>
+      <div className="kf-actions">
+        <button className="btn secondary" disabled={id == null || busy || full} title="Add a flat slice through the middle" onClick={() => addReadySlice(id, 'level')}>+ Level</button>
+        <button className="btn secondary" disabled={id == null || busy || full} title="Add a slice from top to bottom through the middle, as you see it now" onClick={() => addReadySlice(id, 'upright')}>+ Upright</button>
+      </div>
+      {!slices.length && <div className="kf-help">Draw a line across it wherever you want a cut. The outline shows where it will go through.</div>}
+      {slices.length > 0 && (
+        <div className="slice-list">
+          {slices.map((s, i) => (
+            <div className="slice-row" key={s.id}>
+              <span>{i + 1}. {s.name}</span>
+              <input
+                type="range" min={0} max={1} step={0.005} value={sliceShare(s)} disabled={busy}
+                aria-label={`Move slice ${i + 1}`} title="Move this slice" onChange={(e) => moveSlice(id, s.id, Number(e.target.value))}
+              />
+              <button className="kf-del" disabled={busy} aria-label={`Remove slice ${i + 1}`} title="Remove this slice" onClick={() => removeSlice(id, s.id)}>×</button>
+            </div>
+          ))}
+          {slices.length > 1 && <button className="btn secondary" disabled={busy} onClick={() => clearSlices(id)}>Clear slices</button>}
+        </div>
+      )}
+      <div className="field-label">Then</div>
+      <div className="seg" role="group" aria-label="What happens to the pieces">
+        {AFTER.map((a) => (
+          <button key={a.id} className={'seg-btn' + (after === a.id ? ' active' : '')} aria-pressed={after === a.id} title={a.hint} onClick={() => setAfter(a.id)}>{a.label}</button>
+        ))}
+      </div>
+      <div className="kf-help">{AFTER.find((a) => a.id === after).hint}</div>
+      {after === 'fall' && <Slider label="Push" title="How far the pieces slide apart. At 0% they only come loose" value={part} min={0} max={1} step={0.05} onChange={setPart} format={(v) => `${Math.round(v * 100)}%`} />}
+      {after === 'explode' && (
+        <>
+          <Slider label="Strength" title="How hard the pieces are thrown" value={strength} min={EXPLODE_LIMITS.strength[0]} max={EXPLODE_LIMITS.strength[1]} step={0.5} onChange={setStrength} format={String} />
+          <label className="toggle-row" title="Adds a Fiery explosion particle effect: a fireball that turns into smoke">
+            <input type="checkbox" checked={effects} onChange={(e) => setEffects(e.target.checked)} />
+            Explosion effects (fire and smoke)
+          </label>
+        </>
+      )}
+      <button className="btn secondary" disabled={busy || id == null || !slices.length} onClick={onSlice} title={slices.length ? 'Slice it at the playhead' : 'Add a slice first'}>
+        🔪 Slice
       </button>
       {message && <div className="pose-msg" role="status">{message}</div>}
     </div>

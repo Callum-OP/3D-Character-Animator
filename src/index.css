@@ -4316,3 +4316,15 @@ img.pl-thumb-model { object-fit: contain; }
 .tool-group-body > .wind-controls { margin: 0; padding: 0; border: 0; background: none; }
 .tool-group-body > .lock-panel > strong:first-child { display: none; }
 .clip-join { margin-top: 6px; padding: 6px 8px; border-radius: 6px; background: rgba(var(--tint-rgb), 0.05); }
+.tool-group-body > .physics-section:first-child { margin-top: 0; }
+
+/* Slicing: the sheet over the view that takes the strokes, and the list of slices */
+.slice-pad { position: absolute; z-index: 1; cursor: crosshair; touch-action: none; user-select: none; }
+.slice-pad svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.slice-pad line { stroke: var(--accent); stroke-width: 3; stroke-linecap: round; }
+.slice-pad p { position: absolute; top: 76px; left: 50%; transform: translateX(-50%); margin: 0; padding: 6px 12px; border-radius: 8px; background: var(--panel-bg); border: 1px solid var(--panel-border); color: var(--text); font-size: calc(12px * var(--ui-text, 1)); pointer-events: none; }
+.slice-list { display: grid; gap: 4px; margin-top: 8px; }
+.slice-row { display: grid; grid-template-columns: 76px minmax(0, 1fr) auto; align-items: center; gap: 8px; font-size: calc(12px * var(--ui-text, 1)); }
+.slice-row input { width: 100%; min-width: 0; }
+.physics-section .seg-btn { min-width: 0; }
+.physics-section > .btn { width: 100%; }

@@ -111,5 +111,5 @@ function ObjectSpeedBody({ animationKey, onScrub, onPlay, playing }) {
 }
 
 export function ObjectSpeed(props) {
-  return <SpeedDisclosure>{() => <ObjectSpeedBody key={props.animationKey} {...props} />}</SpeedDisclosure>
+  return <ObjectSpeedBody key={props.animationKey} {...props} /> // the Animate panel puts it in a fold-out group
 }

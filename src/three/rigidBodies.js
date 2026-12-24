@@ -297,7 +297,9 @@ const speedOf = (b) => Math.hypot(b.v[0], b.v[1], b.v[2]) + Math.hypot(b.w[0], b
 //   groundY      the ground; null = none
 //   scale        1 = metres and a person-sized world
 //   maxDuration  seconds
-export function simulateRigidBodies(bodies, { world = null, groundY = 0, scale = 1, fps = 30, maxDuration = 6 } = {}) {
+//   seams        [{ a, b, n, at }]: bodies a and b start with their flat cut faces together, a on the side n points to.
+//                They rest and slide on that face until they have come apart; their boxes would overlap there.
+export function simulateRigidBodies(bodies, { world = null, groundY = 0, scale = 1, fps = 30, maxDuration = 6, seams = [] } = {}) {
   const tree = buildTriangleTree(world)
   const all = bodies.map(live)
   const gravity = 9.8 * scale
@@ -318,6 +320,38 @@ export function simulateRigidBodies(bodies, { world = null, groundY = 0, scale =
   })
   const apart = new Uint8Array(all.length * all.length) // pairs that may collide: once they have been clear of each other
   const contacts = []
+
+  // A seam as two planes, one riding on each body, for the points of the other.
+  const seamOf = new Map()
+  for (const { a, b, n, at } of seams) {
+    const [k, j, s] = a < b ? [a, b, 1] : [b, a, -1]
+    const face = (points, on, dir) => {
+      const o = all[on]
+      const R = o.R
+      const turned = [0, 1, 2].map((i) => R[i] * n[0] * dir + R[3 + i] * n[1] * dir + R[6 + i] * n[2] * dir)
+      return { a: all[points], b: o, n: turned, at: dir * (at - n[0] * o.x[0] - n[1] * o.x[1] - n[2] * o.x[2]), skip: null }
+    }
+    seamOf.set(k * all.length + j, [face(k, j, s), face(j, k, -s)])
+  }
+  const pointsOnFace = (f) => {
+    const { a, b, n } = f
+    const R = b.R
+    const first = !f.skip
+    if (first) f.skip = new Uint8Array(a.n)
+    for (let i = 0; i < a.world.length; i += 3) {
+      if (f.skip[i / 3]) continue
+      const dx = a.world[i] - b.x[0], dy = a.world[i + 1] - b.x[1], dz = a.world[i + 2] - b.x[2]
+      const l = [R[0] * dx + R[3] * dy + R[6] * dz, R[1] * dx + R[4] * dy + R[7] * dz, R[2] * dx + R[5] * dy + R[8] * dz]
+      const depth = f.at - (n[0] * l[0] + n[1] * l[1] + n[2] * l[2])
+      if (depth <= 0) continue
+      if (first && depth > a.radius * 0.05) { f.skip[i / 3] = 1; continue } // it bulges past the cut: not part of the face
+      if ([0, 1, 2].some((k) => Math.abs(l[k] - b.middle[k]) > b.half[k] * 1.02 + slop)) continue
+      contacts.push({
+        a, b, x: a.world[i], y: a.world[i + 1], z: a.world[i + 2], depth,
+        nx: R[0] * n[0] + R[1] * n[1] + R[2] * n[2], ny: R[3] * n[0] + R[4] * n[1] + R[5] * n[2], nz: R[6] * n[0] + R[7] * n[1] + R[8] * n[2],
+      })
+    }
+  }
 
   const pointsInBox = (a, b, first) => {
     let deepest = 0
@@ -370,6 +404,7 @@ export function simulateRigidBodies(bodies, { world = null, groundY = 0, scale =
         const from = contacts.length
         const deepest = Math.max(pointsInBox(a, b, !apart[pair]), pointsInBox(b, a, !apart[pair]))
         if (!apart[pair] && deepest <= Math.min(a.radius, b.radius) * 0.06) apart[pair] = 1
+        if (!apart[pair]) seamOf.get(pair)?.forEach(pointsOnFace)
         if (contacts.length > from) { // a moving one wakes one that lies still
           if (a.asleep && speedOf(b) > 0.35 * scale) { a.asleep = false; a.still = 0 }
           if (b.asleep && speedOf(a) > 0.35 * scale) { b.asleep = false; b.still = 0 }

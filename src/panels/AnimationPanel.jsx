@@ -86,7 +86,7 @@ import { setAllDangleCollisionsUndoable } from '../three/dangle.js'
 import * as THREE from 'three'
 import { simulateRagdollClip } from '../three/ragdoll.js'
 import { isBlastHidden } from '../three/debris.js'
-import { ObjectRagdoll, ExplodeSection } from './PhysicsSection.jsx'
+import { ObjectRagdoll, ExplodeSection, SliceSection } from './PhysicsSection.jsx'
 import {
   getObjectRoots,
   getObjectRootById,
@@ -222,6 +222,9 @@ function FrameStepper({ time, duration, fps, onChange }) {
   )
 }
 
+// The object tools group left open. Kept outside the panel: an explosion rebuilds it, and its message should stay in view.
+let lastObjectGroup = null
+
 function ObjectMovementEditor({ onScrub, onCharacterKeyframe, onCharacterTrackChange }) {
   const allSceneObjects = useStore((s) => s.sceneObjects)
   const selectedObjectId = useStore((s) => s.selectedObjectId)
@@ -280,6 +283,11 @@ function ObjectMovementEditor({ onScrub, onCharacterKeyframe, onCharacterTrackCh
   const characterTime = Math.min(currentTime, source === 'edit' ? animDuration : duration)
   const characterPlaying = playback === 'playing'
   const [message, setMessage] = useState('')
+  const [group, setGroup] = useState(lastObjectGroup)
+  const toggleGroup = (id) => {
+    lastObjectGroup = group === id ? null : id
+    setGroup(lastObjectGroup)
+  }
   const st = useStore.getState
 
   // Multi-select for the key lists below (Ctrl/Cmd-click toggles, Shift-click
@@ -750,22 +758,27 @@ function ObjectMovementEditor({ onScrub, onCharacterKeyframe, onCharacterTrackCh
       )}
 
       {selected.animationKey && (
-        <ObjectSpeed animationKey={selected.animationKey} onScrub={scrubObjectAnimation} onPlay={onPlay} playing={playing} />
+        <ToolGroup title="Speed" hint="Start slowly, stop softly or bounce" open={group === 'speed'} onToggle={() => toggleGroup('speed')}>
+          <ObjectSpeed animationKey={selected.animationKey} onScrub={scrubObjectAnimation} onPlay={onPlay} playing={playing} />
+        </ToolGroup>
       )}
-
-      {selected.kind === 'model' && !selected.isCharacter && (
-        <section className="movement-track" aria-label="Ragdoll and explosion" style={{ marginTop: 12 }}>
+      {selected.kind === 'model' && (
+        <ToolGroup title="Ragdoll, slice and explode" hint="Fall over, be cut up, or burst into pieces" open={group === 'ragdoll'} onToggle={() => toggleGroup('ragdoll')}>
           <ObjectRagdoll id={selected.id} />
+          <SliceSection id={selected.id} />
           <ExplodeSection id={selected.id} />
-        </section>
+        </ToolGroup>
       )}
-
-      {selected.animationKey && !selected.isCharacter && (
-        <section className="movement-track" aria-labelledby="attachment-track-heading" style={{ marginTop: 12 }}>
-          <div className="movement-heading" id="attachment-track-heading">Pick up / release</div>
+      {selected.animationKey && (
+        <ToolGroup
+          title="Pick up / release"
+          hint={selected.attachedBoneName ? `Attached to ${selected.attachedBoneName}` : 'Put it in a hand, then set it down'}
+          open={group === 'attach'}
+          onToggle={() => toggleGroup('attach')}
+        >
           <p className="panel-hint">
             Set the All animation playhead to the action time, choose a hand or other bone and key it.
-            Later, choose <b>Not attached</b> and key again to release or set the object down.
+            Later, press <b>Key release</b> to let go or set the object down.
           </p>
           <label className="field-label" htmlFor="attachment-bone-select">Pick up at {globalTime.toFixed(2)}s</label>
           <div className="radio-hint" style={{ marginBottom: 4 }} aria-live="polite">
@@ -832,7 +845,7 @@ function ObjectMovementEditor({ onScrub, onCharacterKeyframe, onCharacterTrackCh
               ))}
             </div>
           )}
-        </section>
+        </ToolGroup>
       )}
 
       {message && <div className="pose-msg">{message}</div>}
@@ -2919,7 +2932,7 @@ export default function AnimationPanel() {
               <ToolGroup title="Lock in place" hint="Hold a hand or foot where it is" open={extrasGroup.character === 'lock'} onToggle={() => toggleGroup('character', 'lock')}>
             <LockInPlaceSection />
               </ToolGroup>
-              <ToolGroup title="Ragdoll and explode" hint="Fall limply, or burst into pieces" open={extrasGroup.character === 'ragdoll'} onToggle={() => toggleGroup('character', 'ragdoll')}>
+              <ToolGroup title="Ragdoll, slice and explode" hint="Fall limply, be cut up, or burst into pieces" open={extrasGroup.character === 'ragdoll'} onToggle={() => toggleGroup('character', 'ragdoll')}>
             {!mapping && (
               <>
                 <button
@@ -2931,6 +2944,7 @@ export default function AnimationPanel() {
                   🤸 Ragdoll to ground
                 </button>
                 {ragdollMsg && <div className="pose-msg">{ragdollMsg}</div>}
+                <SliceSection id={activeCharacterId} onSeparate={() => { lastObjectGroup = 'ragdoll' }} />
                 <ExplodeSection id={activeCharacterId} />
               </>
             )}
