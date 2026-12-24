@@ -108,6 +108,8 @@ import {
 } from './lights.js'
 import StatsOverlay from '../panels/StatsOverlay.jsx'
 import TimelineBar from '../panels/TimelineBar.jsx'
+import { openAccordion } from '../panels/Accordion.jsx'
+import { isAudioFile, importAudioFile } from './audioTrack.js'
 import ViewportContextMenu from '../panels/ViewportContextMenu.jsx'
 import { createRightClickGesture, resolveContextTarget, selectContextTarget, getContextMenuItems, runContextMenuAction } from './contextMenu.js'
 import CloseIcon from '../panels/CloseIcon.jsx'
@@ -979,6 +981,13 @@ function Viewport() {
   function onDrop(e) {
     e.preventDefault()
     setDragOver(false)
+    const dropped = [...(e.dataTransfer.files || [])]
+    if (dropped.length === 1 && isAudioFile(dropped[0])) {
+      importAudioFile(dropped[0])
+        .then(() => openAccordion('animate'))
+        .catch((err) => useStore.getState().setLoadError(err.message || String(err)))
+      return
+    }
     modelFileFromDrop(e.dataTransfer)
       .then((file) => importModelAuto(file))
       .catch((err) => {

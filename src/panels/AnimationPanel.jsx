@@ -152,8 +152,9 @@ function collectKeyframes(animData) {
     map.set(t, e)
     return e
   }
+  // Lip sync keys (k.lip) are left out: there is one nearly every frame, and they are managed in Sound & lip sync.
   for (const keys of Object.values(animData.tracks || {})) {
-    for (const k of keys) entry(k.time).joints++
+    for (const k of keys) if (!k.lip) entry(k.time).joints++
   }
   for (const k of animData.root || []) entry(k.time).pos = true
   for (const keys of Object.values(animData.meshes || {})) {
@@ -167,7 +168,7 @@ function collectKeyframes(animData) {
   }
   for (const byName of Object.values(animData.morphs || {})) {
     for (const keys of Object.values(byName || {})) {
-      for (const k of keys) entry(k.time).morphs++
+      for (const k of keys) if (!k.lip) entry(k.time).morphs++
     }
   }
   for (const k of animData.cuts || []) entry(k.time).cut = k.camera

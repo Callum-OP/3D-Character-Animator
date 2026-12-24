@@ -11,6 +11,7 @@ import {
   getClipEditKeys,
   isClipKeysAdopted,
   overlayForClip,
+  getClipMorphs,
   captureLivePose,
   sampleDisplayedReference,
   captureRootPlacement,
@@ -26,6 +27,7 @@ import {
 import { keepEditorKeys } from './clipSwitch.js'
 import { startWorkingFromClip } from './clipSave.js'
 import { easeAt } from './speedCurves.js'
+import { editorKeyTimes } from './editorKeys.js'
 
 // ---------------------------------------------------------------------------
 // Key position — ONE rule, whatever state the clip is in.
@@ -183,7 +185,8 @@ export function prepareEditing({ preserveMotion = true, reference = null } = {})
     const base = overlayForClip(store.animData, clipName)
     const hasPlacement = base.root && base.root.length
     const gotTravel = preserveMotion && baked.root && baked.root.length > 1 && travels(baked.root)
-    data = { ...base, tracks: baked.tracks, root: gotTravel && !hasPlacement ? baked.root : base.root }
+    // a clip's own shape keys (a face animation, lip sync) are part of what it plays, under any keyed on top
+    data = { ...base, morphs: { ...getClipMorphs(clipName), ...(base.morphs || {}) }, tracks: baked.tracks, root: gotTravel && !hasPlacement ? baked.root : base.root }
     editDuration = Math.max(baked.duration, ...allKeyTimes(data))
     const same = JSON.stringify([store.animData.tracks, store.animData.root]) === JSON.stringify([data.tracks, data.root])
     keptAs = same ? null : keepEditorKeys(clipName)
@@ -415,5 +418,5 @@ function travels(keys) {
 }
 
 function allKeyTimes(data) {
-  return [...Object.values(data.tracks || {}).flat(), ...(data.root || [])].map((k) => k.time)
+  return editorKeyTimes(data)
 }

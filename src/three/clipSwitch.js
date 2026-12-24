@@ -1,3 +1,4 @@
+import { hasEditorKeys, editorKeyTimes, editorKeysFingerprint } from './editorKeys.js'
 import { confirmDialog } from '../dialogs.js'
 import { useStore } from '../store.js'
 import { runWithoutHistoryCapture } from './undoHistory.js'
@@ -38,28 +39,31 @@ export function adoptClipKeys(name) {
     return false
   }
   const cur = st().animData
-  const fingerprint = (tracks, root) => JSON.stringify([tracks || {}, root || []])
-  const hasCurrent = Object.keys(cur.tracks || {}).length > 0 || (cur.root || []).length > 0
+  // With "carry keys across clips" on, the shape keys in the editor are meant to stay on whatever plays next.
+  const carry = !!st().carryKeysAcrossClips
+  const own = (data) => (carry ? { ...data, morphs: null } : data)
+  const hasCurrent = Object.keys(cur.tracks || {}).length > 0 || hasEditorKeys(own(cur))
   // The editor already holds this clip's keys as its working copy, so anything keyed there since is newer than what
   // the clip remembers. Fold it into the clip; loading the remembered keys would silently undo that work.
   if (isClipKeysAdopted(name) && hasCurrent) {
-    if (fingerprint(cur.tracks, cur.root) !== fingerprint(keys.tracks, keys.root)) {
-      const times = [...Object.values(cur.tracks || {}).flat(), ...(cur.root || [])].map((k) => k.time)
+    if (editorKeysFingerprint(own(cur)) !== editorKeysFingerprint(own(keys))) {
+      const times = editorKeyTimes(own(cur))
       rebakeClipFromKeys(name, {
         tracks: cur.tracks,
         root: cur.root,
+        ...(carry ? {} : { morphs: cur.morphs || {} }),
         duration: Math.max(keys.duration || 0, ...times),
       })
     }
     return true
   }
-  const identical = fingerprint(cur.tracks, cur.root) === fingerprint(keys.tracks, keys.root)
+  const identical = editorKeysFingerprint(own(cur)) === editorKeysFingerprint(own(keys))
   if (!identical) {
     // No question to answer: whatever the editor held is kept as its own clip first, so nothing is lost,
     // and the clip you picked is always the one you are editing.
     if (hasCurrent) keepEditorKeys('Editor keys')
     runWithoutHistoryCapture(() => {
-      st().setAnimData({ ...cur, tracks: keys.tracks, root: keys.root })
+      st().setAnimData({ ...cur, tracks: keys.tracks, root: keys.root, ...(carry ? {} : { morphs: keys.morphs || {} }) })
     })
   }
   // Identical keys: the editor's contents did not change, so the undo history stays valid.

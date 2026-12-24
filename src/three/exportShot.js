@@ -154,7 +154,7 @@ export async function runExportShot({ record, name, onStatus }) {
     // Only the record path waits (the encoder has to report back); previews stay synchronous.
     shotStarting = true
     try {
-      rec = await startRecording()
+      rec = await startRecording({ duration: durSec, speed: s.speed || 1 })
     } finally {
       shotStarting = false
     }
@@ -203,6 +203,7 @@ export async function runExportShot({ record, name, onStatus }) {
       } else {
         const notes = [
           rec.fellBack ? 'MP4 isn’t supported in this browser, so it was saved as .webm' : null,
+          rec.soundFailed ? 'the sound could not be added, so the video is silent' : null,
           rec.clamped ? 'size was reduced to what your GPU supports' : null,
           result.dropped > 5 ? `${result.dropped} frames were skipped because the encoder couldn’t keep up — try a lower size or frame rate` : null,
         ].filter(Boolean)

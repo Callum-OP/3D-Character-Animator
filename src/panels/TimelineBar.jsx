@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useStore } from '../store.js'
 import { getAllTimelineDuration, isGlobalClockRunning } from '../three/scene.js'
+import AudioWaveform from './AudioWaveform.jsx'
 import { playAll, pauseAll, stopAll, scrubAll, stepAll } from '../three/globalTransport.js'
 
 // A floating transport at the bottom of the 3D viewport: back one frame, play / pause all, stop all and forward one
@@ -28,6 +29,7 @@ export default function TimelineBar() {
   const globalTime = useStore((s) => s.globalTime)
   const currentTime = useStore((s) => s.currentTime)
   const fps = useStore((s) => s.animFps)
+  const audioTrack = useStore((s) => s.audioTrack)
   // Subscribed only so the length is worked out again whenever a clip, keyframe or object motion changes.
   useStore((s) => s.characters)
   useStore((s) => s.animData)
@@ -96,17 +98,20 @@ export default function TimelineBar() {
         </button>
       </div>
       <div className="timeline-scrub">
-        <input
-          className="timeline-range"
-          type="range"
-          min={0}
-          max={duration || 0.0001}
-          step={0.001}
-          value={time}
-          onChange={(e) => scrubAll(Number(e.target.value))}
-          disabled={!ready}
-          aria-label="Timeline"
-        />
+        <div className="timeline-track">
+          {audioTrack && ready && <AudioWaveform track={audioTrack} length={duration} time={time} onSeek={scrubAll} />}
+          <input
+            className="timeline-range"
+            type="range"
+            min={0}
+            max={duration || 0.0001}
+            step={0.001}
+            value={time}
+            onChange={(e) => scrubAll(Number(e.target.value))}
+            disabled={!ready}
+            aria-label="Timeline"
+          />
+        </div>
         {/* A message from Play all / Pause all takes the readout's place for a moment, so the widget never resizes. */}
         <span
           className="timeline-readout"

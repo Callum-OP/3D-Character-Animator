@@ -1,4 +1,5 @@
 import { PRIVACY_POLICY_URL } from '../links.js'
+import { AUDIO_ACCEPT, importAudioFile } from '../three/audioTrack.js'
 import { autoRigAvailable } from '../three/autoRig.js'
 import { openAccordion } from './Accordion.jsx'
 import { isolateItem, isolateTarget, toggleIsolate } from '../three/isolate.js'
@@ -214,6 +215,7 @@ export default function TitleBar({ onOpenSettings, onOpenPoseFinder, onOpenMotio
   const modelInputRef = useRef(null)
   const modelFolderInputRef = useRef(null)
   const bvhInputRef = useRef(null)
+  const audioInputRef = useRef(null)
 
   const current = useStore((s) => s.currentProject)
   const setCurrent = useStore((s) => s.setCurrentProject)
@@ -584,6 +586,23 @@ export default function TitleBar({ onOpenSettings, onOpenPoseFinder, onOpenMotio
     })
   }
 
+  function onPickImportAudio() {
+    setOpenMenu(null)
+    audioInputRef.current?.click()
+  }
+  async function onImportAudioFile(e) {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    try {
+      const track = await importAudioFile(file)
+      openAccordion('animate')
+      setMsg(`Added “${track.name}”. Its settings and lip sync are under Animate.`)
+    } catch (err) {
+      setMsg(err.message || String(err))
+    }
+  }
+
   // BVH always targets the active character, using the same auto-guessed
   // bone mapping the Animate panel's mapping editor starts from (see
   // beginBVHImport/applyBVHRetarget in animation.js) — no manual mapping
@@ -871,6 +890,7 @@ export default function TitleBar({ onOpenSettings, onOpenPoseFinder, onOpenMotio
     <div className="titlebar" ref={rootRef}>
       <input ref={modelInputRef} type="file" accept={MODEL_ACCEPT} multiple style={{ display: 'none' }} onChange={onImportModelFile} />
       <input ref={modelFolderInputRef} type="file" webkitdirectory="" directory="" multiple style={{ display: 'none' }} onChange={onImportModelFile} />
+      <input ref={audioInputRef} type="file" accept={AUDIO_ACCEPT} style={{ display: 'none' }} onChange={onImportAudioFile} />
       <input ref={bvhInputRef} type="file" accept=".bvh" style={{ display: 'none' }} onChange={onImportBVHFile} />
 
       <div className="titlebar-brand">
@@ -916,6 +936,7 @@ export default function TitleBar({ onOpenSettings, onOpenPoseFinder, onOpenMotio
                   disabled={!hasCharacter}
                   title={hasCharacter ? 'Applies to the active character, using the best-guess bone mapping' : 'Load a character first'}
                 />
+                <MenuItem label="Sound…" onClick={onPickImportAudio} title="WAV, MP3, OGG, M4A or FLAC. Plays with the animation, and can drive a character's mouth (Animate > Sound & lip sync)" />
                 <MenuSep />
                 <MenuItem label="Another project into this one…" onClick={onImportProject} title="Add another project's characters, objects and animations to this one" />
               </SubMenu>

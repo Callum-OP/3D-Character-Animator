@@ -15,6 +15,9 @@ import {
 } from './shadowDarkening.js'
 import { resolveShadowQuality, computeShadowFilter, chooseShadowMapSize, normalizeShadows, normalizeNight, shadowsFromProject } from './shadowSettings.js'
 import { VideoCapture, findVideoConfig, webCodecsAvailable } from './videoCapture.js'
+import { audioTrackForSave, restoreAudioTrack } from './audioTrack.js'
+import { audioInShot, encodeShotAudio } from './audioExport.js'
+import { liveAudioStream } from './audioPlayback.js'
 import { computeOutputSize, videoBitrate, pickVideoFormat, normalizeVideoFps, MAX_VIDEO_SIDE } from './exportSize.js'
 import { setDecimatorReadyHandler, isDecimated } from './decimate.js'
 import { bakeLookIntoMaterials, lookExportNotes } from './bakeLook.js'
@@ -4002,7 +4005,8 @@ export function beginPreviewFraming() {
 // browsers without WebCodecs. The encoder is warmed up here, before playback
 // starts, so the opening frames aren't lost to encoder start-up.
 // Call beginRecordingClock() the moment playback starts.
-export async function startRecording() {
+// `duration` (seconds of animation) and `speed` say which part of the scene's sound the video needs.
+export async function startRecording({ duration = 0, speed = 1 } = {}) {
   if (state.recorder || state.videoCapture || state.recorderStarting || state.outputOverride) return null
   const s = useStore.getState()
   const wantMp4 = s.exportVideoFormat === 'mp4'
@@ -4019,7 +4023,8 @@ export async function startRecording() {
     const width = canvas.width - (canvas.width % 2) // encoders need even sizes
     const height = canvas.height - (canvas.height % 2)
     const bitrate = videoBitrate({ width, height, fps, quality: s.exportVideoQuality })
-    const info = { width, height, fps, bitrate, clamped: size.clamped, fellBack: false, ext: 'webm' }
+    const info = { width, height, fps, bitrate, clamped: size.clamped, fellBack: false, ext: 'webm', soundFailed: false }
+    const wantsSound = audioInShot(s.audioTrack, duration)
 
     if (canWebCodecs) {
       // Requested container first; if the browser can't encode it, the other one
@@ -4031,7 +4036,17 @@ export async function startRecording() {
           if (!config) continue
           // Literal specifiers: Vite can only bundle (and chunk) a dynamic import it can read.
           const muxerLib = container === 'mp4' ? await import('mp4-muxer') : await import('webm-muxer')
+          // A video without its sound is still worth having, so a failure here is reported, not fatal.
+          let audio = null
+          if (wantsSound) {
+            try {
+              audio = await encodeShotAudio(container, { duration, speed })
+            } catch (err) {
+              console.warn('The sound could not be added to the video:', err)
+            }
+          }
           const capture = new VideoCapture({
+            audio,
             canvas,
             width,
             height,
@@ -4048,7 +4063,7 @@ export async function startRecording() {
           state.recordingMeta = { ext: container, blobType: capture.mime, restore }
           await capture.warmUp(() => renderOnce()) // pay the encoder's start-up cost now
           if (capture.error) throw capture.error
-          return { ...info, ext: container, fellBack: wantMp4 && container !== 'mp4' }
+          return { ...info, ext: container, fellBack: wantMp4 && container !== 'mp4', soundFailed: wantsSound && !audio }
         } catch (err) {
           console.warn(`WebCodecs ${container} recording failed, trying the next option:`, err)
           state.videoCapture?.cancel()
@@ -4066,8 +4081,18 @@ export async function startRecording() {
     const format = pickVideoFormat('webm', (t) => MediaRecorder.isTypeSupported(t))
     let recorder = null
     let stream = null
+    let liveSound = null
+    const restoreAll = () => {
+      liveSound?.stop()
+      restore()
+    }
     try {
       stream = canvas.captureStream(fps)
+      liveSound = wantsSound ? liveAudioStream() : null
+      if (liveSound?.track) {
+        stream.addTrack(liveSound.track)
+        format.mimeType = 'video/webm' // the exact type names a video codec only, which would refuse a sound track
+      }
       const attempts = [
         { mimeType: format.mimeType || undefined, videoBitsPerSecond: bitrate },
         { mimeType: format.mimeType || undefined },
@@ -4084,7 +4109,7 @@ export async function startRecording() {
       if (!recorder) throw new Error('MediaRecorder could not be created')
     } catch {
       stream?.getTracks().forEach((track) => track.stop())
-      restore()
+      restoreAll()
       return null
     }
     state.recordedChunks = []
@@ -4095,14 +4120,14 @@ export async function startRecording() {
       recorder.start(1000) // flush a chunk every second so long recordings don't sit in one buffer
     } catch {
       stream.getTracks().forEach((track) => track.stop())
-      restore()
+      restoreAll()
       return null
     }
     state.recorder = recorder
     state.recordingFrameInterval = 1000 / fps
     state.lastRecordingFrameAt = -Infinity
-    state.recordingMeta = { ext: 'webm', blobType: format.blobType, restore, startedAt: performance.now() } // startedAt re-anchored by beginRecordingClock()
-    return { ...info, ext: 'webm', fellBack: wantMp4 }
+    state.recordingMeta = { ext: 'webm', blobType: format.blobType, restore: restoreAll, startedAt: performance.now() } // startedAt re-anchored by beginRecordingClock()
+    return { ...info, ext: 'webm', fellBack: wantMp4, soundFailed: wantsSound && !liveSound?.track }
   } finally {
     state.recorderStarting = false
   }
@@ -4495,6 +4520,7 @@ export function getProjectData() {
     objectAnimData: s.objectAnimData,
     objectAttachmentData: s.objectAttachmentData,
     objectAnimDuration: s.objectAnimDuration,
+    audio: audioTrackForSave(),
     cameras: getCamerasData(),
     lights: getLightsData(),
     // The orbit view itself (position/target/fov) — restored last in
@@ -4515,6 +4541,7 @@ export function clearProjectScene() {
   stopObjectAnimation()
   store.clearObjectAnimation()
   store.setObjectAnimDuration(2)
+  restoreAudioTrack(null)
   for (const id of store.sceneObjects.filter((o) => !o.isCharacter).map((o) => o.id)) {
     removeObjectById(id, false)
   }
@@ -4814,6 +4841,8 @@ async function applyProjectDataNow(record) {
     objectAnimTime: 0,
     objectAnimPlaying: false,
   })
+
+  restoreAudioTrack(record.audio)
 
   // 4b. Recreate the placed cameras (procedural — no blobs involved).
   if (Array.isArray(record.cameras) && record.cameras.length) {

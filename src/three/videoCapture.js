@@ -90,6 +90,7 @@ export class VideoCapture {
     Muxer,
     ArrayBufferTarget,
     container = 'mp4',
+    audio = null, // already encoded sound: { muxer: track settings, chunks: [{ chunk, meta }] } (audioExport.js)
     manualStart = false, // true: ignore frames until begin() is called
     maxQueue = MAX_QUEUE,
     EncoderClass = globalThis.VideoEncoder,
@@ -112,18 +113,22 @@ export class VideoCapture {
     this.dropped = 0
     this.error = null
     this.stopped = false
+    this.audioChunks = audio?.chunks || []
+    this.nextAudio = 0
     this.target = new ArrayBufferTarget()
     const muxerOptions = {
       target: this.target,
       video: { codec: def.muxerCodec(config.codec), width, height },
       firstTimestampBehavior: 'offset',
     }
+    if (audio) muxerOptions.audio = audio.muxer
     if (container === 'webm') muxerOptions.video.frameRate = fps
     else muxerOptions.fastStart = 'in-memory' // index at the front of the file → duration + scrubbing
     this.muxer = new Muxer(muxerOptions)
     this.encoder = new EncoderClass({
       output: (chunk, meta) => {
         try {
+          this.#addAudioUpTo(chunk.timestamp)
           this.muxer.addVideoChunk(chunk, meta)
         } catch (e) {
           this.error = this.error || e
@@ -134,6 +139,14 @@ export class VideoCapture {
       },
     })
     this.encoder.configure(config)
+  }
+
+  // Write the sound that belongs before this moment of the video (µs), so the two are side by side in the file.
+  #addAudioUpTo(timestamp) {
+    while (this.nextAudio < this.audioChunks.length && this.audioChunks[this.nextAudio].chunk.timestamp <= timestamp) {
+      const { chunk, meta } = this.audioChunks[this.nextAudio++]
+      this.muxer.addAudioChunk(chunk, meta)
+    }
   }
 
   // Encode the opening frame now and wait for the encoder to hand it back, so
@@ -235,6 +248,7 @@ export class VideoCapture {
     }
     if (this.error) throw this.error
     if (!this.captured) throw new Error('No video frames were captured')
+    this.#addAudioUpTo(this.lastTimestamp)
     this.muxer.finalize()
     return new Blob([this.target.buffer], { type: this.mime })
   }

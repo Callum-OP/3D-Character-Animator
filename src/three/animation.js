@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import { makeClipNamesUnique, uniqueClipName } from './clipNames.js'
+import { hasEditorKeys, editorKeyTimes, editorKeysFingerprint } from './editorKeys.js'
 import { blendTracks, mirrorRootContinuation } from './clipTrackEdits.js'
 import { mirrorBodyBones } from './mirrorBodyRegion.js'
 import { groundCharacter } from './clipGround.js'
@@ -1444,9 +1445,10 @@ function namifyMorphTracks(tracks) {
   const out = {}
   for (const [index, byName] of Object.entries(tracks)) {
     if (!byName || !Object.keys(byName).length) continue
+    // A mesh its name cannot find again (no name, or another mesh has the same one) is kept by number, so a face
+    // animation is never lost by saving it.
     const name = getMeshNameByIndex(Number(index))
-    if (!name) continue
-    out[name] = byName
+    out[name && findMeshIndexByName(name) === Number(index) ? name : `#${index}`] = byName
   }
   return Object.keys(out).length ? out : null
 }
@@ -1477,7 +1479,8 @@ function denamifyMorphTracks(nameTracks) {
   const out = {}
   for (const [name, byName] of Object.entries(nameTracks)) {
     if (!byName || !Object.keys(byName).length) continue
-    const index = findMeshIndexByName(name)
+    const numbered = /^#(\d+)$/.exec(name)
+    const index = numbered && a.model.meshes?.[Number(numbered[1])] ? Number(numbered[1]) : findMeshIndexByName(name)
     if (index < 0) continue
     out[index] = byName
   }
@@ -1536,7 +1539,13 @@ function copyClipPresentationTracks(source, target) {
 export function getClipEditKeys(name) {
   if (!a.model || !a.bakedClips || !a.importedClips) return null
   const clip = findClip(name)
-  return clip && clip.editKeys ? cloneKeys(clip.editKeys) : null
+  return clip && clip.editKeys ? { ...cloneKeys(clip.editKeys), morphs: getClipMorphs(name) } : null
+}
+
+// The shape-key tracks a clip carries, as the editor holds them (by mesh number): a copy, {} when it has none.
+export function getClipMorphs(name) {
+  const clip = a.model && a.importedClips ? findClip(name) : null
+  return cloneKeys(denamifyMorphTracks(clip?.charMorphTracks)) || {}
 }
 
 export function getClipInPlacePreference(name) {
@@ -1590,21 +1599,19 @@ export function isClipKeysAdopted(name) {
   return !!name && a.adoptedClip === name
 }
 
-const keysFingerprint = (tracks, root) => JSON.stringify([tracks || {}, root || []])
-
 // Before the editor's keyframes are about to be replaced (by another clip's keys, or by a fresh bake), keep them as a
 // clip of their own so the work can never be lost. Returns the name of the clip holding them: an existing clip that
 // already remembers exactly these keys, a newly saved one, or null when there was nothing to keep.
 export function stashEditorKeys(animData, duration, label) {
   const tracks = animData?.tracks || {}
   const root = animData?.root || []
-  if (!Object.values(tracks).some((keys) => keys?.length) && !root.length) return null
-  const fingerprint = keysFingerprint(tracks, root)
+  if (!hasEditorKeys(animData)) return null
+  const fingerprint = editorKeysFingerprint(animData)
   const same = [...a.bakedClips, ...a.importedClips].find(
-    (c) => c.editKeys && keysFingerprint(c.editKeys.tracks, c.editKeys.root) === fingerprint,
+    (c) => c.editKeys && editorKeysFingerprint({ ...c.editKeys, morphs: denamifyMorphTracks(c.charMorphTracks) }) === fingerprint,
   )
   if (same) return same.name
-  const allTimes = [...Object.values(tracks).flat(), ...root].map((k) => k.time)
+  const allTimes = editorKeyTimes(animData)
   const length = Math.max(0.1, Number(duration) || 0, ...allTimes)
   const name = clipFromTracks(tracks, length, `${label || 'Keyframes'} (recovered keys)`, root, animData.meshes, animData.morphs)
   return name

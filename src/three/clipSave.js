@@ -13,6 +13,7 @@ import {
 } from './animation.js'
 import { switchToClip } from './clipSwitch.js'
 import { askAboutUnsavedWork } from './unsavedPrompt.js'
+import { hasEditorKeys as hasKeys, editorKeyTimes, editorKeysFingerprint as fingerprintOf } from './editorKeys.js'
 
 // Saving a clip, in one place.
 //
@@ -22,12 +23,6 @@ import { askAboutUnsavedWork } from './unsavedPrompt.js'
 //                Save puts them into the clip they came from (when it is one of your own clips) or
 //                into a new clip; Save as always makes a new clip.
 //   playing      a clip being played untouched. Nothing to save yet.
-
-const fingerprintOf = (data) => JSON.stringify([data?.tracks || {}, data?.root || []])
-
-function hasKeys(data) {
-  return Object.values(data?.tracks || {}).some((keys) => keys?.length) || (data?.root || []).length > 0
-}
 
 // A clip that remembers its keys is being edited: the changes stay in the editor (as working keys that
 // know which clip they came from) until the user saves; the clip itself is not touched. Returns true
@@ -65,7 +60,7 @@ export function suggestedClipName(info = describeEditing()) {
 
 function currentKeys() {
   const { animData, animDuration } = useStore.getState()
-  const times = [...Object.values(animData.tracks || {}).flat(), ...(animData.root || [])].map((k) => k.time)
+  const times = editorKeyTimes(animData)
   return {
     tracks: animData.tracks,
     root: animData.root,

@@ -4106,8 +4106,17 @@ img.pl-thumb-model { object-fit: contain; }
   gap: 10px;
 }
 
-.timeline-range {
+.timeline-track {
   flex: 1 1 auto;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+/* The range's thumb stops half its width in from each end; the waveform lines up with where it can reach. */
+.timeline-track .audio-wave { height: 26px; margin: 0 8px; background: rgba(0, 0, 0, 0.35); }
+
+.timeline-range {
+  width: 100%;
   min-width: 0;
   margin: 0;
   accent-color: var(--accent);
@@ -4245,3 +4254,11 @@ img.pl-thumb-model { object-fit: contain; }
 .speed-graph-dot { fill: var(--text); stroke: var(--accent); stroke-width: 2; cursor: grab; }
 .speed-graph-dot:active { cursor: grabbing; }
 .speed-graph-dot:focus-visible { outline: none; stroke-width: 4; }
+
+/* The sound track's waveform (timeline bar, Sound & lip sync) */
+.audio-wave { position: relative; height: 48px; border-radius: 5px; overflow: hidden; color: var(--accent); background: rgba(var(--tint-rgb), 0.06); }
+.audio-wave + .kf-actions, .lip-sync .slider-row + .kf-actions { margin-top: 8px; }
+.audio-wave.seekable { cursor: pointer; touch-action: none; }
+.audio-wave canvas { display: block; width: 100%; height: 100%; }
+.audio-wave-head { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--text); pointer-events: none; }
+.lip-sync { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--panel-border); }

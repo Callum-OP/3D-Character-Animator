@@ -1166,6 +1166,7 @@ export const useStore = create((set) => ({
   objectAnimDuration: 2,
   objectAnimTime: 0,
   objectAnimPlaying: false,
+  audioTrack: null, // the scene's sound: { file, name, duration, start, volume, muted } (see three/audioTrack.js)
   globalTime: 0, // playhead of the "All animation" timeline (every character + object at once)
   setGlobalTime: (globalTime) => set({ globalTime }),
   stopAtFirstClipEnd: false,

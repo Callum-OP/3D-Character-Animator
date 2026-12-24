@@ -67,6 +67,14 @@ mocap retargeting, allows mesh-level edits for accessories and clothing, and add
   face rig gets a note saying so. Presets also work on characters that already have face shape keys
   named the ARKit, Character Creator, Blender, VRM or VRoid way. **Key position**
   in Animate keys the face.
+- **Sound and lip sync** — import a voice or music (WAV, MP3, OGG, M4A, FLAC; up to 10 minutes) from **Sound & lip sync** in
+  Animate, File → Import, or by dropping it on the viewport. It is drawn as a waveform on the timeline, plays in step with
+  the animation, is saved in the project, and goes into recorded videos (MP4 and WebM). Set its start time and volume, or
+  mute it. **Generate lip sync** listens to the voice and writes mouth keyframes on the selected character, on its
+  face shape keys or its face bones, with **Strength** and **Smooth** sliders. It runs on your computer and works in any language.
+  Vowels and pauses follow the voice; lip-closing sounds (M, B, P) are a best guess, and music or several voices at once
+  confuse it. Redoing it replaces only its own keys and other mouth keys while the sound plays; eyes, brows and body are kept.
+  One sound per scene; image sequences, BVH and 3D exports do not include it.
 - **Mesh editing** — work in Mesh mode to move, rotate, and scale individual
   parts such as eyes, hair, clothing, accessories, and facial features. Each mesh
   part has its own transform controls, reset tools, pivot behaviour, and trackable

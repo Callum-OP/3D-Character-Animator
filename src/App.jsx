@@ -5,6 +5,8 @@ import MaterialLookPanel from './panels/MaterialLookPanel.jsx'
 import BonePanel from './panels/BonePanel.jsx'
 import MeshPanel from './panels/MeshPanel.jsx'
 import AnimationPanel from './panels/AnimationPanel.jsx'
+import AudioPanel from './panels/AudioPanel.jsx'
+import './three/audioSync.js' // plays the scene's sound with the animation
 import ObjectsPanel from './panels/ObjectsPanel.jsx'
 import CamerasPanel from './panels/CamerasPanel.jsx'
 import LightsPanel from './panels/LightsPanel.jsx'
@@ -167,6 +169,7 @@ function AppInner() {
 
         <Accordion id="animate" icon="🎬" title="Animate" subtitle="Create motion with keyframes">
           <AnimationPanel />
+          <AudioPanel />
         </Accordion>
 
         <Accordion
