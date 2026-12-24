@@ -5,12 +5,19 @@ import * as THREE from 'three'
 
 // Union of the caster bounding spheres -> where the key light's shadow camera
 // should point and how wide it has to be. Returns null when nothing casts.
-export function fitShadowExtents(spheres, { minHalf = 1, maxHalf = Infinity, padding = 1.15 } = {}) {
+// `focus` (the active character's sphere) stays covered when the casters are too spread out to all fit.
+export function fitShadowExtents(spheres, { minHalf = 1, maxHalf = Infinity, padding = 1.15, focus = null } = {}) {
   if (!spheres || !spheres.length) return null
   const union = spheres[0].clone()
   for (let i = 1; i < spheres.length; i++) union.union(spheres[i])
   const half = Math.min(maxHalf, Math.max(minHalf, union.radius * padding))
-  return { center: union.center.clone(), half }
+  const center = union.center.clone()
+  if (focus && union.radius * padding > maxHalf) {
+    const away = center.sub(focus.center)
+    away.clampLength(0, Math.max(0, maxHalf - focus.radius * padding))
+    center.add(focus.center)
+  }
+  return { center, half }
 }
 
 // Avoid re-fitting (and re-uploading shadow-camera matrices) for tiny changes

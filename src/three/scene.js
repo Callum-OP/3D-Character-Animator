@@ -218,7 +218,8 @@ import {
 import { updateParticles, particleClock, particlesGlow, disposeParticles } from './particles.js'
 import { updateDebris, isBlastHidden, debrisEnd, remapDebris } from './debris.js'
 import { normalizeParticles, particlePreset } from './particleMath.js'
-import { followCharacter, followedSoFar, followedSinceRest } from './followCharacter.js'
+import { posedWorldBox } from './skinBounds.js'
+import { findHip, followCharacter, followedSoFar, followedSinceRest } from './followCharacter.js'
 import { motionPathTimes, renderMotionPath, disposeMotionPath } from './motionPath.js'
 import { startWorkingFromClip } from './clipSave.js'
 import {
@@ -1216,6 +1217,7 @@ function shadersReadyFor(camera) {
 // Same pass also gathers the casters' bounds so the key light's shadow camera
 // can be fitted to the whole scene (see updateShadowFit).
 const _cullBox = new THREE.Box3()
+const _meshInverse = new THREE.Matrix4()
 const _cullSpheres = [] // reused bounding spheres (see applyRenderCulling)
 
 function applyRenderCulling(camera) {
@@ -1231,10 +1233,19 @@ function applyRenderCulling(camera) {
   const shadowFrustum = shadowEnabled && shadowCamera ? makeCameraFrustum(shadowCamera) : null
   const objectRoots = getObjectRoots()
   const objectRootSet = new Set(objectRoots)
-  const roots = new Set([...state.characters.values()].map((model) => model.root))
-  for (const root of objectRoots) roots.add(root)
+  const roots = new Set(objectRoots)
+  for (const model of state.characters.values()) roots.add(model.root)
   const changed = []
   const casterSpheres = []
+  let focusSphere = null // the active character's
+  let reach = 0 // how far the characters have got from the middle of the ground disc
+  const meshSpheres = [] // three's own (out of date) spheres, put back after the draw
+  const refreshMeshSphere = (mesh, box) => {
+    meshSpheres.push([mesh, mesh.boundingSphere])
+    _meshInverse.copy(mesh.matrixWorld).invert()
+    mesh.boundingSphere = box.getBoundingSphere(new THREE.Sphere()).applyMatrix4(_meshInverse)
+  }
+  const characterRoots = new Set([...state.characters.values()].map((model) => model.root))
   let casterSphereCount = 0
   const maxCasterRadius = Math.max(state.modelRadius * 10, 20)
 
@@ -1243,7 +1254,10 @@ function applyRenderCulling(camera) {
     root.updateMatrixWorld(true)
     // Scratch objects, reused every frame (this runs for every root on every draw).
     const sphere = _cullSpheres[casterSphereCount] || (_cullSpheres[casterSphereCount] = new THREE.Sphere())
-    _cullBox.makeEmpty().setFromObject(root).getBoundingSphere(sphere)
+    posedWorldBox(root, _cullBox, refreshMeshSphere).getBoundingSphere(sphere)
+    if (characterRoots.has(root) && sphere.radius > 0 && state.ground) {
+      reach = Math.max(reach, Math.hypot(sphere.center.x - state.ground.position.x, sphere.center.z - state.ground.position.z))
+    }
     const inView = viewFrustum.intersectsSphere(sphere)
     const distantBackground = ((state.performanceMode && state.performanceBackgroundObjects) || state.quality.hideDistant) &&
       objectRootSet.has(root) && camera.position.distanceTo(sphere.center) > Math.max(6, state.modelRadius * 4)
@@ -1255,6 +1269,7 @@ function applyRenderCulling(camera) {
       })
       if (castsShadow && sphere.radius > 0 && sphere.radius <= maxCasterRadius) {
         casterSpheres.push(sphere)
+        if (root === state.currentModel?.root) focusSphere = sphere
         casterSphereCount++ // that Sphere is now taken; the next root gets the next one
       }
     }
@@ -1272,16 +1287,16 @@ function applyRenderCulling(camera) {
     root.visible = false
   }
 
-  if (shadowEnabled) {
-    updateShadowFit(casterSpheres)
-    updateShadowFloor()
-  }
+  if (shadowEnabled) updateShadowFit(casterSpheres, focusSphere)
+  if (shadowEnabled || state.shadow?.visible) updateShadowFloor()
+  growGround(reach)
   syncKeyShadowAllocation(casterSpheres.length > 0)
 
   state.cullSignature = cullSignature(changed.map((c) => c.root))
 
   return () => {
     for (const previous of changed) previous.root.visible = previous.visible
+    for (const [mesh, sphere] of meshSpheres) mesh.boundingSphere = sphere
   }
 }
 
@@ -1301,10 +1316,11 @@ function syncKeyShadowAllocation(hasCasters) {
 // Refit the key light's shadow camera to every caster in the scene, so props
 // and characters that were added or moved after the first model loaded are
 // still inside the shadow map. Re-fits only on a meaningful change.
-function updateShadowFit(casterSpheres) {
+function updateShadowFit(casterSpheres, focus) {
   const next = fitShadowExtents(casterSpheres, {
     minHalf: Math.max(state.modelRadius * 3, 1),
     maxHalf: Math.max(state.modelRadius * 20, 10),
+    focus,
   })
   if (!next || !needsRefit(state.shadowFit, next)) return
   state.shadowFit = next
@@ -1326,18 +1342,49 @@ function syncShadowReceiverVisibility() {
   state.shadowReceiver.visible = !!realOn && !state.shadowSurfaceBelow && !state.ground?.visible
 }
 
+// Where a character stands: under its hips, because a walking clip carries the body away from the root.
+const _hipAt = new THREE.Vector3()
+function standingSpot(model, out) {
+  model.root.getWorldPosition(out)
+  if (state.standing?.root !== model.root) state.standing = { root: model.root, hip: findHip(model.bones) }
+  if (state.standing.hip) {
+    state.standing.hip.getWorldPosition(_hipAt)
+    out.x = _hipAt.x
+    out.z = _hipAt.z
+  }
+  return out
+}
+
+// The ground disc reaches past every character, so one that walks off is still on it (and has somewhere to cast a
+// shadow). It keeps its usual size while they are in its inner half.
+function growGround(reach) {
+  const base = state.groundRadius
+  if (!state.ground || !base || !Number.isFinite(reach)) return
+  const radius = Math.max(base, reach + base * 0.5)
+  if (state.ground.scale.x !== radius) state.ground.scale.set(radius, radius, 1)
+}
+
+const _feet = new THREE.Vector3()
+const _probedAt = new THREE.Vector3()
+
 function updateShadowFloor() {
-  const now = typeof performance !== 'undefined' ? performance.now() : 0
-  if (now - state.shadowFloorProbeAt < 150) return
-  state.shadowFloorProbeAt = now
   const model = state.currentModel
   if (!model?.root) return
+  const feet = standingSpot(model, _feet)
+  // The receiver lies under everything the key light can shadow, wherever that has moved to.
+  if (state.shadowReceiver) {
+    const { center, half } = state.shadowFit || { center: feet, half: 0 }
+    const size = Math.max(state.modelRadius * 6, half * 3)
+    state.shadowReceiver.position.set(center.x, state.shadowReceiver.position.y, center.z)
+    state.shadowReceiver.scale.set(size, size, 1)
+  }
+  if (state.shadow) state.shadow.position.set(feet.x, state.shadow.position.y, feet.z)
+  const now = typeof performance !== 'undefined' ? performance.now() : 0
+  const jumped = _probedAt.distanceTo(feet) > state.modelRadius * 0.25 // scrubbed or exporting: do not wait
+  if (now - state.shadowFloorProbeAt < 150 && !jumped) return
+  state.shadowFloorProbeAt = now
+  _probedAt.copy(feet)
   const roots = getObjectRoots()
-  const feet = new THREE.Vector3()
-  model.root.getWorldPosition(feet)
-  // The receiver is a big plane, but it must still be under the character if
-  // they walk (or are dragged) far from where the model loaded.
-  if (state.shadowReceiver) state.shadowReceiver.position.set(feet.x, state.shadowReceiver.position.y, feet.z)
   let floorY = state.groundY
   let surfaceBelow = false
   if (roots.length) {
@@ -5310,6 +5357,7 @@ function placeShadowUnder(box) {
 
   if (state.ground) {
     const r = maxDim * 6
+    state.groundRadius = r
     state.ground.scale.set(r, r, 1)
     // Ground plane sits right at y = 0
     state.ground.position.set(center.x, 0, center.z)
