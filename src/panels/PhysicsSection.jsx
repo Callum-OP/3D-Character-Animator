@@ -6,7 +6,7 @@ import {
 } from '../three/sliceTool.js'
 
 // The last settings used, kept while the panel comes and goes.
-const last = { push: 0.5, direction: 'right', pieces: 20, strength: 5, effects: true, after: 'fall', part: 0.35 }
+const last = { push: 0.5, direction: 'right', pieces: 20, strength: 5, effects: true, after: 'fall', part: 0.35, limp: true }
 
 function useSetting(key) {
   const [value, setValue] = useState(last[key])
@@ -65,11 +65,27 @@ export function ObjectRagdoll({ id }) {
   )
 }
 
+// A character's pieces can bend like a ragdoll. Things without bones have nothing to bend.
+function LimpToggle({ id, value, onChange }) {
+  const has = useStore((s) => {
+    const item = s.sceneObjects.find((o) => o.id === id)
+    return !!item?.isCharacter && (id === s.activeCharacterId ? s.modelInfo : s.characters?.[id]?.modelInfo)?.bones?.length > 1
+  })
+  if (!has) return null
+  return (
+    <label className="toggle-row" title="Every piece keeps its joints, so arms and legs fold and flop, and hair, tails and soft cloth keep moving. Off: each piece falls as one stiff lump">
+      <input type="checkbox" checked={value} onChange={(e) => onChange(e.target.checked)} />
+      Limp pieces (ragdoll)
+    </label>
+  )
+}
+
 // Explosion for a character or an object. It sits right under the ragdoll in both places.
 export function ExplodeSection({ id }) {
   const [pieces, setPieces] = useSetting('pieces')
   const [strength, setStrength] = useSetting('strength')
   const [effects, setEffects] = useSetting('effects')
+  const [limp, setLimp] = useSetting('limp')
   const message = useSaid('explode', id)
   const [busy, setBusy] = useState(false)
 
@@ -78,7 +94,7 @@ export function ExplodeSection({ id }) {
     say('explode', id, 'Breaking it up…')
     await new Promise((r) => setTimeout(r, 30)) // let the message show: the work holds the window for a moment
     try {
-      say('explode', id, (await explodeItem(id, { pieces, strength, effects, seed: 1 + Math.floor(Math.random() * 9000) })).message)
+      say('explode', id, (await explodeItem(id, { pieces, strength, effects, limp, seed: 1 + Math.floor(Math.random() * 9000) })).message)
     } catch (err) {
       say('explode', id, `Could not explode it: ${err?.message || err}`)
     } finally {
@@ -95,6 +111,7 @@ export function ExplodeSection({ id }) {
         <input type="checkbox" checked={effects} onChange={(e) => setEffects(e.target.checked)} />
         Explosion effects (fire and smoke)
       </label>
+      <LimpToggle id={id} value={limp} onChange={setLimp} />
       <button className="btn secondary" disabled={busy || id == null} onClick={onExplode} title="Blow it into chunks at the playhead. They fly, fall and bump into things">
         💥 Explode
       </button>
@@ -118,6 +135,7 @@ export function SliceSection({ id, onSeparate }) {
   const [part, setPart] = useSetting('part')
   const [strength, setStrength] = useSetting('strength')
   const [effects, setEffects] = useSetting('effects')
+  const [limp, setLimp] = useSetting('limp')
   const message = useSaid('slice', id)
   const [busy, setBusy] = useState(false)
   const full = slices.length >= MAX_SLICES
@@ -135,7 +153,7 @@ export function SliceSection({ id, onSeparate }) {
     say('slice', id, 'Slicing…')
     await new Promise((r) => setTimeout(r, 30)) // let the message show
     try {
-      const done = await sliceItem(id, worldSlices(id), { mode: after, push: part, strength, effects, seed: 1 + Math.floor(Math.random() * 9000) })
+      const done = await sliceItem(id, worldSlices(id), { mode: after, push: part, strength, effects, limp, seed: 1 + Math.floor(Math.random() * 9000) })
       say('slice', done.ok && after === 'separate' ? done.id : id, done.message) // the original's panel is gone with it
     } catch (err) {
       say('slice', id, `Could not slice it: ${err?.message || err}`)
@@ -193,6 +211,7 @@ export function SliceSection({ id, onSeparate }) {
           </label>
         </>
       )}
+      {after !== 'separate' && <LimpToggle id={id} value={limp} onChange={setLimp} />}
       <button className="btn secondary" disabled={busy || id == null || !slices.length} onClick={onSlice} title={slices.length ? 'Slice it at the playhead' : 'Add a slice first'}>
         🔪 Slice
       </button>

@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach } from 'vitest'
 import { render, screen, fireEvent, act } from '@testing-library/react'
 import * as THREE from 'three'
 import { useStore } from '../store.js'
-import { addObject, getObjectRootById, initObjects, setObjectTransform } from '../three/objects.js'
+import { addObject, copyObject, getObjectRootById, initObjects, pasteObject, setObjectTransform } from '../three/objects.js'
 import { removeObjectById } from '../three/scene.js'
 import { collectSoup, flatTriangles } from '../three/fracture.js'
 import { sliceSoup } from '../three/slicing.js'
@@ -129,6 +129,7 @@ describe('choosing slices', () => {
     render(<SliceSection id={meta.id} />)
     const go = screen.getByRole('button', { name: /🔪 Slice/ })
     expect(go.disabled).toBe(true)
+    expect(screen.queryByLabelText(/Limp pieces/)).toBeNull() // a crate has no joints
     fireEvent.click(screen.getByRole('button', { name: '+ Level' }))
     fireEvent.click(screen.getByRole('button', { name: '+ Upright' }))
     expect(getSlices(meta.id)).toHaveLength(2)
@@ -144,6 +145,34 @@ describe('choosing slices', () => {
     expect(screen.queryByLabelText('Strength')).toBeNull()
     act(() => clearSlices(meta.id))
     expect(go.disabled).toBe(true)
+  })
+
+  it('offers limp pieces for a character with bones, except when nothing will move', () => {
+    useStore.setState({ sceneObjects: [{ id: 'c9', name: 'Ann', isCharacter: true }], activeCharacterId: 'c9', modelInfo: { bones: [{ name: 'a' }, { name: 'b' }] } })
+    render(<SliceSection id="c9" />)
+    fireEvent.click(screen.getByRole('button', { name: 'Fall apart' }))
+    const box = screen.getByLabelText(/Limp pieces/)
+    expect(box.checked).toBe(true)
+    fireEvent.click(box)
+    expect(box.checked).toBe(false)
+    fireEvent.click(box)
+    fireEvent.click(screen.getByRole('button', { name: 'Separate objects' }))
+    expect(screen.queryByLabelText(/Limp pieces/)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Fall apart' }))
+    useStore.setState({ sceneObjects: [], activeCharacterId: null, modelInfo: null })
+  })
+
+  it('a copy of something with bones follows its own bones', () => {
+    const bone = new THREE.Bone()
+    const mesh = new THREE.SkinnedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial())
+    const root = new THREE.Group()
+    root.add(bone, mesh)
+    mesh.bind(new THREE.Skeleton([bone]))
+    const item = addObject({ root, meshes: [mesh] }, 'Limb', 'glb', new File(['x'], 'l.glb'))
+    copyObject(item.id)
+    const copy = getObjectRootById(pasteObject().id)
+    expect(copy.children[1].skeleton.bones[0]).toBe(copy.children[0])
+    expect(mesh.skeleton.bones[0]).toBe(bone)
   })
 
   it('says so when a slice misses, and leaves the object alone', async () => {

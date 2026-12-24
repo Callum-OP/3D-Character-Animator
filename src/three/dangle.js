@@ -583,13 +583,29 @@ function projectTipLength(node) {
 // per rendered frame, after the animation mixer has updated bone poses and
 // before rendering.
 export function stepDangleLive(dt) {
-  if (!runtimes.size) return
+  if (runtimes.size) stepRuntimes(runtimes.values(), dt)
+}
+
+// Run chains on a model that is not in the scene, for baking: run(step) poses the model and calls step(dt) for each frame.
+export function bakeDangle(model, chains, run) {
+  const id = 'bake'
+  setDangleConfig(id, model, true, chains)
+  const rt = runtimes.get(id)
+  runtimes.delete(id) // the live clock must not touch it
+  try {
+    run((dt) => stepRuntimes([rt], dt))
+  } finally {
+    for (const col of Object.values(rt?.cols || {})) col.proxy?.dispose()
+  }
+}
+
+function stepRuntimes(list, dt) {
   const clampedDt = Math.min(dt || 1 / 60, MAX_DT)
   const subDt = clampedDt / SUBSTEPS
   applyWind(_wind)
   let touched = false
 
-  for (const rt of runtimes.values()) {
+  for (const rt of list) {
     if (!rt.enabled || !rt.chains.size) continue
     rt.frame = (rt.frame || 0) + 1
     let needsMeshCollision = false

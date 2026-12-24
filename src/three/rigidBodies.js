@@ -16,6 +16,7 @@ const BOUNCE = 0.22
 const FRICTION = 0.6
 const SETTLE_TIME = 0.35
 const MAX_SPEED = 60
+const JOINT_DRAG = 4 // how fast a limp joint stops swinging, a second
 
 // --- the world's triangles, in a tree so that a short line only meets the few near it ------------------------------
 
@@ -299,7 +300,9 @@ const speedOf = (b) => Math.hypot(b.v[0], b.v[1], b.v[2]) + Math.hypot(b.w[0], b
 //   maxDuration  seconds
 //   seams        [{ a, b, n, at }]: bodies a and b start with their flat cut faces together, a on the side n points to.
 //                They rest and slide on that face until they have come apart; their boxes would overlap there.
-export function simulateRigidBodies(bodies, { world = null, groundY = 0, scale = 1, fps = 30, maxDuration = 6, seams = [] } = {}) {
+//   joints       [{ a, b, at, limit }]: bodies a and b hang together at the point `at`, like a shoulder. limit(qa, qb), given
+//                how they are turned, says how b has to turn to be allowed ([x,y,z], axis times angle), or null
+export function simulateRigidBodies(bodies, { world = null, groundY = 0, scale = 1, fps = 30, maxDuration = 6, seams = [], joints = [] } = {}) {
   const tree = buildTriangleTree(world)
   const all = bodies.map(live)
   const gravity = 9.8 * scale
@@ -320,6 +323,23 @@ export function simulateRigidBodies(bodies, { world = null, groundY = 0, scale =
   })
   const apart = new Uint8Array(all.length * all.length) // pairs that may collide: once they have been clear of each other
   const contacts = []
+
+  // Bodies that hang together come to rest, and wake, together.
+  const island = all.map((b) => [b])
+  const jointed = new Set() // pairs that never bump into each other
+  const hinges = joints.map(({ a, b, at, limit }) => {
+    jointed.add(Math.min(a, b) * all.length + Math.max(a, b))
+    if (island[a] !== island[b]) {
+      const from = island[b]
+      for (const body of from) island[a].push(body)
+      for (const body of from) island[all.indexOf(body)] = island[a]
+    }
+    const local = (o) => { const d = [0, 1, 2].map((i) => at[i] - o.x[i]); return [0, 1, 2].map((i) => o.R[i] * d[0] + o.R[3 + i] * d[1] + o.R[6 + i] * d[2]) }
+    return { a: all[a], b: all[b], la: local(all[a]), lb: local(all[b]), limit }
+  })
+  all.forEach((b, i) => { b.mates = island[i]; b.linked = island[i].length > 1 })
+  const wake = (b) => { for (const mate of b.mates) { mate.asleep = false; mate.still = 0 } }
+  const iterations = joints.length ? ITERATIONS + 6 : ITERATIONS
 
   // A seam as two planes, one riding on each body, for the points of the other.
   const seamOf = new Map()
@@ -398,6 +418,7 @@ export function simulateRigidBodies(bodies, { world = null, groundY = 0, scale =
         const b = all[j]
         if (a.asleep && b.asleep) continue
         const pair = k * all.length + j
+        if (jointed.has(pair)) continue
         const reach = a.radius + b.radius
         const near = (a.x[0] - b.x[0]) ** 2 + (a.x[1] - b.x[1]) ** 2 + (a.x[2] - b.x[2]) ** 2 < reach * reach
         if (!near) { apart[pair] = 1; continue }
@@ -406,8 +427,8 @@ export function simulateRigidBodies(bodies, { world = null, groundY = 0, scale =
         if (!apart[pair] && deepest <= Math.min(a.radius, b.radius) * 0.06) apart[pair] = 1
         if (!apart[pair]) seamOf.get(pair)?.forEach(pointsOnFace)
         if (contacts.length > from) { // a moving one wakes one that lies still
-          if (a.asleep && speedOf(b) > 0.35 * scale) { a.asleep = false; a.still = 0 }
-          if (b.asleep && speedOf(a) > 0.35 * scale) { b.asleep = false; b.still = 0 }
+          if (a.asleep && speedOf(b) > 0.35 * scale) wake(a)
+          if (b.asleep && speedOf(a) > 0.35 * scale) wake(b)
         }
       }
     }
@@ -426,7 +447,9 @@ export function simulateRigidBodies(bodies, { world = null, groundY = 0, scale =
       const vn = rel[0] * c.nx + rel[1] * c.ny + rel[2] * c.nz
       c.bounce = vn < -0.8 * scale ? -vn * BOUNCE : 0
     }
-    for (let it = 0; it < ITERATIONS; it++) {
+    const rows = hinges.length ? hingeRows(hinges) : []
+    for (let it = 0; it < iterations; it++) {
+      for (const r of rows) solveRow(r)
       for (const c of contacts) {
         if (!c.mass) continue
         relative(c)
@@ -469,7 +492,8 @@ export function simulateRigidBodies(bodies, { world = null, groundY = 0, scale =
       const speed = Math.hypot(...b.v)
       if (speed > MAX_SPEED * scale) for (let a = 0; a < 3; a++) b.v[a] *= (MAX_SPEED * scale) / speed
       const drag = 1 - 0.05 * STEP
-      const turnDrag = 1 - (touching.has(b) ? 1.6 : 0.15) * STEP
+      // Limp things are full of small tugs: the longer they lie, the more they are held still.
+      const turnDrag = 1 - (touching.has(b) ? (b.linked ? 3 + Math.min(step * STEP, 6) : 1.6) : 0.15) * STEP
       const from = [...b.x]
       const up = lift.get(b)
       for (let a = 0; a < 3; a++) {
@@ -487,10 +511,17 @@ export function simulateRigidBodies(bodies, { world = null, groundY = 0, scale =
       }
       turn(b)
       place(b)
-      const quiet = touching.has(b) && Math.hypot(...b.v) < 0.07 * scale && Math.hypot(...b.w) < 0.25
+      const quiet = b.linked
+        ? Math.hypot(...b.v) < 0.16 * scale && Math.hypot(...b.w) < 1.2
+        : touching.has(b) && Math.hypot(...b.v) < 0.07 * scale && Math.hypot(...b.w) < 0.25
       b.still = quiet ? b.still + STEP : 0
-      if (b.still >= SETTLE_TIME) { b.asleep = true; b.v.fill(0); b.w.fill(0) } else awake++
     }
+    for (const b of all) {
+      if (b.asleep) continue
+      if (b.mates.every((mate) => mate.asleep || mate.still >= SETTLE_TIME)) b.asleep = true
+      else awake++
+    }
+    for (const b of all) if (b.asleep) { b.v.fill(0); b.w.fill(0) }
 
     const time = (step + 1) * STEP
     if (time + 1e-9 >= nextFrame / rate) {
@@ -515,6 +546,65 @@ export function simulateRigidBodies(bodies, { world = null, groundY = 0, scale =
     if (!awake && nextFrame - 1 === Math.ceil(time * rate - 1e-6)) break
   }
   return { fps: rate, frames, duration: frames / rate, tracks }
+}
+
+// --- joints ---------------------------------------------------------------------------------------------------------
+
+// This step's equations: three to hold the two ends together, one to bring a joint bent too far back.
+function hingeRows(hinges) {
+  const rows = []
+  for (const { a, b, la, lb, limit } of hinges) {
+    if (a.asleep && b.asleep) continue
+    const arm = (o, l) => [0, 1, 2].map((i) => o.R[i * 3] * l[0] + o.R[i * 3 + 1] * l[1] + o.R[i * 3 + 2] * l[2])
+    const ra = arm(a, la)
+    const rb = arm(b, lb)
+    // Flesh resists turning.
+    const d = [0, 1, 2].map((i) => a.w[i] - b.w[i])
+    const turning = Math.hypot(...d)
+    if (turning > 1e-6) {
+      const n = d.map((v) => v / turning)
+      twist(a, b, n, (-turning * JOINT_DRAG * STEP) / (turnGive(a, n) + turnGive(b, n)))
+    }
+    for (let i = 0; i < 3; i++) {
+      const n = [i === 0 ? 1 : 0, i === 1 ? 1 : 0, i === 2 ? 1 : 0]
+      const gap = a.x[i] + ra[i] - b.x[i] - rb[i]
+      const k = (a.asleep ? 0 : give(a, ...ra, ...n)) + (b.asleep ? 0 : give(b, ...rb, ...n))
+      rows.push({
+        a, b, movesA: !a.asleep, movesB: !b.asleep, ax: ra[0], ay: ra[1], az: ra[2], bx: rb[0], by: rb[1], bz: rb[2],
+        n, mass: k > 0 ? 1 / k : 0, want: (-gap * 0.2) / STEP,
+      })
+    }
+    const over = limit?.(a.q, b.q)
+    const angle = over ? Math.hypot(...over) : 0
+    if (angle > 1e-3) {
+      const n = over.map((v) => v / angle)
+      const k = turnGive(a, n) + turnGive(b, n)
+      if (k > 0) rows.push({ a, b, n, turn: true, mass: 1 / k, want: Math.min((angle * 0.1) / STEP, 5), push: 0 })
+    }
+  }
+  return rows
+}
+
+function solveRow(r) {
+  if (r.turn) {
+    const speed = [0, 1, 2].reduce((s, i) => s + (r.b.w[i] - r.a.w[i]) * r.n[i], 0)
+    const before = r.push
+    r.push = Math.max(0, before + (r.want - speed) * r.mass) // it may turn back faster, never be held
+    twist(r.a, r.b, r.n, before - r.push)
+    return
+  }
+  relative(r)
+  const p = (r.want - rel[0] * r.n[0] - rel[1] * r.n[1] - rel[2] * r.n[2]) * r.mass
+  apply(r, r.n[0] * p, r.n[1] * p, r.n[2] * p)
+}
+
+const turned = (b, n) => { const J = b.J; return [0, 1, 2].map((i) => J[i * 3] * n[0] + J[i * 3 + 1] * n[1] + J[i * 3 + 2] * n[2]) }
+const turnGive = (b, n) => { if (b.asleep) return 0; const t = turned(b, n); return t[0] * n[0] + t[1] * n[1] + t[2] * n[2] }
+// Turn a by p about n, and b the other way.
+function twist(a, b, n, p) {
+  if (!Number.isFinite(p)) return
+  if (!a.asleep) { const t = turned(a, n); for (let i = 0; i < 3; i++) a.w[i] += t[i] * p }
+  if (!b.asleep) { const t = turned(b, n); for (let i = 0; i < 3; i++) b.w[i] -= t[i] * p }
 }
 
 const rel = [0, 0, 0]

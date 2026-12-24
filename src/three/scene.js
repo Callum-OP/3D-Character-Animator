@@ -1099,14 +1099,10 @@ function renderOnce({ cameraOnly = false, mayWait = false } = {}) {
   if (camera === state.camera) updateFreeCameraClipping()
   // One clock for the pieces of an explosion and the effects around them, so they always agree.
   const particleEntries = getParticleEntries()
-  const debrisEntries = getDebrisEntries()
-  const moment = particleEntries.length || debrisEntries.length
+  const moment = particleEntries.length || getDebrisEntries().length
     ? particleClock(useStore.getState(), { globalRunning: globalClock, exact: state.capturingFrames })
     : null
-  updateDebris(debrisEntries, moment?.time || 0, {
-    rootOfObject: getObjectRootByAnimationKey,
-    rootOfCharacter: (id) => state.characters.get(id)?.root,
-  })
+  showDebrisAt(moment)
   setBoneDotsInSight(state.currentModel?.root?.visible !== false && !isBlastHidden(state.currentModel?.root))
   updateParticles(particleEntries, {
     moment,
@@ -1165,6 +1161,13 @@ export function setViewOverlay(fn) {
 // What the person is looking through, and the canvas it is drawn on.
 export function getViewport() {
   return { camera: state.viewCamera || state.camera, canvas: state.renderer?.domElement }
+}
+
+function showDebrisAt(moment) {
+  updateDebris(getDebrisEntries(), moment?.time || 0, {
+    rootOfObject: getObjectRootByAnimationKey,
+    rootOfCharacter: (id) => state.characters.get(id)?.root,
+  })
 }
 
 // The free view ("main camera") travels with the active character while the timeline moves, if that is switched on.
@@ -1501,6 +1504,7 @@ export function setContinuousRender(on, reason = 'anim') {
         advanceGlobalClock(animationDelta)
         stepClothLive(animationDelta) // step any LIVE cloth sims, following the current pose
         stepDangleLive(animationDelta) // swing any dangle (hair/accessory) bones under gravity
+        if (getDebrisEntries().length) showDebrisAt(particleClock(useStore.getState(), { globalRunning: globalClock })) // the cloth on the pieces follows them
         stepSoftCloth(animationDelta) // soft cloth / swing zones on parts (after every pose change above)
         updateCamTransition(animationDelta) // glide any in-progress camera cut
         resyncObjectGizmo() // keep a character's model gizmo attached to its moving animated root

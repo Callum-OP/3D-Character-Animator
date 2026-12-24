@@ -12,8 +12,9 @@ import { sampleSurface } from './rigidBodies.js'
 
 // The triangles of some meshes exactly as they look now (pose and shape keys applied), in world space.
 //   lookOf(mesh) -> { geometry?, material? } to use instead of the mesh's own
-export function collectSoup(meshes, lookOf = null) {
-  const soup = { pos: [], nrm: [], uv: [], col: [], tris: [], materials: [], colored: false }
+//   apart: keep the materials of different meshes apart, so every triangle can be traced to its mesh (soup.madeOf)
+export function collectSoup(meshes, lookOf = null, { apart = false } = {}) {
+  const soup = { pos: [], nrm: [], uv: [], col: [], tris: [], materials: [], madeOf: [], sources: [], colored: false }
   const p = new THREE.Vector3()
   const q = new THREE.Vector3()
   const normalMatrix = new THREE.Matrix3()
@@ -30,6 +31,8 @@ export function collectSoup(meshes, lookOf = null) {
     const own = geometry === mesh.geometry // a rewritten geometry has the same corners only when the mesh is a plain one
     normalMatrix.getNormalMatrix(mesh.matrixWorld)
     const base = soup.pos.length / 3
+    const firstSlot = apart ? soup.materials.length : 0
+    soup.sources.push({ mesh, count: position.count, own })
     for (let i = 0; i < position.count; i++) {
       if (own) mesh.getVertexPosition(i, p)
       else p.fromBufferAttribute(position, i)
@@ -56,8 +59,8 @@ export function collectSoup(meshes, lookOf = null) {
     const groups = Array.isArray(material) && geometry.groups.length ? geometry.groups : [{ start: 0, count, materialIndex: 0 }]
     for (const group of groups) {
       const mat = list[group.materialIndex] || list[0]
-      let m = soup.materials.indexOf(mat)
-      if (m < 0) m = soup.materials.push(mat) - 1
+      let m = soup.materials.indexOf(mat, firstSlot)
+      if (m < 0) { m = soup.materials.push(mat) - 1; soup.madeOf[m] = mesh }
       const end = Math.min(count, group.start + group.count)
       for (let i = group.start; i + 2 < end; i += 3) {
         const a = base + (index ? index.getX(i) : i)
@@ -156,7 +159,7 @@ function spread(samples, count, random) {
 }
 
 // Keep what lies on the near side of the plane n.x = at, and fill the hole.
-// soup.onCorner(a, b, onPlane), if set, is told of every corner made: between a and b, or a copy (a = b).
+// soup.onCorner(a, b, onPlane, t), if set, is told of every corner made: t of the way from a to b, or a copy (a = b).
 export function cut(soup, tris, n, at, size) {
   const { pos, nrm, uv, col } = soup
   const side = (v) => n[0] * pos[v * 3] + n[1] * pos[v * 3 + 1] + n[2] * pos[v * 3 + 2] - at
@@ -177,7 +180,7 @@ export function cut(soup, tris, n, at, size) {
     const x = [0, 1, 2].map((k) => nrm[inside * 3 + k] + (nrm[outside * 3 + k] - nrm[inside * 3 + k]) * t)
     const len = Math.hypot(...x) || 1
     nrm.push(x[0] / len, x[1] / len, x[2] / len)
-    soup.onCorner?.(inside, outside, true)
+    soup.onCorner?.(inside, outside, true, t)
     made.set(key, v)
     return v
   }
@@ -349,7 +352,8 @@ function separate(soup, tris, size) {
   return groups.map((g) => g.tris)
 }
 
-// One chunk as geometry, a list of { geometry, material }, with `center` as its origin.
+// One chunk as geometry, with `center` as its origin: a list of { geometry, material, source, corners }, where source is
+// the mesh it came from (see `apart`) and corners the soup's corner behind every vertex.
 export function chunkGeometries(soup, tris, center) {
   const byMaterial = new Map()
   for (let i = 0; i < tris.length; i += 4) {
@@ -377,6 +381,6 @@ export function chunkGeometries(soup, tris, center) {
     geometry.setAttribute('uv', new THREE.Float32BufferAttribute(g.uv, 2))
     if (soup.colored && soup.materials[m]?.vertexColors) geometry.setAttribute('color', new THREE.Float32BufferAttribute(g.col, 3))
     geometry.setIndex(g.index)
-    return { geometry, material: soup.materials[m] }
+    return { geometry, material: soup.materials[m], source: soup.madeOf[m], corners: [...g.map.keys()] }
   })
 }

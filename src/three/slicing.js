@@ -116,7 +116,9 @@ export function sliceSoup(soup, slices) {
   soup.tag = new Array(soup.pos.length / 3).fill('')
   let now = ''
   // Told by cut() about every corner it makes, between corners a and b (or a copy: a = b).
-  soup.onCorner = (a, b, onPlane) => {
+  const others = soup.onCorner
+  soup.onCorner = (a, b, onPlane, t) => {
+    others?.(a, b, onPlane, t)
     shells.push(shells[a])
     const both = soup.tag[a] === soup.tag[b] ? soup.tag[a] : tagsOf(soup.tag[a]).filter((t) => tagsOf(soup.tag[b]).includes(t)).map((t) => `${t},`).join('')
     soup.tag.push(onPlane ? `${both}${now},` : both)
@@ -135,7 +137,7 @@ export function sliceSoup(soup, slices) {
     for (const t of high) tris.push(t)
     return { ...slice, at }
   })
-  delete soup.onCorner
+  soup.onCorner = others
   const pieces = gather(soup, partsOf(soup, tris, size, shells), planes, missed, size)
   return { pieces, missed }
 }

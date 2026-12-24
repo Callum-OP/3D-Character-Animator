@@ -2,7 +2,7 @@ import * as THREE from 'three'
 import { useStore } from '../store.js'
 import { getObjectRootById, getObjectMeshesById, setObjectTransform } from './objects.js'
 import {
-  addObjectFile, addParticleEffect, applyModelMaterials, getCharacterModels, getGroundY, getPartExportLook, getSceneMoment, getViewportCameraData,
+  addObjectFile, addParticleEffect, applyModelMaterials, getCharacterModels, getGroundY, getPartExportLook, getSceneMoment, refreshSoftCloth, getViewportCameraData,
   recordObjectsAdded, removeObjectById, setObjectDebrisById, setObjectStyleById,
 } from './scene.js'
 import { recordDiscreteKeyframeEdit } from './keyframeHistory.js'
@@ -11,6 +11,7 @@ import { isBlastHidden } from './debris.js'
 import { makeBody, seededRandom, simulateRigidBodies, thinKeys } from './rigidBodies.js'
 import { chunkGeometries, collectSoup, flatTriangles, fractureSoup } from './fracture.js'
 import { sliceSoup } from './slicing.js'
+import { finishLimp, limpBodies, rigSoup } from './limpBodies.js'
 import { withExportSafeMaterials } from './materialUserData.js'
 import { safeFileStem } from './extractParts.js'
 
@@ -167,8 +168,12 @@ export function ragdollObjects(ids, { push = 0.5, direction = 'right' } = {}) {
   }
 }
 
-// The item as one loose shape at the playhead, ready to be broken up: { item, time, soup } or { error }.
-function takeApart(id, { own = false } = {}) {
+// The settings kept per character: the active one's are in the store itself.
+const settingsOf = (id) => { const s = useStore.getState(); return id === s.activeCharacterId ? s : s.characters?.[id] || {} }
+
+// The item as one loose shape at the playhead, ready to be broken up: { item, time, soup, model, chains } or { error }.
+// limp: with its skeleton, if it has one (model is null otherwise).
+function takeApart(id, { own = false, limp = false } = {}) {
   const item = useStore.getState().sceneObjects.find((o) => String(o.id) === String(id))
   if (!item || (!item.isCharacter && item.kind !== 'model')) return { error: 'Select a character or a 3D object first.' }
   pauseAll()
@@ -176,10 +181,18 @@ function takeApart(id, { own = false } = {}) {
   const root = getObjectRootById(item.id)
   if (isBlastHidden(root)) return { error: 'It is already in pieces at this point. Move the playhead to before that.' }
   root.updateWorldMatrix(true, true)
-  const soup = collectSoup(meshesOfItem(item.id, { own: own && !item.isCharacter }), getPartExportLook)
+  const body = limp && item.isCharacter && getCharacterModels().find((c) => c.id === item.id)?.model
+  const model = body?.bones?.length > 1 ? body : null
+  const soup = collectSoup(meshesOfItem(item.id, { own: own && !item.isCharacter }), getPartExportLook, { apart: !!model })
   if (!soup.tris.length) return { error: 'Nothing of it can be seen at this moment.' }
   if (soup.tris.length / 4 > MAX_TRIANGLES) return { error: 'It is too detailed to break up. Reduce its triangles first.' }
-  return { item, time, soup }
+  const mine = model ? settingsOf(item.id) : {}
+  if (model) {
+    rigSoup(soup, model, {
+      zonesOf: (mesh) => (mine.softClothEnabled === false ? [] : (mine.meshOverrides?.[mesh.uuid]?.softZones || []).filter((z) => z && z.enabled !== false)),
+    })
+  }
+  return { item, time, soup, model, chains: mine.dangleEnabled === false ? [] : mine.dangleChains || [] }
 }
 
 function measure(soup, tris) {
@@ -189,9 +202,27 @@ function measure(soup, tris) {
 }
 
 // Add chunks to the scene as one new object standing at `foot`: one node per chunk, its middle as its origin.
-async function addChunks(item, name, soup, chunks, centers, foot) {
-  const group = new THREE.Group()
-  group.name = name
+function addChunks(item, name, soup, chunks, centers, foot) {
+  return addBuilt(item, name, foot, (materialFor) => {
+    const group = new THREE.Group()
+    group.name = name
+    chunks.forEach((tris, i) => {
+      const node = new THREE.Group()
+      node.name = `chunk_${i}`
+      node.position.set(...centers[i]).sub(foot)
+      chunkGeometries(soup, tris, centers[i]).forEach(({ geometry, material }, k) => {
+        const mesh = new THREE.Mesh(geometry, materialFor(material))
+        mesh.name = `Piece ${i + 1}${k ? ` ${k + 1}` : ''}`
+        node.add(mesh)
+      })
+      group.add(node)
+    })
+    return group
+  })
+}
+
+// Write what build(materialFor) makes to a file and load that as a new object, so it is saved and copied like any other.
+async function addBuilt(item, name, foot, build) {
   const doubled = new Map() // cut open, a thin shell can be seen from inside
   const materialFor = (m) => {
     if (!doubled.has(m)) {
@@ -201,17 +232,7 @@ async function addChunks(item, name, soup, chunks, centers, foot) {
     }
     return doubled.get(m)
   }
-  chunks.forEach((tris, i) => {
-    const node = new THREE.Group()
-    node.name = `chunk_${i}`
-    node.position.set(...centers[i]).sub(foot)
-    chunkGeometries(soup, tris, centers[i]).forEach(({ geometry, material }, k) => {
-      const mesh = new THREE.Mesh(geometry, materialFor(material))
-      mesh.name = `Piece ${i + 1}${k ? ` ${k + 1}` : ''}`
-      node.add(mesh)
-    })
-    group.add(node)
-  })
+  const group = build(materialFor)
   let meta
   try {
     const { GLTFExporter } = await import('three/examples/jsm/exporters/GLTFExporter.js')
@@ -245,16 +266,23 @@ function blast(bodies, { box, size, reach }, power, scale, random) {
 }
 
 // Let the bodies go, and put the result in the scene: the pieces take the item's place from this moment on.
-async function setLoose({ item, time, soup }, { name, chunks, bodies, seams, effects, seed }) {
+//   limp   from limpBodies(): the pieces' bodies are jointed, and `bodies` is all of them
+async function setLoose({ item, time, soup, chains }, { name, chunks, bodies, seams, limp = null, effects, seed }) {
   const shape = measure(soup)
   const mine = new Set([getObjectRootById(item.id)])
   const world = trianglesOf(visibleParts().filter((p) => !isUnder(p.mesh, mine)).map((p) => p.mesh))
-  const run = simulateRigidBodies(bodies, { world, groundY: getGroundY(), scale: worldScale(), fps: 30, maxDuration: 7, seams })
+  const run = simulateRigidBodies(bodies, { world, groundY: getGroundY(), scale: worldScale(), fps: 30, maxDuration: 7, seams, joints: limp?.joints })
   const keep = selectionNow()
   const { foot } = shape
-  const meta = await addChunks(item, name, soup, chunks, bodies.map((b) => b.center), foot)
+  let soft = null
+  const meta = limp
+    ? await addBuilt(item, name, foot, (materialFor) => {
+      soft = finishLimp(soup, limp, run, foot, { chains, materialFor, name })
+      return soft.group
+    })
+    : await addChunks(item, name, soup, chunks, bodies.map((b) => b.center), foot)
   const added = [meta.id]
-  let end = time + run.duration
+  let end = time + (soft ? soft.frames / soft.fps : run.duration)
   if (effects) {
     const fire = addParticleEffect({ preset: 'explosion', start: time, quiet: true, seed: 1 + (seed % 9000) }, { name: `${item.name} explosion`, recordHistory: false })
     const middle = shape.box.getCenter(new THREE.Vector3())
@@ -265,7 +293,7 @@ async function setLoose({ item, time, soup }, { name, chunks, bodies, seams, eff
   const tidy = (v) => Math.round(v * 1e4) / 1e4
   setObjectDebrisById(meta.id, {
     start: time, fps: run.fps, end,
-    tracks: run.tracks.map(({ p, q }, i) => {
+    tracks: soft ? soft.tracks.map(({ p, q }) => ({ p: p.map(tidy), q: q.map(tidy) })) : run.tracks.map(({ p, q }, i) => {
       const back = new THREE.Quaternion(...bodies[i].quaternion).invert() // a body's box may have started turned; its piece did not
       const turns = []
       for (let f = 0; f < q.length; f += 4) turns.push(...new THREE.Quaternion().fromArray(q, f).multiply(back).toArray())
@@ -273,6 +301,7 @@ async function setLoose({ item, time, soup }, { name, chunks, bodies, seams, eff
     }),
     hides: item.isCharacter ? { characters: [item.id] } : { objects: [item.animationKey] },
   })
+  if (soft?.zones.size) dress(meta.id, soft.zones)
   recordObjectsAdded(added)
   useStore.setState(keep) // stay on the thing that broke, so another go is one Undo away
   applyModelMaterials()
@@ -280,9 +309,35 @@ async function setLoose({ item, time, soup }, { name, chunks, bodies, seams, eff
   return meta
 }
 
+// Put soft cloth areas on an object's parts, by part name.
+function dress(id, zones) {
+  const patch = {}
+  for (const mesh of getObjectMeshesById(id)) if (zones.has(mesh.name)) patch[mesh.uuid] = { softZones: zones.get(mesh.name) }
+  useStore.setState((s) => ({ meshOverrides: { ...s.meshOverrides, ...Object.fromEntries(Object.entries(patch).map(([k, v]) => [k, { ...s.meshOverrides[k], ...v }])) } }))
+  refreshSoftCloth()
+}
+
+// Give jointed bodies the motion worked out for their piece as a whole. A limp piece also starts to topple a little, or
+// a pair of legs would stand there on its own.
+function setInMotion(limp, wholes, { foot, size }, scale) {
+  const lean = pushDirection('toward')
+  limp.groups.forEach(({ own }, i) => {
+    const v = new THREE.Vector3(...wholes[i].velocity)
+    const w = new THREE.Vector3(...wholes[i].spin)
+    const middle = new THREE.Vector3(...wholes[i].center)
+    for (const k of own.values()) {
+      const at = new THREE.Vector3(...limp.bodies[k].center)
+      const tip = 0.35 * scale * ((at.y - foot.y) / Math.max(size.y, 1e-6))
+      limp.bodies[k].velocity = w.clone().cross(at.sub(middle)).add(v).addScaledVector(lean, tip).toArray()
+      limp.bodies[k].spin = w.toArray()
+    }
+  })
+}
+
 // Blow a character or an object to pieces at the playhead.
-export async function explodeItem(id, { pieces = 20, strength = 5, effects = true, seed = 1 } = {}) {
-  const got = takeApart(id)
+//   limp   a character's pieces keep bending at their joints (see limpBodies.js)
+export async function explodeItem(id, { pieces = 20, strength = 5, effects = true, limp: wantLimp = false, seed = 1 } = {}) {
+  const got = takeApart(id, { limp: wantLimp })
   if (got.error) return { ok: false, message: got.error }
   const { item, time, soup } = got
   const count = Math.round(THREE.MathUtils.clamp(pieces, ...EXPLODE_LIMITS.pieces))
@@ -294,7 +349,9 @@ export async function explodeItem(id, { pieces = 20, strength = 5, effects = tru
   blast(bodies, shape, power, worldScale(), random)
   let meta
   try {
-    meta = await setLoose(got, { name: `${item.name} pieces`, chunks, bodies, effects, seed })
+    const limp = got.model && limpBodies(soup, chunks, got.model, got.chains, { random })
+    if (limp) setInMotion(limp, bodies, shape, worldScale())
+    meta = await setLoose(got, { name: `${item.name} pieces`, chunks, bodies: limp ? limp.bodies : bodies, limp, effects, seed })
   } catch (err) {
     return { ok: false, message: `Could not break it up: ${err?.message || err}` }
   }
@@ -346,7 +403,7 @@ function seamsOf(bodies, pieces, slices) {
         if (!pieces[j].tags.includes(`${k}${tag.endsWith('+') ? '-' : '+'}`)) continue
         const { n, at } = slices[k]
         const gap = Math.abs(n.reduce((sum, x, a) => sum + x * (bodies[i].center[a] - bodies[j].center[a]), 0))
-        if (!best || gap > best.gap) best = { gap, n, at, a: tag.endsWith('+') ? i : j, b: tag.endsWith('+') ? j : i }
+        if (!best || gap > best.gap) best = { gap, k, n, at, a: tag.endsWith('+') ? i : j, b: tag.endsWith('+') ? j : i }
       }
       if (best) seams.push(best)
     }
@@ -358,10 +415,11 @@ function seamsOf(bodies, pieces, slices) {
 //   mode 'fall'      the pieces come apart and drop
 //        'explode'   they are blown apart
 //        'separate'  nothing moves: every piece becomes an object of its own, in place of the original
-export async function sliceItem(id, slices, { mode = 'fall', push = 0.35, strength = 5, effects = true, seed = 1 } = {}) {
+//   limp   a character's pieces keep bending at their joints (not for 'separate')
+export async function sliceItem(id, slices, { mode = 'fall', push = 0.35, strength = 5, effects = true, limp: wantLimp = false, seed = 1 } = {}) {
   if (!slices.length) return { ok: false, message: 'Draw a slice first.' }
   const separate = mode === 'separate'
-  const got = takeApart(id, { own: separate })
+  const got = takeApart(id, { own: separate, limp: wantLimp && !separate })
   if (got.error) return { ok: false, message: got.error }
   const { item, time, soup } = got
   const shape = measure(soup)
@@ -403,7 +461,15 @@ export async function sliceItem(id, slices, { mode = 'fall', push = 0.35, streng
   else partAlong(bodies, pieces, slices, THREE.MathUtils.clamp(push, 0, 1), scale, shape.reach)
   let meta
   try {
-    meta = await setLoose(got, { name: `${item.name} slices`, chunks, bodies, seams: seamsOf(bodies, pieces, slices), effects: boom && effects, seed })
+    let seams = seamsOf(bodies, pieces, slices)
+    const limp = got.model && limpBodies(soup, chunks, got.model, got.chains, { random })
+    if (limp) {
+      setInMotion(limp, bodies, shape, scale)
+      // The cut face belongs to the bodies that were cut.
+      const cutAt = (piece, tag) => [...limp.groups[piece].own.values()].filter((b) => limp.bodies[b].tags.has(tag))
+      seams = seams.flatMap(({ a, b, k, n, at }) => cutAt(a, `${k}+`).flatMap((x) => cutAt(b, `${k}-`).map((y) => ({ a: x, b: y, n, at }))))
+    }
+    meta = await setLoose(got, { name: `${item.name} slices`, chunks, bodies: limp ? limp.bodies : bodies, seams, limp, effects: boom && effects, seed })
   } catch (err) {
     return { ok: false, message: `Could not slice it: ${err?.message || err}` }
   }

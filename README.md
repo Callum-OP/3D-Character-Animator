@@ -147,6 +147,9 @@ mocap retargeting, allows mesh-level edits for accessories and clothing, and add
   cuts through whatever it crosses, so you can take off an arm and leave the body whole. **+ Level** and **+ Upright** add straight
   cuts through the middle, and every slice has a slider to move it. Then the pieces **Fall apart**, **Explode**, or become
   **Separate objects**: real objects in place of the original, with no simulation (a character is hidden, not deleted). Undo reverses it.
+- **Limp pieces (ragdoll)** — a tick box in Slice and Explosion for characters, on to begin with. Each piece keeps its joints, so arms and
+  legs fold and flop as they land instead of falling as stiff lumps. Dangle bones (hair, tails) are worked out as part of the fall;
+  soft cloth and swing areas keep moving on the pieces while playing. The full cloth simulation (Drape) does not run on pieces.
 - **Ragdoll and physics-based motion** — bake a ragdoll-style animation from a
   posed character or motion clip, then reuse it as a generated clip with the same
   timeline and export flow as other animation data.

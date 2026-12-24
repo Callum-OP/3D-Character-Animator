@@ -1059,8 +1059,21 @@ function stripRiders(root) {
   for (const obj of riders) obj.removeFromParent()
 }
 
+// clone() leaves the copy's skinned parts following the ORIGINAL's bones: give them the copied ones.
+function ownSkeletons(source, root) {
+  const copyOf = new Map()
+  const pair = (a, b) => { copyOf.set(a, b); a.children.forEach((child, i) => b.children[i] && pair(child, b.children[i])) }
+  pair(source, root)
+  source.traverse((obj) => {
+    if (!obj.isSkinnedMesh || !obj.skeleton) return
+    const bones = obj.skeleton.bones.map((bone) => copyOf.get(bone) || bone)
+    copyOf.get(obj).bind(new THREE.Skeleton(bones, obj.skeleton.boneInverses.map((m) => m.clone())), obj.bindMatrix.clone())
+  })
+}
+
 function cloneObjectRoot(source, originalMaterials = null) {
   const root = source.clone(true)
+  ownSkeletons(source, root)
   showCopy(root)
   stripRiders(root)
   let meshIndex = 0
