@@ -101,9 +101,10 @@ describe('Save in the Animate panel', () => {
     expect(text).toMatch(/Showing “Wave”/)
     expect(screen.getByRole('button', { name: 'Save as…' })).toBeTruthy()
     // saving to a .3dclip file lives in its own menu
-    fireEvent.click(screen.getByRole('tab', { name: '3D clip files' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Clips' }))
+    fireEvent.click(screen.getByRole('button', { name: '3D clip files' }))
     expect(screen.getByRole('button', { name: 'Open 3D clip…' })).toBeTruthy()
-    expect(within(screen.getByRole('tabpanel', { name: '3D clip files' })).getByRole('button', { name: 'Save' }).disabled).toBe(false)
+    expect(within(screen.getByRole('region', { name: '3D clip files' })).getByRole('button', { name: 'Save' }).disabled).toBe(false)
   })
 })
 

@@ -5,6 +5,7 @@ import EditableValue from './EditableValue.jsx'
 import RetargetEditor from './RetargetEditor.jsx'
 import LockInPlaceSection from './LockInPlaceSection.jsx'
 import MixClipsSection from './MixClipsSection.jsx'
+import ToolGroup from './ToolGroup.jsx'
 import MotionPathControl from './MotionPathControl.jsx'
 import { CharacterSpeed, ObjectSpeed } from './SpeedPanel.jsx'
 import ShapeKeyPicker from './ShapeKeyPicker.jsx'
@@ -980,7 +981,9 @@ export default function AnimationPanel() {
   const [blendCount, setBlendCount] = useState(1) // frames added between each pair of keys by the blend tools
   const [mirrorRegion, setMirrorRegion] = useState('whole')
   const [trimRange, setTrimRange] = useState([0, 0]) // [start, end] seconds
-  const [extrasTab, setExtrasTab] = useState(null) // which of the More tools menus is open (one at a time)
+  const [extrasTab, setExtrasTab] = useState(null) // 'clips' | 'character': which tools tab is open, if any
+  const [extrasGroup, setExtrasGroup] = useState({ clips: null, character: null }) // the group folded out in each (one at a time)
+  const toggleGroup = (tab, id) => setExtrasGroup((cur) => ({ ...cur, [tab]: cur[tab] === id ? null : id }))
   const clipFilesRef = useRef(new Map()) // clip name -> the .3dclip file it was opened from / saved to
   const [saveNaming, setSaveNaming] = useState(null) // { name } while the Save as… name form is open
   const [combineSel, setCombineSel] = useState([]) // checked clip names, in combine order
@@ -1962,6 +1965,8 @@ export default function AnimationPanel() {
     setTrimTarget(clipName)
     setTrimRange([0, st().duration || 0])
     setTrimOpen(true)
+    setExtrasTab('clips') // its controls are in Edit this clip
+    setExtrasGroup((cur) => ({ ...cur, clips: 'edit' }))
   }
 
   function onConfirmTrim() {
@@ -2493,7 +2498,7 @@ export default function AnimationPanel() {
         />
       )}
 
-      {/* More tools — one flat row of menus, one open at a time */}
+      {/* More tools — two tabs, each with a few fold-out groups */}
       {!mapping && (
         <div className="anim-extras">
           {clipBoneWarning && activeClipName && (
@@ -2501,11 +2506,8 @@ export default function AnimationPanel() {
           )}
           <div className="anim-extras-tabs" role="tablist" aria-label="More animation tools">
             {[
-              ['clips', 'Manage clips'],
-              ...(hasBones ? [['mix', 'Mix clips']] : []),
-              ['edit', 'Edit current clip'],
-              ['character', 'Character tools'],
-              ['files', '3D clip files'],
+              ['clips', 'Clips'],
+              ...(hasBones ? [['character', 'Character']] : []),
             ].map(([id, label]) => (
               <button
                 key={id}
@@ -2520,24 +2522,12 @@ export default function AnimationPanel() {
           </div>
 
           {extrasTab === 'clips' && (
-            <div className="anim-extras-body" role="tabpanel" aria-label="Manage clips">
-              <label
-                className="slider-row"
-                style={{ marginTop: 6 }}
-                title="Off: each clip plays only the positions keyed on it, and a clip with none plays as it was made. On: your keyed positions and part/shape-key edits stay on top of whichever clip you pick, new or existing."
-              >
-                <input
-                  type="checkbox"
-                  checked={!!carryKeysAcrossClips}
-                  onChange={(e) => onCarryKeysToggle(e.target.checked)}
-                />
-                <span className="slider-label">Carry keyed positions to other clips</span>
-              </label>
-              <div className="field-label" style={{ marginTop: 10 }}>
+            <div className="anim-extras-body" role="tabpanel" aria-label="Clips">
+              <div className="field-label">
                 Clips on this character ({clipNames.length})
               </div>
               <div className="kf-help">
-                Tick clips in playback order to join them end to end, or press × on a checked clip to delete the checked imported clips. For a smooth change, or two at once, use <b>Mix clips</b>.
+                Click a clip to use it. Tick several to join them end to end, or to delete them together.
               </div>
               <div className="kf-list" style={{ maxHeight: 220 }}>
                 {clipNames.map((name, i) => {
@@ -2597,6 +2587,8 @@ export default function AnimationPanel() {
               <p className="obj-row-hint">Right-click a clip (or press ⋯) to rename, save, trim, mirror or delete it.</p>
               {clipMenu.element}
 
+              {combineSel.length > 0 && (
+                <div className="clip-join">
               <label
                 style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 4, fontSize: 12 }}
                 title="Shift each clip's hip height so its lowest foot sits at the same ground level as the first clip's. Stops the character dipping or popping up at the joins."
@@ -2627,27 +2619,34 @@ export default function AnimationPanel() {
                 >
                   Combine {combineSel.length > 1 ? `(${combineSel.length})` : ''}
                 </button>
-                {combineSel.length > 0 && (
-                  <button className="btn secondary" onClick={() => setCombineSel([])}>
-                    Clear selection
-                  </button>
-                )}
+                <button className="btn secondary" onClick={() => setCombineSel([])}>
+                  Clear selection
+                </button>
               </div>
+                </div>
+              )}
+              <label
+                className="toggle-row"
+                style={{ marginTop: 6, marginBottom: 6 }}
+                title="Off: each clip plays only the positions keyed on it, and a clip with none plays as it was made. On: your keyed positions and part/shape-key edits stay on top of whichever clip you pick, new or existing."
+              >
+                <input
+                  type="checkbox"
+                  checked={!!carryKeysAcrossClips}
+                  onChange={(e) => onCarryKeysToggle(e.target.checked)}
+                />
+                <span>Carry keyed positions to other clips</span>
+              </label>
 
-            </div>
-          )}
-
-          {extrasTab === 'mix' && hasBones && (
-            <div className="anim-extras-body" role="tabpanel" aria-label="Mix clips">
-              <MixClipsSection key={activeCharacterId} clipNames={clipNames} onMix={onMixClips} />
-            </div>
-          )}
-
-          {extrasTab === 'edit' && (
-            <div className="anim-extras-body" role="tabpanel" aria-label="Edit current clip">
+              {hasBones && (
+              <ToolGroup title="Mix two clips" hint="Walk into a run, or wave while walking" open={extrasGroup.clips === 'mix'} onToggle={() => toggleGroup('clips', 'mix')}>
+                <MixClipsSection key={activeCharacterId} clipNames={clipNames} onMix={onMixClips} />
+              </ToolGroup>
+              )}
+              <ToolGroup title="Edit this clip" hint="Trim, mirror, smooth, keep on the ground" open={extrasGroup.clips === 'edit'} onToggle={() => toggleGroup('clips', 'edit')}>
               {source === 'clip' && activeClipName && (
                 <label
-                  className="slider-row"
+                  className="toggle-row"
                   title="Keeps the clip's poses and turning, but removes its built-in horizontal travel so the character stays in place. The original clip is unchanged."
                 >
                   <input
@@ -2655,31 +2654,11 @@ export default function AnimationPanel() {
                     checked={!!removeClipMovement}
                     onChange={(e) => onRemoveClipMovementToggle(e.target.checked)}
                   />
-                  <span className="slider-label">Remove built-in movement (in place)</span>
+                  <span>Remove built-in movement (in place)</span>
                 </label>
               )}
-              {hasBones && (
-                <div className="kf-actions">
-                  <button
-                    className="btn secondary"
-                    onClick={onAddKey}
-                    disabled={!selectedBoneName || playback === 'playing'}
-                    title="Save only the selected joint's rotation at the current frame"
-                  >
-                    Key selected joint
-                  </button>
-                  <button
-                    className="btn secondary"
-                    onClick={onKeyAll}
-                    disabled={playback === 'playing'}
-                    title="Save every joint you've posed at the current frame, without the character's position"
-                  >
-                    Key whole pose
-                  </button>
-                </div>
-              )}
-              <div className="field-label" style={{ marginTop: 10 }}>
-                Edit the selected clip{activeClipName ? ` (${activeClipName})` : ''}
+              <div className="field-label">
+                {activeClipName ? `Editing “${activeClipName}”` : 'Pick a clip in the list first'}
               </div>
               <div className="kf-help">
                 Each button makes a new clip and leaves the original untouched.
@@ -2693,9 +2672,73 @@ export default function AnimationPanel() {
                 >
                   Ground clip
                 </button>
+                <button className="btn secondary" disabled={!activeClipName} onClick={() => onOpenTrim(activeClipName)} title="Keep only part of the clip">
+                  Trim…
+                </button>
               </div>
-              <label className="slider-row" title="How many frames to add between each pair of keys">
-                <span className="slider-label">Extra frames between keys</span>
+              {trimOpen && trimTarget && (
+                <div className="map-editor">
+                  <div className="field-label" style={{ marginTop: 4 }}>
+                    Trim “{trimTarget}”
+                  </div>
+                  <div className="map-hint">
+                    Pick the range to keep — the rest is dropped. Saved as a new clip
+                    named “{trimTarget} (trimmed)”; the original is untouched.
+                  </div>
+                  <label className="slider-row">
+                    <span className="slider-label">Start</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={duration || 0}
+                      step={1 / animFps}
+                      value={trimRange[0]}
+                      onChange={(e) =>
+                        setTrimRange(([, end]) => [Math.min(Number(e.target.value), end), end])
+                      }
+                    />
+                    <EditableValue
+                      value={trimRange[0]}
+                      min={0}
+                      max={duration || 0}
+                      onChange={(v) => setTrimRange(([, end]) => [Math.min(v, end), end])}
+                      format={(v) => v.toFixed(2) + 's'}
+                      label="Trim start (seconds)"
+                    />
+                  </label>
+                  <label className="slider-row">
+                    <span className="slider-label">End</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={duration || 0}
+                      step={1 / animFps}
+                      value={trimRange[1]}
+                      onChange={(e) =>
+                        setTrimRange(([start]) => [start, Math.max(Number(e.target.value), start)])
+                      }
+                    />
+                    <EditableValue
+                      value={trimRange[1]}
+                      min={0}
+                      max={duration || 0}
+                      onChange={(v) => setTrimRange(([start]) => [start, Math.max(v, start)])}
+                      format={(v) => v.toFixed(2) + 's'}
+                      label="Trim end (seconds)"
+                    />
+                  </label>
+                  <div className="kf-actions" style={{ marginTop: 8 }}>
+                    <button className="btn" onClick={onConfirmTrim}>
+                      Create trimmed clip
+                    </button>
+                    <button className="btn secondary" onClick={() => setTrimOpen(false)}>
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
+              <label className="toggle-row" title="How many frames to add between each pair of keys">
+                <span>Extra frames between keys</span>
                 <input
                   type="number"
                   min={1}
@@ -2760,75 +2803,139 @@ export default function AnimationPanel() {
                   Mirror and add to end
                 </button>
               </div>
-
-              {trimOpen && trimTarget && (
-                <div className="map-editor">
-                  <div className="field-label" style={{ marginTop: 4 }}>
-                    Trim “{trimTarget}”
-                  </div>
-                  <div className="map-hint">
-                    Pick the range to keep — the rest is dropped. Saved as a new clip
-                    named “{trimTarget} (trimmed)”; the original is untouched.
-                  </div>
-                  <label className="slider-row">
-                    <span className="slider-label">Start</span>
-                    <input
-                      type="range"
-                      min={0}
-                      max={duration || 0}
-                      step={1 / animFps}
-                      value={trimRange[0]}
-                      onChange={(e) =>
-                        setTrimRange(([, end]) => [Math.min(Number(e.target.value), end), end])
-                      }
-                    />
-                    <EditableValue
-                      value={trimRange[0]}
-                      min={0}
-                      max={duration || 0}
-                      onChange={(v) => setTrimRange(([, end]) => [Math.min(v, end), end])}
-                      format={(v) => v.toFixed(2) + 's'}
-                      label="Trim start (seconds)"
-                    />
-                  </label>
-                  <label className="slider-row">
-                    <span className="slider-label">End</span>
-                    <input
-                      type="range"
-                      min={0}
-                      max={duration || 0}
-                      step={1 / animFps}
-                      value={trimRange[1]}
-                      onChange={(e) =>
-                        setTrimRange(([start]) => [start, Math.max(Number(e.target.value), start)])
-                      }
-                    />
-                    <EditableValue
-                      value={trimRange[1]}
-                      min={0}
-                      max={duration || 0}
-                      onChange={(v) => setTrimRange(([start]) => [start, Math.max(v, start)])}
-                      format={(v) => v.toFixed(2) + 's'}
-                      label="Trim end (seconds)"
-                    />
-                  </label>
-                  <div className="kf-actions" style={{ marginTop: 8 }}>
-                    <button className="btn" onClick={onConfirmTrim}>
-                      Create trimmed clip
-                    </button>
-                    <button className="btn secondary" onClick={() => setTrimOpen(false)}>
-                      Cancel
-                    </button>
-                  </div>
-                </div>
+              </ToolGroup>
+              <ToolGroup title="3D clip files" hint="Save a clip to a file, or open one" open={extrasGroup.clips === 'files'} onToggle={() => toggleGroup('clips', 'files')}>
+              <p className="panel-hint">
+                A <b>.3dclip</b> file holds one animation clip for sharing or backup: its bone movement, the
+                character’s position keys, shape-key (face) and mesh tracks, the ground / in-place settings and the
+                keyframes it was made from, so it opens still editable. BVH only carries bone movement — use{' '}
+                <b>Import BVH…</b> (next to New) for mocap.
+              </p>
+              <div className="field-label">
+                Clip file{fileClip ? `: “${fileClip}”` : ''}
+              </div>
+              <div className="clip-actions-row">
+                <button className="btn" onClick={() => onSaveClipFile({ as: false })} disabled={!fileClip}
+                  title={fileClip && clipFilesRef.current.get(fileClip) ? 'Save back to the file this clip came from' : 'Save this clip to a .3dclip file'}>
+                  Save
+                </button>
+                <button className="btn secondary" onClick={() => onSaveClipFile({ as: true })} disabled={!fileClip}
+                  title="Save a copy to a new .3dclip file">
+                  Save As…
+                </button>
+              </div>
+              {!fileClip && (
+                <div className="kf-help">Pick a clip, or Save your animation as a clip first (at the top), then save it to a file here.</div>
               )}
-
+              <div className="clip-actions-row" style={{ marginTop: 6 }}>
+                <button className="btn secondary" onClick={onOpenClip} title="Open a clip saved earlier (.3dclip)">
+                  Open 3D clip…
+                </button>
+                <button
+                  className="btn secondary"
+                  onClick={onSaveEditToLibrary}
+                  disabled={editing.kind === 'empty' || editing.kind === 'playing'}
+                  title="Keep this animation in the Pose Library (titlebar)"
+                >
+                  Add to Pose Library
+                </button>
+              </div>
+              {recentClips.length > 0 && (
+                <>
+                  <div className="field-label" style={{ marginTop: 10 }}>
+                    Recent Clips ({recentClips.length})
+                  </div>
+                  <div className="kf-list">
+                    {recentClips.map((r) => (
+                      <div
+                        key={r.id}
+                        className="kf-list-row"
+                        title={r.handle ? 'Open this clip' : 'No file handle in this browser — use "Open Clip…"'}
+                      >
+                        <span
+                          className="kf-time"
+                          style={{ cursor: r.handle ? 'pointer' : 'default' }}
+                          onClick={() => r.handle && onOpenRecentClip(r)}
+                        >
+                          {r.name}
+                        </span>
+                        <span className="kf-what" />
+                        <button
+                          className="kf-del"
+                          title="Remove from this list (does not delete the file)"
+                          onClick={(e) => onRemoveRecentClip(r.id, e)}
+                        >
+                          ×
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
+              </ToolGroup>
             </div>
           )}
 
           {extrasTab === 'character' && hasBones && (
-            <div className="anim-extras-body" role="tabpanel" aria-label="Character tools">
+            <div className="anim-extras-body" role="tabpanel" aria-label="Character">
+              <ToolGroup title="Keys and poses" hint="Key one joint or the whole pose" open={extrasGroup.character === 'keys'} onToggle={() => toggleGroup('character', 'keys')}>
+                <div className="kf-actions">
+                  <button
+                    className="btn secondary"
+                    onClick={onAddKey}
+                    disabled={!selectedBoneName || playback === 'playing'}
+                    title="Save only the selected joint's rotation at the current frame"
+                  >
+                    Key selected joint
+                  </button>
+                  <button
+                    className="btn secondary"
+                    onClick={onKeyAll}
+                    disabled={playback === 'playing'}
+                    title="Save every joint you've posed at the current frame, without the character's position"
+                  >
+                    Key whole pose
+                  </button>
+                </div>
+            {source === 'clip' && activeClipName && (
+              <>
+                <button className="btn secondary" style={{ marginTop: 6 }} onClick={onApplyFrameAsPose} title="Freeze the current frame as an editable pose">
+                  Use as pose
+                </button>
+                <label
+                  style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 6, fontSize: 12 }}
+                  title="Also carry over the clip's original forward/side movement as position keyframes when editing."
+                >
+                  <input
+                    type="checkbox"
+                    checked={preserveMotion}
+                    onChange={(e) => setPreserveMotion(e.target.checked)}
+                  />
+                  Keep original movement when editing
+                </label>
+              </>
+            )}
+              </ToolGroup>
+              <ToolGroup title="Lock in place" hint="Hold a hand or foot where it is" open={extrasGroup.character === 'lock'} onToggle={() => toggleGroup('character', 'lock')}>
             <LockInPlaceSection />
+              </ToolGroup>
+              <ToolGroup title="Ragdoll and explode" hint="Fall limply, or burst into pieces" open={extrasGroup.character === 'ragdoll'} onToggle={() => toggleGroup('character', 'ragdoll')}>
+            {!mapping && (
+              <>
+                <button
+                  className="btn secondary"
+                  style={{ marginTop: 8 }}
+                  onClick={onRagdoll}
+                  title="Let the character fall limply to the ground from its current pose — the fall is saved as a clip"
+                >
+                  🤸 Ragdoll to ground
+                </button>
+                {ragdollMsg && <div className="pose-msg">{ragdollMsg}</div>}
+                <ExplodeSection id={activeCharacterId} />
+              </>
+            )}
+              </ToolGroup>
+              <ToolGroup title="Wind and physics" hint="Wind, collisions, reset swinging bones" open={extrasGroup.character === 'physics'} onToggle={() => toggleGroup('character', 'physics')}>
             <section className="wind-controls" aria-label="Character tools">
               <div className="wind-heading">
                 <div>
@@ -2952,110 +3059,7 @@ export default function AnimationPanel() {
                 </div>
               </div>
             </section>
-            {source === 'clip' && activeClipName && (
-              <>
-                <button className="btn secondary" style={{ marginTop: 6 }} onClick={onApplyFrameAsPose} title="Freeze the current frame as an editable pose">
-                  Use as pose
-                </button>
-                <label
-                  style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 6, fontSize: 12 }}
-                  title="Also carry over the clip's original forward/side movement as position keyframes when editing."
-                >
-                  <input
-                    type="checkbox"
-                    checked={preserveMotion}
-                    onChange={(e) => setPreserveMotion(e.target.checked)}
-                  />
-                  Keep original movement when editing
-                </label>
-              </>
-            )}
-            {!mapping && (
-              <>
-                <button
-                  className="btn secondary"
-                  style={{ marginTop: 8 }}
-                  onClick={onRagdoll}
-                  title="Let the character fall limply to the ground from its current pose — the fall is saved as a clip"
-                >
-                  🤸 Ragdoll to ground
-                </button>
-                {ragdollMsg && <div className="pose-msg">{ragdollMsg}</div>}
-                <ExplodeSection id={activeCharacterId} />
-              </>
-            )}
-            </div>
-          )}
-
-          {extrasTab === 'files' && (
-            <div className="anim-extras-body" role="tabpanel" aria-label="3D clip files">
-              <p className="panel-hint">
-                A <b>.3dclip</b> file holds one animation clip for sharing or backup: its bone movement, the
-                character’s position keys, shape-key (face) and mesh tracks, the ground / in-place settings and the
-                keyframes it was made from, so it opens still editable. BVH only carries bone movement — use{' '}
-                <b>Import BVH…</b> (next to New) for mocap.
-              </p>
-              <div className="field-label">
-                Clip file{fileClip ? `: “${fileClip}”` : ''}
-              </div>
-              <div className="clip-actions-row">
-                <button className="btn" onClick={() => onSaveClipFile({ as: false })} disabled={!fileClip}
-                  title={fileClip && clipFilesRef.current.get(fileClip) ? 'Save back to the file this clip came from' : 'Save this clip to a .3dclip file'}>
-                  Save
-                </button>
-                <button className="btn secondary" onClick={() => onSaveClipFile({ as: true })} disabled={!fileClip}
-                  title="Save a copy to a new .3dclip file">
-                  Save As…
-                </button>
-              </div>
-              {!fileClip && (
-                <div className="kf-help">Pick a clip, or Save your animation as a clip first (at the top), then save it to a file here.</div>
-              )}
-              <div className="clip-actions-row" style={{ marginTop: 6 }}>
-                <button className="btn secondary" onClick={onOpenClip} title="Open a clip saved earlier (.3dclip)">
-                  Open 3D clip…
-                </button>
-                <button
-                  className="btn secondary"
-                  onClick={onSaveEditToLibrary}
-                  disabled={editing.kind === 'empty' || editing.kind === 'playing'}
-                  title="Keep this animation in the Pose Library (titlebar)"
-                >
-                  Add to Pose Library
-                </button>
-              </div>
-              {recentClips.length > 0 && (
-                <>
-                  <div className="field-label" style={{ marginTop: 10 }}>
-                    Recent Clips ({recentClips.length})
-                  </div>
-                  <div className="kf-list">
-                    {recentClips.map((r) => (
-                      <div
-                        key={r.id}
-                        className="kf-list-row"
-                        title={r.handle ? 'Open this clip' : 'No file handle in this browser — use "Open Clip…"'}
-                      >
-                        <span
-                          className="kf-time"
-                          style={{ cursor: r.handle ? 'pointer' : 'default' }}
-                          onClick={() => r.handle && onOpenRecentClip(r)}
-                        >
-                          {r.name}
-                        </span>
-                        <span className="kf-what" />
-                        <button
-                          className="kf-del"
-                          title="Remove from this list (does not delete the file)"
-                          onClick={(e) => onRemoveRecentClip(r.id, e)}
-                        >
-                          ×
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                </>
-              )}
+              </ToolGroup>
             </div>
           )}
         </div>

@@ -37,7 +37,7 @@ function setup() {
   })
   render(React.createElement(App))
   fireEvent.click(screen.getByText('Animate'))
-  fireEvent.click(screen.getByText(/Manage clips/))
+  fireEvent.click(screen.getByRole('tab', { name: 'Clips' }))
 }
 
 beforeEach(() => {
@@ -85,7 +85,7 @@ describe('Clips on this character', () => {
     expect(screen.queryByText('Mirror lower body ↔')).toBeNull()
     expect(within(screen.getByRole('menu')).getByText('Mirror second half')).toBeTruthy()
     fireEvent.keyDown(document.body, { key: 'Escape' })
-    fireEvent.click(screen.getByRole('tab', { name: 'Edit current clip' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Edit this clip' }))
     expect(screen.getByText('Mirror second half')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Whole body' }).getAttribute('aria-pressed')).toBe('true')
     fireEvent.click(screen.getByRole('button', { name: 'Above hips' }))
@@ -100,11 +100,10 @@ describe('Clips on this character', () => {
     setAnimationModel({ root, bones: [], meshes: [mesh], clips: [new THREE.AnimationClip('Walk', 1, [])] }, 1)
     setup()
     fireEvent.click(rowOf('Walk'))
-    fireEvent.click(screen.getByRole('tab', { name: 'Edit current clip' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Edit this clip' }))
     fireEvent.click(screen.getByRole('button', { name: 'Ground clip' }))
     expect(useStore.getState().activeClipName).toBe('Walk (grounded)')
     expect(useStore.getState().importedClipNames).toContain('Walk (grounded)')
-    fireEvent.click(screen.getByRole('tab', { name: 'Manage clips' }))
     expect(rowOf('Walk')).toBeTruthy()
     expect(new THREE.Box3().setFromObject(root, true).min.y).toBeCloseTo(0)
   })
@@ -122,9 +121,8 @@ describe('Clips on this character', () => {
     const track = new THREE.QuaternionKeyframeTrack('LeftArm.quaternion', [0, 1], [0, 0, 0, 1, 0, 0, 0.3, 0.953939])
     setAnimationModel({ root, bones: [hips, left, right], meshes: [], clips: [new THREE.AnimationClip('Walk', 1, [track])] }, 1)
     setup()
-    fireEvent.click(screen.getByRole('tab', { name: 'Edit current clip' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Edit this clip' }))
     fireEvent.click(screen.getByRole('button', { name: 'Above hips' }))
-    fireEvent.click(screen.getByRole('tab', { name: 'Manage clips' }))
     fireEvent.click(within(rowOf('Walk')).getByLabelText('Clip options'))
     fireEvent.click(within(screen.getByRole('menu')).getByText('Mirror second half'))
     expect(useStore.getState().activeClipName).toBe('Walk (second half mirrored, upper body)')
@@ -156,9 +154,9 @@ describe('Clips on this character', () => {
 
   it('combines checked clips in selection order without changing the active clip on check', () => {
     setup()
-    const combine = screen.getByRole('button', { name: /^Combine/ })
-    expect(combine.disabled).toBe(true)
+    expect(screen.queryByRole('button', { name: /^Combine/ })).toBeNull() // appears once something is ticked
     fireEvent.click(screen.getByLabelText('Select Jump for combining'))
+    const combine = screen.getByRole('button', { name: /^Combine/ })
     expect(combine.disabled).toBe(true)
     expect(useStore.getState().activeClipName).toBeNull()
     fireEvent.click(screen.getByLabelText('Select Walk for combining'))
@@ -168,7 +166,7 @@ describe('Clips on this character', () => {
     fireEvent.click(combine)
     expect(useStore.getState().activeClipName).toBe('Jump + Walk')
     expect(useStore.getState().importedClipNames).toContain('Jump + Walk')
-    expect(combine.disabled).toBe(true)
+    expect(screen.queryByRole('button', { name: /^Combine/ })).toBeNull()
   })
 
   it('keeps selection consistent when clips are renamed or deleted from the menu', () => {
@@ -243,6 +241,30 @@ describe('Clips on this character', () => {
     fireEvent.click(screen.getByLabelText('Select Walk for combining'))
     act(() => useStore.setState({ activeCharacterId: 2 }))
     expect(screen.getByLabelText('Select Wave for combining').checked).toBe(false)
-    expect(screen.getByRole('button', { name: /^Combine/ }).disabled).toBe(true)
+    expect(screen.queryByRole('button', { name: /^Combine/ })).toBeNull()
+  })
+})
+
+describe('the tools under the clip controls', () => {
+  it('are two tabs, with one group folded out at a time', () => {
+    setup()
+    const tabs = within(screen.getByRole('tablist', { name: 'More animation tools' })).getAllByRole('tab')
+    expect(tabs.length).toBeLessThanOrEqual(2)
+    const edit = screen.getByRole('button', { name: 'Edit this clip' })
+    const files = screen.getByRole('button', { name: '3D clip files' })
+    expect(edit.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(edit)
+    expect(screen.getByRole('button', { name: 'Ground clip' })).toBeTruthy()
+    fireEvent.click(files)
+    expect(screen.queryByRole('button', { name: 'Ground clip' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Open 3D clip…' })).toBeTruthy()
+    expect(rowOf('Walk')).toBeTruthy() // the list stays
+  })
+
+  it('Trim… on a clip shows the trim controls straight away', () => {
+    setup()
+    fireEvent.click(within(rowOf('Walk')).getByLabelText('Clip options'))
+    fireEvent.click(screen.getByText('Trim…'))
+    expect(screen.getByRole('button', { name: 'Create trimmed clip' })).toBeTruthy()
   })
 })

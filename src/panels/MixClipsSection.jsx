@@ -104,7 +104,7 @@ function MixClipsSection({ clipNames, onMix }) {
     return (
       <div className="pose-hint">
         Mixing needs two clips on this character, for example a walk and a wave. Bring in more with <b>Import BVH…</b> above,
-        or with <b>Open Clip…</b> in 3D clip files.
+        or with <b>Open 3D clip…</b> under 3D clip files below.
       </div>
     )
   }

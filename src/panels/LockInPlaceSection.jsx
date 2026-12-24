@@ -61,7 +61,7 @@ function LockRow({ pin }) {
   )
 }
 
-// Animate > Character tools: hold a bone where it is in the pose on screen. Built on the IK pins.
+// Animate > Character: hold a bone where it is in the pose on screen. Built on the IK pins.
 // memo: the Animate panel re-renders every playback frame, and the long bone <select> must not.
 function LockInPlaceSection() {
   const modelInfo = useStore((s) => s.modelInfo)

@@ -100,7 +100,7 @@ mocap retargeting, allows mesh-level edits for accessories and clothing, and add
   active character as it moves.
 - **Mix clips** — turn two clips into one: play one and then the other with a smooth
   change (walk to run, matched so the steps line up), or both at once (a wave from
-  the arms over a walk). In Animate, under **Mix clips**; the originals are kept.
+  the arms over a walk). In Animate, under **Clips → Mix two clips**; the originals are kept.
 - **Mocap import and retargeting** — import BVH motion capture, auto-map bones by
   body part and side, manually correct any mapping in the mapping editor, and
   retarget motion onto the loaded rig. Converted clips can be applied as a pose or
@@ -138,7 +138,7 @@ mocap retargeting, allows mesh-level edits for accessories and clothing, and add
 - **Object ragdoll** — select a 3D object (or several) and press **Ragdoll** in the Animate panel: it falls over from where it
   is at the playhead, bumping into the ground, scenery, characters and the other falling objects. **Push** and **Falls** set how
   hard and which way it is knocked. The fall is saved as ordinary movement keys.
-- **Explosion** — right under Ragdoll, for objects (Animate panel) and characters (More tools → Character tools). **Explode**
+- **Explosion** — right under Ragdoll, for objects (Animate panel) and characters (Animate → **Character** → Ragdoll and explode). **Explode**
   breaks it into solid chunks at the playhead that fly, tumble and land. **Pieces** and **Strength** set how many and how hard;
   **Explosion effects** adds a fireball that turns into smoke. The original is not deleted: it shows until the blast, and
   undoing (or deleting the "pieces" object) makes it whole again. Chunks do not push other objects, and 3D exports hold the
@@ -301,7 +301,7 @@ Vite build sets `base: '/3D-Character-Animator/'` (see `vite.config.js`). Local
    a single pose (**Frame → pose**) or editable keyframes (**Bake → keys**).
    Duplicate clip names on a character are automatically numbered, including
    clips restored from projects and imported from BVH, Pose Finder, or clip files.
-   In **Manage clips**, select clips in playback order to combine them; use the
+   In the **Clips** tab, tick clips in playback order to combine them; use the
    row menu for clip tools or × to delete an imported or generated clip. Press ×
    on a checked clip to delete all checked imported or generated clips; built-in
    clips are kept.

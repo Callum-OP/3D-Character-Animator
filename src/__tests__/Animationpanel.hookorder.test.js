@@ -40,7 +40,8 @@ describe('AnimationPanel stays mounted across modelInfo going to null', () => {
     fireEvent.click(screen.getByText('Animate'))
 
     expect(screen.queryByText('Wind simulation')).toBeNull() // closed until its menu is opened
-    fireEvent.click(screen.getByRole('tab', { name: 'Character tools' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Character' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Wind and physics' }))
     expect(screen.getByText('Wind simulation')).toBeTruthy()
     expect(screen.getAllByRole('button', { name: 'Enable all collisions' })).toHaveLength(2)
   })
@@ -305,7 +306,8 @@ describe('AnimationPanel stays mounted across modelInfo going to null', () => {
     const advanced = screen.getByText('Advanced keyframe tools').closest('details')
     expect(advanced.open).toBe(false)
     expect(screen.queryByRole('button', { name: 'Key selected joint' })).toBeNull()
-    fireEvent.click(screen.getByRole('tab', { name: 'Edit current clip' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Character' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Keys and poses' }))
     expect(screen.getByRole('button', { name: 'Key selected joint' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Key whole pose' })).toBeTruthy()
     // The character has exactly one timeline slider; the separate "All animation"
@@ -352,7 +354,7 @@ describe('AnimationPanel stays mounted across modelInfo going to null', () => {
     expect(screen.getByLabelText('Character motion clip')).toBeTruthy()
   })
 
-  it('keeps clip renaming in Manage clips and groups extra character actions', () => {
+  it('keeps clip renaming in the Clips tab and groups extra character actions', () => {
     useStore.setState({
       modelInfo: { name: 'TestChar', bones: [{ name: 'Hips', deform: true, depth: 0 }], meshCount: 1, boneCount: 1, clipNames: [] },
       mode: 'bone',
@@ -368,11 +370,12 @@ describe('AnimationPanel stays mounted across modelInfo going to null', () => {
 
     expect(document.querySelector('.clip-row')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Use as pose' })).toBeNull()
-    fireEvent.click(screen.getByRole('tab', { name: 'Manage clips' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Clips' }))
     expect(document.querySelector('.clip-row .clip-name').textContent).toBe('Imported Walk')
     expect(screen.getByLabelText('Clip options')).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Use as pose' })).toBeNull()
-    fireEvent.click(screen.getByRole('tab', { name: 'Character tools' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Character' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Keys and poses' }))
     expect(screen.getByRole('button', { name: 'Use as pose' })).toBeTruthy()
     expect(document.querySelector('.clip-row')).toBeNull() // one menu open at a time
   })
