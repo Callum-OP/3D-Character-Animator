@@ -12,7 +12,7 @@ const WATCHED = [
   'outlineEnabled', 'outlineWidth', 'outlineColor', 'outlineOpacity', 'softenEnabled', 'softenAmount',
   'showGrid', 'showGround', 'limbLimits', 'lockHipMovement', 'hipMovementMode', 'solidBackground', 'backgroundColor', 'shadows', 'night',
   'performanceMode', 'performanceBackgroundObjects', 'performanceLowPoly', 'performanceResolution', 'performanceEffects',
-  'autoDecimate', 'animFps', 'animDuration', 'boneViewMode', 'stopAtFirstClipEnd', 'audioTrack',
+  'autoDecimate', 'animFps', 'animDuration', 'boneViewMode', 'stopAtFirstClipEnd', 'mainCameraFollows', 'audioTrack',
 ]
 
 // Kept per character: the store holds the active character's copy, so picking another character swaps all of these at

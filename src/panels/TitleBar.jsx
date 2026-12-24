@@ -268,6 +268,7 @@ export default function TitleBar({ onOpenSettings, onOpenPoseFinder, onOpenMotio
   const showTimelineBar = useStore((s) => s.showTimelineBar)
   const sceneCameras = useStore((s) => s.sceneCameras)
   const viewCameraId = useStore((s) => s.viewCameraId)
+  const mainCameraFollows = useStore((s) => s.mainCameraFollows)
   const selectedCameraId = useStore((s) => s.selectedCameraId)
   const transformTool = useStore((s) =>
     s.mode === 'mesh' ? s.meshGizmoMode : s.selectedCameraId != null ? s.cameraGizmoMode : s.objectMode,
@@ -1093,6 +1094,7 @@ export default function TitleBar({ onOpenSettings, onOpenPoseFinder, onOpenMotio
                   <MenuItem key={c.id} label={c.name || 'Camera'} radio checked={viewCameraId === c.id} onClick={run(() => useStore.getState().setViewCameraId(c.id))} />
                 ))}
               </SubMenu>
+              <MenuItem label="Follow active character" checked={mainCameraFollows} onClick={run(() => useStore.getState().setMainCameraFollows(!mainCameraFollows))} title="The main camera (the free view) moves along with the active character as the animation moves" />
               <MenuSep />
               <MenuItem label="Side panel" hint="Ctrl+B" checked={!sidebarHidden} onClick={run(toggleSidebar)} />
               <MenuItem label="Timeline bar" checked={showTimelineBar} onClick={run(() => useStore.getState().setShowTimelineBar(!showTimelineBar))} />

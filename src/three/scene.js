@@ -218,6 +218,7 @@ import {
 import { updateParticles, particleClock, particlesGlow, disposeParticles } from './particles.js'
 import { updateDebris, isBlastHidden, debrisEnd, remapDebris } from './debris.js'
 import { normalizeParticles, particlePreset } from './particleMath.js'
+import { followCharacter, followedSoFar, followedSinceRest } from './followCharacter.js'
 import { motionPathTimes, renderMotionPath, disposeMotionPath } from './motionPath.js'
 import { startWorkingFromClip } from './clipSave.js'
 import {
@@ -1013,23 +1014,33 @@ function snapshotViewportView() {
     quaternion: state.camera.quaternion.clone(),
     target: state.controls.target.clone(),
     zoom: state.camera.zoom,
+    followed: followedSoFar(),
   }
+}
+
+// How far the view has followed the character since the snapshot was taken: the same framing is now this far along.
+function followedSince(snapshot) {
+  return snapshot.followed ? followedSoFar().sub(snapshot.followed) : new THREE.Vector3()
 }
 
 function applyViewportView(snapshot) {
   if (!snapshot || !state.camera || !state.controls) return
-  state.camera.position.copy(snapshot.position)
+  const along = followedSince(snapshot)
+  state.camera.position.copy(snapshot.position).add(along)
   state.camera.quaternion.copy(snapshot.quaternion)
   state.camera.zoom = snapshot.zoom
   state.camera.updateProjectionMatrix()
-  state.controls.target.copy(snapshot.target)
+  state.controls.target.copy(snapshot.target).add(along)
   state.controls.update()
   requestRender()
 }
 
 function sameViewportView(a, b) {
-  return !!a && !!b && a.position.equals(b.position) && a.quaternion.equals(b.quaternion) &&
-    a.target.equals(b.target) && a.zoom === b.zoom
+  if (!a || !b || !a.quaternion.equals(b.quaternion) || a.zoom !== b.zoom) return false
+  // Following the character is not a change of view (rounding aside, once it has moved).
+  const along = b.followed && a.followed ? b.followed.clone().sub(a.followed) : null
+  if (!along || along.lengthSq() === 0) return a.position.equals(b.position) && a.target.equals(b.target)
+  return a.position.clone().add(along).distanceTo(b.position) < 1e-6 && a.target.clone().add(along).distanceTo(b.target) < 1e-6
 }
 
 function commitViewportView(before, after = snapshotViewportView()) {
@@ -1079,6 +1090,7 @@ function renderOnce({ cameraOnly = false, mayWait = false } = {}) {
   if (!cameraOnly && !state.continuous) settleSoftCloth() // not playing: the clean pose
   followIdleClothPose() // keep enabled-but-not-draping cloth tracking the body/gizmo, not frozen
   if (!cameraOnly) groundAnimationCharacters()
+  if (!cameraOnly) followActiveCharacter()
   updateBoneHelpers() // park bone dots on their (possibly just-moved) bones
   updateMeshEditHelpers() // keep the part-selection box hugging its mesh
   updateLightSources() // ghost source sphere on the selected light + size-driven shadow softness
@@ -1134,6 +1146,22 @@ function renderOnce({ cameraOnly = false, mayWait = false } = {}) {
     restoreCulling()
   }
   if (mayWait) drawMotionPath(camera) // on-screen frames only, never an exported or recorded one
+}
+
+// The free view ("main camera") travels with the active character while the timeline moves, if that is switched on.
+function followActiveCharacter() {
+  const s = useStore.getState()
+  const playing = s.playback === 'playing' || !!s.objectAnimPlaying
+  followCharacter({
+    on: s.mainCameraFollows,
+    root: state.currentModel?.root,
+    bones: state.currentModel?.bones,
+    camera: state.camera,
+    target: state.controls?.target,
+    moment: [s.playback, s.activeClipName, getCurrentTime(), s.currentTime, s.globalTime, s.objectAnimPlaying, s.objectAnimTime].join('|'),
+    playing,
+    stopped: s.playback === 'stopped' && !s.objectAnimPlaying && !isObjectAnimationPaused(),
+  })
 }
 
 // Motion path: outline the selected keyed object, or else the active character, on the neighbouring frames.
@@ -4349,11 +4377,14 @@ export function enterFullscreen() {
 // Zoom done via OrbitControls scroll is a dolly (camera moves along its view
 // direction), so `position` alone already captures it; no separate zoom field
 // needed.
-export function getViewportCameraData() {
+// atRest: the view as it will be with the animation stopped. A project opens stopped, so one saved part-way while the
+// view is following the character must not open looking at where the character had got to.
+export function getViewportCameraData({ atRest = false } = {}) {
   if (!state.camera || !state.controls) return null
+  const back = atRest ? followedSinceRest() : new THREE.Vector3()
   return {
-    position: state.camera.position.toArray(),
-    target: state.controls.target.toArray(),
+    position: state.camera.position.clone().sub(back).toArray(),
+    target: state.controls.target.clone().sub(back).toArray(),
     fov: state.camera.fov,
   }
 }
@@ -4381,7 +4412,7 @@ export function getSceneData() {
     objects: getObjectsData(),
     cameras: getCamerasData(),
     lights: getLightsData(),
-    viewportCamera: getViewportCameraData(),
+    viewportCamera: getViewportCameraData({ atRest: true }),
   }
   if (state.currentModel) {
     const root = state.currentModel.root
@@ -4539,6 +4570,7 @@ function collectSettings() {
     animFps: s.animFps,
     animDuration: s.animDuration,
     boneViewMode: s.boneViewMode, // 'bones' or 'parts' — which Pose overlay was showing
+    mainCameraFollows: s.mainCameraFollows,
     stopAtFirstClipEnd: s.stopAtFirstClipEnd, // Play all / preview / export end when the first clip ends
   }
 }
@@ -4662,7 +4694,7 @@ export function getProjectData() {
     // applyProjectData, after character loads have done their own
     // auto-framing, so a project reloads looking exactly like it did when
     // saved instead of re-framed for whatever size the character loaded at.
-    viewportCamera: getViewportCameraData(),
+    viewportCamera: getViewportCameraData({ atRest: true }),
   }
 }
 
@@ -4688,7 +4720,7 @@ export function clearProjectScene() {
   disposeCurrentModel()
   // A blank project starts with a blank undo history too.
   clearUndoHistory()
-  runWithoutHistoryCapture(() => useStore.setState({ stopAtFirstClipEnd: false, materialLook: { ...TEXTURE_LOOK_DEFAULT } })) // per-project settings
+  runWithoutHistoryCapture(() => useStore.setState({ stopAtFirstClipEnd: false, mainCameraFollows: false, materialLook: { ...TEXTURE_LOOK_DEFAULT } })) // per-project settings
   markProjectClean() // a blank project has nothing to lose
   requestRender() // draws the empty scene, which also lets the shadow map go (see syncKeyShadowAllocation)
   trimMemory(state.renderer)
@@ -4961,6 +4993,7 @@ async function applyProjectDataNow(record) {
   // Per-project: a save from before this existed (or a project that never
   // turned it on) opens with it OFF, rather than inheriting the last project's.
   patch.stopAtFirstClipEnd = st.stopAtFirstClipEnd === true
+  patch.mainCameraFollows = st.mainCameraFollows === true
   // The material look is per project too: one that never set it opens with the model's own materials.
   patch.materialLook = normalizeMaterialLook(st.materialLook)
   useStore.setState(patch) // Viewport effects push these into the scene reactively

@@ -1549,6 +1549,9 @@ export const useStore = create((set) => ({
   // mid-edit on a normal Play. Off by default — Export's Preview/Record
   // buttons apply them regardless of this toggle, since that's the point of
   // a recorded shot.
+  // The free view travels with the active character as the timeline moves (see three/followCharacter.js). Per project.
+  mainCameraFollows: false,
+  setMainCameraFollows: (on) => set({ mainCameraFollows: !!on }),
   followCameraCuts: false,
   setFollowCameraCuts: (followCameraCuts) => set({ followCameraCuts }),
   // Off (default): each clip plays only its own keyed positions — a clip with

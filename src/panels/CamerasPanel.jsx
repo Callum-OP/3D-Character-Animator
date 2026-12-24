@@ -48,6 +48,9 @@ export default function CamerasPanel() {
   const animFps = useStore((s) => s.animFps)
   const insertTime = useStore((s) => s.insertTime)
   const followCameraCuts = useStore((s) => s.followCameraCuts)
+  const mainCameraFollows = useStore((s) => s.mainCameraFollows)
+  const setMainCameraFollows = useStore((s) => s.setMainCameraFollows)
+  const viewCameraName = sceneCameras.find((cam) => cam.id === viewCameraId)?.name
   const setFollowCameraCuts = useStore((s) => s.setFollowCameraCuts)
   const dofEnabled = useStore((s) => s.dofEnabled)
   const setDofEnabled = useStore((s) => s.setDofEnabled)
@@ -137,6 +140,22 @@ export default function CamerasPanel() {
       <p className="panel-hint">
         Add cameras, adjust their view, and animate their position.
       </p>
+
+      <label
+        className="slider-row"
+        style={{ marginBottom: mainCameraFollows ? 2 : 8 }}
+        title="The main camera is the normal view, when you are not looking through a camera you placed"
+      >
+        <input type="checkbox" checked={mainCameraFollows} onChange={(e) => setMainCameraFollows(e.target.checked)} />
+        <span className="slider-label">Main camera follows active character</span>
+      </label>
+      {mainCameraFollows && (
+        <div className="radio-hint" style={{ marginBottom: 8 }}>
+          {viewCameraName
+            ? `You are looking through ${viewCameraName}, which does not follow. Go back to the free view (Esc) to see it.`
+            : 'The view moves as far as the character does, on Play, when stepping or dragging through frames, and in exports. You can still orbit and zoom.'}
+        </div>
+      )}
 
       <button className="btn" onClick={onAdd} title="Place a camera at the current view">
         + Add camera (from this view)

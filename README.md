@@ -96,7 +96,8 @@ mocap retargeting, allows mesh-level edits for accessories and clothing, and add
 - **Cameras and shots** — place multiple cameras from the current view, look
   through any camera, adjust FOV, keyframe camera motion, and add cuts to switch
   camera views at specific times. Rendering and video export follow the active
-  camera and cut timing.
+  camera and cut timing. The main camera (the free view) can also follow the
+  active character as it moves.
 - **Mocap import and retargeting** — import BVH motion capture, auto-map bones by
   body part and side, manually correct any mapping in the mapping editor, and
   retarget motion onto the loaded rig. Converted clips can be applied as a pose or
@@ -337,7 +338,10 @@ Vite build sets `base: '/3D-Character-Animator/'` (see `vite.config.js`). Local
    or **Key camera** at two times to glide between placements; **Cut here**
    switches the view to that camera at the insert time, so several cameras can
    cover one animation like film shots (the view cuts automatically during
-   playback and recording). Placed lights can likewise be selected, transformed,
+   playback and recording). Tick **Main camera follows active character** to
+   make the free view move as far as the character does, on Play, when stepping
+   or scrubbing either way, and in exports; it is saved with the project, and
+   placed cameras are not affected. Placed lights can likewise be selected, transformed,
    framed, and keyed from Animate.
 10. The **View** panel toggles the reference grid and switches between a
     transparent background (the default, for compositing) and a solid colour.
