@@ -115,7 +115,7 @@ export function getContextMenuItems(target, state = useStore.getState()) {
     const chosen = target.ids.map((id) => state.sceneObjects.find((o) => o.id === id)).filter(Boolean)
     if (chosen.length) {
       const { look, shadow } = objectSettingItems(chosen, state)
-      items.push(
+      if (look.length || shadow.length) items.push(
         { separator: true },
         { label: 'Look & shadow', children: [...look, ...(look.length ? [{ separator: true }] : []), ...shadow] },
       )

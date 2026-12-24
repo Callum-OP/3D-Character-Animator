@@ -214,6 +214,8 @@ import {
   getMotionPathMoment,
   withActiveCharacterPoses,
 } from './animation.js'
+import { updateParticles, particlesGlow, disposeParticles } from './particles.js'
+import { normalizeParticles, particlePreset } from './particleMath.js'
 import { motionPathTimes, renderMotionPath, disposeMotionPath } from './motionPath.js'
 import { startWorkingFromClip } from './clipSave.js'
 import {
@@ -241,6 +243,9 @@ import {
   initObjects,
   addObject,
   addImage,
+  addParticles,
+  getParticleEntries,
+  setObjectParticles,
   copyObject,
   pasteObject,
   hasCopiedObject,
@@ -340,6 +345,7 @@ const state = {
   container: null,
   gridHelper: null,
   ground: null, // solid ground plane (toggleable)
+  capturingFrames: false, // an image sequence is being exported: every frame is an exact moment
   groundY: 0, // floor height (where the ground/shadow planes sit)
   shadow: null, // cheap blob ground shadow
   shadowReceiver: null, // plane that catches real cast shadows
@@ -1073,6 +1079,15 @@ function renderOnce({ cameraOnly = false, mayWait = false } = {}) {
   updateLightSources() // ghost source sphere on the selected light + size-driven shadow softness
   const camera = state.viewCamera || state.camera
   if (camera === state.camera) updateFreeCameraClipping()
+  updateParticles(getParticleEntries(), {
+    scene: state.scene,
+    camera,
+    floorY: state.groundY,
+    globalRunning: globalClock,
+    onScreen: mayWait,
+    exact: state.capturingFrames,
+    redraw: requestCameraRender, // particles cast no shadows, so the shadow maps can stay as they are
+  })
   if (mayWait && !shadersReadyFor(camera)) return
   const culledBefore = state.cullSignature
   const restoreCulling = applyRenderCulling(camera)
@@ -1752,6 +1767,11 @@ function standaloneCameraLightKeysExist(store) {
       Object.values(store.animData?.lights || {}).some((keys) => keys?.length))
 }
 
+// A particle effect moves by itself, so a scene with nothing else to play can still be played and recorded.
+function particlesExist(store) {
+  return (store.sceneObjects || []).some((item) => item.kind === 'particles')
+}
+
 // Length of the whole scene's animation in seconds: the longest of every
 // character's selected clip / keyframe edit and the object-motion duration.
 // Read-only (never switches the active character), so safe to call in render.
@@ -1779,6 +1799,7 @@ export function getAllTimelineDuration({ stopAtFirstClipEnd = false } = {}) {
   if (objectKeysExist(store) || standaloneCameraLightKeysExist(store)) {
     max = Math.max(max, getObjectAnimationDuration(store))
   }
+  if (!(max > 0) && particlesExist(store)) max = getObjectAnimationDuration(store)
   return max
 }
 
@@ -1814,7 +1835,7 @@ export function scrubAllTimeline(t) {
   }
   setActiveAnimationCharacter(uiActiveId)
   syncCharacterTransports(transports)
-  if (objectKeysExist(store) || standaloneCameraLightKeysExist(store)) {
+  if (objectKeysExist(store) || standaloneCameraLightKeysExist(store) || (!any && particlesExist(store))) {
     if (store.objectAnimPlaying) pauseObjectAnimation()
     else if (!isObjectAnimationPaused()) {
       startObjectAnimation() // takes the rest snapshot Stop restores to…
@@ -2572,6 +2593,48 @@ export async function addImageFile(file, { animationKey } = {}) {
   if (shouldFrameInitialObject) setCameraToObject(meta.id)
   requestRender()
   return meta
+}
+
+// Add a particle effect by preset ('smoke', 'sparks', 'rain'...) or from saved settings, and select it.
+export function addParticleEffect(settings, { name, animationKey, recordHistory = true } = {}) {
+  const clean = normalizeParticles(typeof settings === 'string' ? { preset: settings } : settings)
+  const preset = particlePreset(clean.preset)
+  const meta = addParticles(clean, name || preset.label, animationKey)
+  getObjectRootById(meta.id).position.y = preset.height
+  useStore.getState().addSceneObject(meta)
+  if (recordHistory) recordObjectAdded(meta.id)
+  requestRender()
+  return meta
+}
+
+// Change an effect's settings. A slider drag arrives as many small changes: they become one undo step.
+let particleStep = null
+export function setParticleSettings(id, patch) {
+  const before = useStore.getState().sceneObjects.find((item) => item.id === id)?.particles
+  if (!before) return
+  const apply = (settings) => {
+    const particles = setObjectParticles(id, settings)
+    if (!particles) return
+    useStore.setState((s) => ({ sceneObjects: s.sceneObjects.map((item) => (item.id === id ? { ...item, particles } : item)) }))
+  }
+  // Another preset starts from that preset's own values, keeping when it happens.
+  const next = normalizeParticles(patch.preset && patch.preset !== before.preset
+    ? { start: before.start, duration: before.duration, seed: before.seed, follow: before.follow, ...patch }
+    : { ...before, ...patch })
+  apply(next)
+  const what = `${id}:${Object.keys(patch).join()}`
+  const now = Date.now()
+  if (particleStep && particleStep.what === what && now - particleStep.at < 700) {
+    particleStep.after = next
+    particleStep.at = now
+    return
+  }
+  const step = { what, at: now, before, after: next }
+  particleStep = step
+  pushSceneHistory(
+    () => { particleStep = null; apply(step.before) },
+    () => { particleStep = null; apply(step.after) },
+  )
 }
 
 // Decode an image File into a THREE.Texture (+ its width/height aspect ratio).
@@ -3939,6 +4002,7 @@ export async function captureAnimationPNGs(fps, scale = 2, onFrame = () => {}) {
     ? 0
     : clockSnapshot.active ? before.globalTime : before.currentTime
 
+  state.capturingFrames = true
   try {
     for (let frame = 0; frame < frameCount; frame++) {
       scrubAllTimeline(Math.min(frame / fps, duration))
@@ -3947,6 +4011,7 @@ export async function captureAnimationPNGs(fps, scale = 2, onFrame = () => {}) {
     }
     return { count: frameCount, duration }
   } finally {
+    state.capturingFrames = false
     scrubAllTimeline(restoreTime)
     restoreAnimationPlaybackSnapshot(animationSnapshot)
     if (objectSnapshot.started) {
@@ -4576,8 +4641,10 @@ function reattachRestoredObjectParents(restoredObjects) {
 // prop gets a fresh one (an import, where the saved key could already belong to a prop in this project).
 // Shared by opening a project and by importing one. Returns { obj, id, animationKey }.
 async function restoreObjectRecord(obj, { animationKey = obj.animationKey, attachTo = null } = {}) {
-  const file = new File([obj.blob], obj.fileName)
-  const meta = obj.kind === 'image'
+  const file = obj.blob ? new File([obj.blob], obj.fileName) : null
+  const meta = obj.kind === 'particles'
+    ? addParticleEffect(obj.particles, { name: obj.name, animationKey })
+    : obj.kind === 'image'
     ? await addImageFile(file, { animationKey })
     : await addObjectFile(file, { animationKey })
   // The list shows the name it was saved under (it may have been renamed), not the file's.
@@ -4611,7 +4678,7 @@ async function restoreObjectRecord(obj, { animationKey = obj.animationKey, attac
   }
   // Parts of this prop that were moved with the gizmo (saved by mesh index).
   if (obj.meshEdits) applyMeshEditsToMeshes(getObjectMeshesById(meta.id), obj.meshEdits)
-  if (obj.kind !== 'image') {
+  if (obj.kind !== 'image' && obj.kind !== 'particles') {
     // 'lit' is the old (pre-styles) save field: false meant "flat/unlit".
     // Map it onto the new style system so older project files still work.
     const style = obj.style || (obj.lit === false ? 'unlit' : 'auto')
@@ -4822,7 +4889,7 @@ async function applyProjectDataNow(record) {
   // 4. Re-add props/images in order, restoring transform + visibility.
   const restoredObjects = []
   for (const obj of record.objects || []) {
-    if (!obj.blob) continue
+    if (!obj.blob && obj.kind !== 'particles') continue
     restoredObjects.push(await restoreObjectRecord(obj))
   }
 
@@ -4932,7 +4999,7 @@ export async function importProjectData(record) {
   const characterRecords = record.format === 'project-v1'
     ? (record.character ? [record.character] : [])
     : record.characters || []
-  const objectRecords = (record.objects || []).filter((o) => o.blob)
+  const objectRecords = (record.objects || []).filter((o) => o.blob || o.kind === 'particles')
   if (!characterRecords.some((c) => c.blob) && !objectRecords.length) {
     return { characters: 0, objects: 0, lights: 0, skippedPartRigs: [] }
   }
@@ -5066,7 +5133,13 @@ export function disposeCurrentModel() {
 // orbit target at its centre.
 function frameCameraToObject(object) {
   const box = getContentBounds(object)
-  if (box.isEmpty()) return
+  if (box.isEmpty()) {
+    if (!getParticleEntries().some((e) => e.root === object)) return
+    // A particle effect has no shape of its own: look at the space around it.
+    box.setFromCenterAndSize(object.getWorldPosition(new THREE.Vector3()), new THREE.Vector3(2.5, 2.5, 2.5))
+    placeCameraOnBox(box)
+    return
+  }
   placeCameraOnBox(box)
   placeShadowUnder(box)
 }
@@ -5908,7 +5981,7 @@ export function setShinyFloorSettings(enabled, strength) {
 
 // Scene children drawn into the shiny floor's reflection: characters, props/images and lights.
 function isReflectedInFloor(child) {
-  if (child.isLight) return true
+  if (child.isLight || child.userData.isParticles) return true
   for (const model of state.characters.values()) if (model.root === child) return true
   return isObjectRoot(child)
 }
@@ -5941,6 +6014,7 @@ function sceneHasGlow() {
     }
     for (const child of obj.children) visit(child)
   }
+  state.glowFound = particlesGlow()
   visit(state.scene)
   return state.glowFound
 }
@@ -5959,6 +6033,7 @@ export function disposeScene() {
   state.viewDragBefore = null
   setContinuousRender(false)
   disposeCurrentModel()
+  disposeParticles()
   disposeObjects()
   disposeCameras()
   disposeShinyFloor()

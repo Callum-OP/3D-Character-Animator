@@ -22,6 +22,7 @@ import RadialScale from './RadialScale.jsx'
 import { MIN_UNIFORM_SCALE, clampUniformScale } from '../three/scaleLimits.js'
 import TransformEditor from './TransformEditor.jsx'
 import ColorControl from './ColorControl.jsx'
+import ParticleSection, { AddParticles } from './ParticleSection.jsx'
 import { modelFileFromInput, MODEL_ACCEPT } from '../three/modelBundle.js'
 import { isolateItem, toggleIsolate } from '../three/isolate.js'
 import { useRowMenu, RowMenuButton, RowName } from './rowMenu.jsx'
@@ -56,6 +57,7 @@ export default function ObjectsPanel() {
     ? { kind: 'objects', ids: multiSelected ? selectedObjectIds : [selectedObjectId] }
     : null
   const isolate = isolateItem(isolateOn)
+  const effect = multiSelected ? null : sceneObjects.find((item) => item.id === selectedObjectId && item.particles)
 
   const fileRef = useRef(null)
   const imageRef = useRef(null)
@@ -207,6 +209,8 @@ export default function ObjectsPanel() {
         onChange={onPickImage}
       />
 
+      <AddParticles />
+
       {msg && <div className="pose-msg">{msg}</div>}
 
       {sceneObjects.length === 0 ? (
@@ -235,6 +239,8 @@ export default function ObjectsPanel() {
               onCommit={(transform) => setObjectTransformWithUndo(selectedObjectId, transform)}
             />
           )}
+
+          {effect && <ParticleSection id={effect.id} settings={effect.particles} />}
 
           {multiSelected && (
             <div className="pose-msg" style={{ marginTop: 10 }}>

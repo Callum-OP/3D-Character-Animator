@@ -116,6 +116,13 @@ mocap retargeting, allows mesh-level edits for accessories and clothing, and add
   bone, with attach/detach changes keyed to the All animation playhead. The app
   also supports root motion capture for characters that walk through the scene
   instead of staying fixed in place.
+- **Particles** — add **smoke, sparks, rain, magic sparkles, a magic swirl or a magic burst** from **Add particles** in the
+  Objects panel (or Edit → Add → Particles). An effect is an object like any other: move, turn and resize it, keyframe it, or
+  attach it to a bone or another object. Change its amount, size, speed, spread, colours, brightness and more, and set
+  when it starts and how long it lasts. It runs live while nothing is playing; once you play or scrub, every
+  frame is worked out from the timeline, so videos and image sequences always match. Smoke and sparks from a moving
+  effect are left behind in the air (after an edit, play once from the start so the path is known before scrubbing).
+  Bright effects shine with **Glow** on. Particles are not lit, cast no shadows and are not included in 3D exports.
 - **Cloth and secondary motion** — enable cloth simulation on selected meshes to
   drape clothing or accessories against the character body, with live simulation
   controls, optional spatially indexed collisions with other visible meshes or

@@ -36,6 +36,8 @@ export default function TimelineBar() {
   useStore((s) => s.animDuration)
   useStore((s) => s.objectAnimData)
   useStore((s) => s.objectAttachmentData)
+  useStore((s) => s.objectAnimDuration)
+  useStore((s) => s.sceneObjects) // a particle effect can be played by itself
   useStore((s) => s.activeClipName)
   useStore((s) => s.playbackSource)
   useStore((s) => s.stopAtFirstClipEnd)

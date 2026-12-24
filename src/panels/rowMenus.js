@@ -116,7 +116,8 @@ export function objectSettingItems(targets, state = useStore.getState()) {
     })
   }
 
-  const shadow = [
+  // Particles are not lit and cast nothing.
+  const shadow = targets.every((o) => o.kind === 'particles') ? [] : [
     ...(anyModel ? [{ id: 'cast', label: 'Casts shadows', checked: first.castShadow !== false }] : []),
     {
       id: 'receive',
@@ -209,7 +210,7 @@ export function objectMenu(targets, ctx, state = useStore.getState()) {
   const { look, shadow } = objectSettingItems(targets, state)
   if (look.length) items.push({ separator: true }, ...look)
 
-  items.push({ separator: true }, { header: 'Light & shadow' }, ...shadow)
+  if (shadow.length) items.push({ separator: true }, { header: 'Light & shadow' }, ...shadow)
 
   // Another prop to ride on (a flag on a pole, a gun on a car roof): follows every move of it.
   const parentChoices = !multi && !first.isCharacter

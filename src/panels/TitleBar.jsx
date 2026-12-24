@@ -21,6 +21,7 @@ import {
   stopActiveCharacter,
   startGlobalClock,
   getAllTimelineDuration,
+  addParticleEffect,
 } from '../three/scene.js'
 import {
   beginStartupProjectCheck,
@@ -59,6 +60,7 @@ import { resetAllPanelLayouts } from './useFloatingPanel.js'
 import { resetSidebarWidth } from './SidebarResizer.jsx'
 import { MenuItem, MenuSep, MenuLabel, SubMenu, ContextItems } from './MenuParts.jsx'
 import { addLightAndSelect, addCameraAndSelect } from '../three/addSceneItems.js'
+import { PARTICLE_PRESETS } from '../three/particleMath.js'
 import {
   canCopyCurrentEdit,
   canPasteCurrentEdit,
@@ -240,7 +242,8 @@ export default function TitleBar({ onOpenSettings, onOpenPoseFinder, onOpenMotio
   const hasObjectAnimation = useStore(
     (s) =>
       Object.values(s.objectAnimData || {}).some((keys) => keys && keys.length) ||
-      Object.values(s.objectAttachmentData || {}).some((track) => track?.keys?.length),
+      Object.values(s.objectAttachmentData || {}).some((track) => track?.keys?.length) ||
+      s.sceneObjects.some((item) => item.kind === 'particles'),
   )
   const hasSceneContent = hasCharacter || sceneObjects.length > 0
   const fsAccess = hasFileSystemAccess()
@@ -787,6 +790,12 @@ export default function TitleBar({ onOpenSettings, onOpenPoseFinder, onOpenMotio
     addCameraAndSelect()
   }
 
+  function onAddParticles(preset) {
+    setOpenMenu(null)
+    addParticleEffect(preset)
+    useStore.getState().setMode('object')
+  }
+
   function onToggleAllVisibility() {
     setOpenMenu(null)
     const visible = anyObjectHidden
@@ -1043,6 +1052,11 @@ export default function TitleBar({ onOpenSettings, onOpenPoseFinder, onOpenMotio
                 <MenuItem label="Model or character…" onClick={onPickImportModel} title="Rigged files come in as a new character; everything else as an object" />
                 <MenuItem label="Light" onClick={onAddLight} />
                 <MenuItem label="Camera" onClick={onAddCamera} />
+                <SubMenu label="Particles">
+                  {PARTICLE_PRESETS.map((p) => (
+                    <MenuItem key={p.id} label={p.label} title={p.hint} onClick={() => onAddParticles(p.id)} />
+                  ))}
+                </SubMenu>
               </SubMenu>
             </div>
           )}

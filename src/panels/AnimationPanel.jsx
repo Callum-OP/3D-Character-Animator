@@ -226,6 +226,7 @@ function ObjectMovementEditor({ onScrub, onCharacterKeyframe, onCharacterTrackCh
   const sceneLights = useStore((s) => s.sceneLights)
   const activeCharacterId = useStore((s) => s.activeCharacterId)
   const objectAnimData = useStore((s) => s.objectAnimData)
+  const hasParticles = useStore((s) => s.sceneObjects.some((item) => item.kind === 'particles'))
   const objectAttachmentData = useStore((s) => s.objectAttachmentData)
   const globalTime = useStore((s) => s.globalTime)
   const duration = useStore((s) => s.objectAnimDuration)
@@ -691,7 +692,7 @@ function ObjectMovementEditor({ onScrub, onCharacterKeyframe, onCharacterTrackCh
       </div>
 
       <div className="kf-actions" style={{ marginTop: 8 }}>
-        <button className="btn" onClick={onPlay} disabled={!playing && !Object.values(objectAnimData).some((track) => track.length)}>
+        <button className="btn" onClick={onPlay} disabled={!playing && !hasParticles && !Object.values(objectAnimData).some((track) => track.length)}>
           {playing ? 'Pause' : 'Play'}
         </button>
         <button className="btn secondary" onClick={stopObjectAnimation}>Stop</button>
@@ -915,7 +916,8 @@ export default function AnimationPanel() {
   // character's clip / keyframes change.
   const globalTime = useStore((s) => s.globalTime)
   useStore((s) => s.characters)
-  const globalDuration = characterOrder.length > 0 || hasObjectAnimation ? getAllTimelineDuration() : 0
+  const hasParticles = useStore((s) => s.sceneObjects.some((item) => item.kind === 'particles'))
+  const globalDuration = characterOrder.length > 0 || hasObjectAnimation || hasParticles ? getAllTimelineDuration() : 0
 
   const st = useStore.getState // for imperative setters inside handlers
   function selectActiveClip(name, opts, data = st().animData, inPlace = removeClipMovement) {

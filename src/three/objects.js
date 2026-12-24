@@ -5,6 +5,8 @@ import { disposeObject } from './loadModel.js'
 import { markHistoryAction, pushUndoBatch, registerUndoHistory } from './undoHistory.js'
 import { useStore } from '../store.js'
 import { releaseFollowersOf } from './attach.js'
+import { normalizeParticles } from './particleMath.js'
+import { pickParticles } from './particles.js'
 import { clampUniformScale } from './scaleLimits.js'
 import { getMeshEditsForMeshes, applyMeshEditsToMeshes } from './meshedit.js'
 import {
@@ -295,6 +297,43 @@ export function addImage(map, name, aspect, file, animationKey = null) {
   o.objects.push(entry)
   o.requestRender()
   return { id, animationKey: entry.animationKey, name, format: 'image', kind: 'image' }
+}
+
+// Add a particle effect (smoke, sparks, rain, magic). Its root is an empty group; particles.js draws the particles.
+export function addParticles(settings, name, animationKey = null) {
+  const root = new THREE.Group()
+  root.name = name
+  o.scene.add(root)
+  const id = ++idCounter
+  const entry = {
+    id,
+    animationKey: animationKey || makeAnimationKey(),
+    name,
+    format: 'particles',
+    root,
+    kind: 'particles',
+    particles: normalizeParticles(settings),
+    file: null,
+    attachedBoneName: null,
+    attachedCharacterId: null,
+    attachedBone: null,
+    attachedObjectId: null,
+  }
+  o.objects.push(entry)
+  o.requestRender()
+  return { id, animationKey: entry.animationKey, name, format: 'particles', kind: 'particles', particles: entry.particles }
+}
+
+export function getParticleEntries() {
+  return o.objects.filter((e) => e.kind === 'particles')
+}
+
+export function setObjectParticles(id, settings) {
+  const entry = o.objects.find((e) => e.id === id && e.kind === 'particles')
+  if (!entry) return null
+  entry.particles = normalizeParticles(settings)
+  o.requestRender()
+  return entry.particles
 }
 
 // ---------------------------------------------------------------------------
@@ -691,7 +730,8 @@ function captureObjectClip(entry, isTop) {
     file: entry.file,
     style: entry.style,
     outline: entry.outline,
-    castShadow: entry.kind === 'image' ? false : entry.castShadow !== false,
+    castShadow: entry.kind === 'model' ? entry.castShadow !== false : false,
+    particles: entry.particles,
     local: isTop ? null : objectTransform(entry.root),
     children: o.objects.filter((e) => e.attachedObjectId === entry.id).map((e) => captureObjectClip(e, false)),
   }
@@ -729,13 +769,13 @@ export function pasteObject() {
     root.traverse((obj) => {
       if (!obj.isMesh) return
       meshes.push(obj)
-      obj.castShadow = clip.kind === 'image' ? false : clip.castShadow !== false && !(obj.userData && obj.userData.partNoCast)
+      obj.castShadow = clip.kind !== 'model' ? false : clip.castShadow !== false && !(obj.userData && obj.userData.partNoCast)
       if (obj.userData) obj.userData.objectNoCast = clip.kind !== 'image' && clip.castShadow === false
       obj.receiveShadow = clip.kind !== 'image'
     })
     const id = ++idCounter
     let materials = null
-    if (clip.kind !== 'image') {
+    if (clip.kind === 'model') {
       const materialModel = { meshes }
       recordOriginalMaterials(materialModel)
       materials = materialModel.materials
@@ -752,7 +792,8 @@ export function pasteObject() {
       materials,
       style: clip.style || 'auto',
       outline: clip.outline === undefined ? null : clip.outline,
-      castShadow: clip.kind === 'image' ? false : clip.castShadow !== false,
+      castShadow: clip.kind === 'model' ? clip.castShadow !== false : false,
+      particles: clip.particles,
       attachedBoneName: null,
       attachedCharacterId: null,
       attachedBone: null,
@@ -769,6 +810,7 @@ export function pasteObject() {
         name: entry.name,
         format: entry.format,
         kind: entry.kind,
+        particles: entry.particles,
         attachedToObjectId: entry.attachedObjectId,
         outline: entry.outline,
         nightImmune: meshes.some((m) => m.userData && m.userData.nightImmune) || undefined,
@@ -1061,6 +1103,8 @@ export function pickObjectId(ndcX, ndcY) {
   if (!roots.length) return null
   _pickNdc.set(ndcX, ndcY)
   _pickRaycaster.setFromCamera(_pickNdc, o.camera)
+  const effect = pickParticles(_pickRaycaster) // its marker is drawn over everything, so it wins
+  if (effect) return effect.id
   refreshSkinnedPickBounds(roots)
   const hits = _pickRaycaster.intersectObjects(roots, true)
   if (!hits.length) return null
@@ -1489,12 +1533,13 @@ function objectMeshOverridesByIndex(entry, meshOverrides) {
 
 export function getObjectsForSave(meshOverrides) {
   return o.objects
-    .filter((e) => e.file)
+    .filter((e) => e.file || e.kind === 'particles')
     .map((e) => ({
       kind: e.kind || 'model',
+      particles: e.particles,
       animationKey: e.animationKey,
-      fileName: e.file.name,
-      blob: e.file,
+      fileName: e.file?.name,
+      blob: e.file || undefined,
       name: e.name,
       format: e.format,
       transform: {
@@ -1636,7 +1681,9 @@ export function startObjectAnimation() {
     (!(store.characterOrder || []).length &&
       (Object.values(store.animData?.cameras || {}).some((keys) => keys?.length) ||
         Object.values(store.animData?.lights || {}).some((keys) => keys?.length)))
-  if (!hasKeys) return 0
+  // Particles alone can be played too, but they never add their own length to a character's animation.
+  const particlesOnly = !hasKeys && store.playback !== 'playing' && o.objects.some((e) => e.kind === 'particles')
+  if (!hasKeys && !particlesOnly) return 0
   const duration = getObjectAnimationDuration(store)
   o.animationRest = new Map(o.objects.map((entry) => [entry.animationKey, snapshot(entry.root)]))
   o.sceneAnimationRest = !(store.characterOrder || []).length
@@ -1742,7 +1789,7 @@ export function getAllRootsForExport({ includeHidden = false } = {}) {
     return true
   }
   const props = o.objects
-    .filter(wanted)
+    .filter((e) => e.kind !== 'particles' && wanted(e)) // 3D files have no particles
     .map((e) => ({ root: e.root, name: e.name || 'Object' }))
   const chars = [...o.characterRoots.entries()]
     .filter(([, e]) => wanted(e))
