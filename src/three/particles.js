@@ -19,12 +19,15 @@ const VERTEX = `
   attribute vec3 iVel;
   attribute vec3 iLook; // size, rotation, seed
   attribute vec4 iColor;
+  attribute float iHeat;
   uniform float uStretch;
   uniform float uHeight; // drawing height in pixels
   varying vec2 vUv;
   varying vec4 vColor;
   varying float vSeed;
+  varying float vHeat;
   void main() {
+    vHeat = iHeat;
     vUv = position.xy * 2.0;
     vColor = iColor;
     vSeed = iLook.z;
@@ -53,6 +56,8 @@ const FRAGMENT = `
   varying vec2 vUv;
   varying vec4 vColor;
   varying float vSeed;
+  varying float vHeat;
+  uniform bool uFire;
   float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
   float noise(vec2 p) {
     vec2 i = floor(p), f = fract(p);
@@ -74,10 +79,11 @@ const FRAGMENT = `
     }
     a *= vColor.a;
     if (a < 0.003) discard;
-    gl_FragColor = vec4(vColor.rgb * uBrightness, a);
+    gl_FragColor = vec4(vColor.rgb * (uFire ? mix(1.0, uBrightness, vHeat) : uBrightness), a);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
     gl_FragColor.rgb *= a;
+    if (uFire) gl_FragColor.a *= 1.0 - 0.35 * vHeat; // flame lets some light through, so it glows; smoke covers
   }
 `
 
@@ -140,7 +146,7 @@ function makeSystem(entry, scene) {
   const material = new THREE.ShaderMaterial({
     vertexShader: VERTEX,
     fragmentShader: FRAGMENT,
-    uniforms: { uShape: { value: 0 }, uStretch: { value: 0 }, uBrightness: { value: 1 }, uHeight: { value: 1080 } },
+    uniforms: { uFire: { value: false }, uShape: { value: 0 }, uStretch: { value: 0 }, uBrightness: { value: 1 }, uHeight: { value: 1080 } },
     transparent: true,
     depthWrite: false,
     side: THREE.DoubleSide,
@@ -186,7 +192,7 @@ function setCapacity(system, count) {
   if (system.capacity >= count) return
   const { geometry } = system.mesh
   geometry.dispose() // frees the smaller buffers
-  for (const [name, size] of [['iPos', 3], ['iVel', 3], ['iLook', 3], ['iColor', 4]]) {
+  for (const [name, size] of [['iPos', 3], ['iVel', 3], ['iLook', 3], ['iColor', 4], ['iHeat', 1]]) {
     const attribute = new THREE.InstancedBufferAttribute(new Float32Array(count * size), size)
     attribute.setUsage(THREE.DynamicDrawUsage)
     geometry.setAttribute(name, attribute)
@@ -220,21 +226,28 @@ function fill(system, settings, n, camera) {
   const vel = geometry.attributes.iVel
   const shape = geometry.attributes.iLook
   const color = geometry.attributes.iColor
+  const heat = geometry.attributes.iHeat
   for (let i = 0; i < n; i++) {
     const o = order[i] * STRIDE
     const f = scratch[o + 9]
     pos.setXYZ(i, scratch[o], scratch[o + 1], scratch[o + 2])
     vel.setXYZ(i, scratch[o + 3], scratch[o + 4], scratch[o + 5])
     shape.setXYZ(i, scratch[o + 6], scratch[o + 7], scratch[o + 8])
-    color.setXYZW(i, from.r + (to.r - from.r) * f, from.g + (to.g - from.g) * f, from.b + (to.b - from.b) * f, scratch[o + 10])
+    const hot = scratch[o + 11]
+    heat.setX(i, hot)
+    if (look.fire) { // yellow-hot, then ember red, then smoke
+      const ember = hot * (1 - 0.6 * (1 - hot))
+      color.setXYZW(i, to.r + (from.r - to.r) * hot, to.g + (from.g * ember - to.g) * hot, to.b + (from.b * ember * ember - to.b) * hot, scratch[o + 10])
+    } else color.setXYZW(i, from.r + (to.r - from.r) * f, from.g + (to.g - from.g) * f, from.b + (to.b - from.b) * f, scratch[o + 10])
   }
-  for (const attribute of [pos, vel, shape, color]) {
+  for (const attribute of [pos, vel, shape, color, heat]) {
     attribute.clearUpdateRanges()
     attribute.addUpdateRange(0, n * attribute.itemSize)
     attribute.needsUpdate = true
   }
   geometry.instanceCount = n
   material.uniforms.uShape.value = SHAPES[look.shape]
+  material.uniforms.uFire.value = !!look.fire
   material.uniforms.uStretch.value = look.stretch || 0
   material.uniforms.uBrightness.value = settings.brightness
   material.blendDst = look.additive ? THREE.OneFactor : THREE.OneMinusSrcAlphaFactor
@@ -244,7 +257,8 @@ function fill(system, settings, n, camera) {
 //   entries   [{ root, particles }] from objects.js
 //   onScreen  an ordinary viewport frame (not an exported one): the markers may show
 //   exact     a frame of an image sequence: the timeline's own time, even at 0
-export function updateParticles(entries, { scene, camera, floorY = 0, globalRunning = false, onScreen = true, exact = false, redraw } = {}) {
+//   moment    which moment it is, from particleClock
+export function updateParticles(entries, { scene, camera, floorY = 0, globalRunning = false, onScreen = true, exact = false, redraw, moment = null } = {}) {
   for (const [entry, system] of systems) {
     if (entries.includes(entry)) continue
     disposeSystem(system)
@@ -252,7 +266,7 @@ export function updateParticles(entries, { scene, camera, floorY = 0, globalRunn
   }
   if (!entries.length || !scene) return
   const s = useStore.getState()
-  const moment = particleClock(s, { globalRunning, exact })
+  moment ||= particleClock(s, { globalRunning, exact })
   const now = typeof performance !== 'undefined' ? performance.now() / 1000 : 0
   // After an edit the recorded path may be wrong: forget it, and it is recorded again on the next play.
   const stamp = projectChangeStamp()
@@ -276,7 +290,8 @@ export function updateParticles(entries, { scene, camera, floorY = 0, globalRunn
     let settings = entry.particles
     let time
     let matrixAt
-    if (moment.live) {
+    const live = moment.live && !(settings.quiet && s.selectedObjectId !== entry.id)
+    if (live) {
       running = true
       settings = previewSettings(settings)
       time = now
@@ -294,7 +309,7 @@ export function updateParticles(entries, { scene, camera, floorY = 0, globalRunn
         return earlier || system.timeline.at(Math.max(0, t)) || current
       }
     }
-    system.wasLive = moment.live
+    system.wasLive = live
     if (settings.follow) matrixAt = () => current
     fill(system, settings, evaluateParticles(settings, time, matrixAt, scratch, floorY), camera)
 
@@ -330,7 +345,8 @@ export function pickParticles(raycaster) {
 // Does any visible effect shine brighter than white (so Glow has something to work on)?
 export function particlesGlow() {
   for (const [entry, { mesh }] of systems) {
-    if (mesh.visible && particlePreset(entry.particles.preset).look.additive && entry.particles.brightness > 1) return true
+    const { look } = particlePreset(entry.particles.preset)
+    if (mesh.visible && (look.additive || look.fire) && entry.particles.brightness > 1) return true
   }
   return false
 }

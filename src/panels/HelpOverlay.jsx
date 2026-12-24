@@ -65,7 +65,7 @@ const STEPS = [
     optional: true,
     body: (
       <>
-        In <b>Scene</b>, Objects adds props, backgrounds and particles (smoke, sparks, rain, magic), Cameras captures the current view (look through it with 📷
+        In <b>Scene</b>, Objects adds props, backgrounds and particles (smoke, sparks, rain, magic, explosions), Cameras captures the current view (look through it with 📷
         and keyframe it to move), and Lights places lights. Models with transparent textures get a{' '}
         <b>Transparency</b> checkbox: untick it if inner parts (like teeth) show through the skin.
       </>

@@ -554,6 +554,12 @@ export function clearPoseModel() {
   clearLimitsModel()
 }
 
+// Out of sight (and out of reach of the mouse) while the character is blown to pieces.
+export function setBoneDotsInSight(on) {
+  p.points?.layers.set(0)
+  if (!on) p.points?.layers.disableAll()
+}
+
 // Called each render (before draw) to park each dot on its bone's head and tint
 // the selected one. Reads live world matrices, so it tracks bones during a drag.
 export function updateBoneHelpers() {

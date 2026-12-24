@@ -243,7 +243,7 @@ export default function TitleBar({ onOpenSettings, onOpenPoseFinder, onOpenMotio
     (s) =>
       Object.values(s.objectAnimData || {}).some((keys) => keys && keys.length) ||
       Object.values(s.objectAttachmentData || {}).some((track) => track?.keys?.length) ||
-      s.sceneObjects.some((item) => item.kind === 'particles'),
+      s.sceneObjects.some((item) => item.kind === 'particles' || item.debris),
   )
   const hasSceneContent = hasCharacter || sceneObjects.length > 0
   const fsAccess = hasFileSystemAccess()

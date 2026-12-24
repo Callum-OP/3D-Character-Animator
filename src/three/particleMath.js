@@ -17,6 +17,7 @@ export const MAX_PARTICLES = 3000
 //   ring      starts on the rim of the area instead of anywhere in it
 //   swirl     turns per second around the effect's upright axis
 //   box       fills the area as a box, not a flat disc
+//   fire      starts as glowing flame (`color`) and cools into smoke (`colorEnd`)
 export const PARTICLE_PRESETS = [
   {
     id: 'smoke', label: 'Smoke', icon: '💨', hint: 'Soft drifting smoke, for a chimney, a fire or a wreck',
@@ -54,6 +55,12 @@ export const PARTICLE_PRESETS = [
     count: 180, life: 1.2, size: 0.12, speed: 4.5, spread: 1, gravity: 0.6, area: 0.05, brightness: 3, opacity: 1,
     color: '#ffe08a', colorEnd: '#ff4fd8', burst: true,
   },
+  {
+    id: 'explosion', label: 'Fiery explosion', icon: '🔥', hint: 'A ball of fire that turns into a rising cloud of smoke',
+    look: { shape: 'puff', additive: false, fire: true, grow: 2.8, drag: 5, sway: 0.25 }, height: 0.6,
+    count: 170, life: 3, size: 0.3, speed: 6, spread: 1, gravity: -1.4, area: 0.3, brightness: 1.7, opacity: 0.5,
+    color: '#ffb840', colorEnd: '#57514d', burst: true,
+  },
 ]
 
 export const particlePreset = (id) => PARTICLE_PRESETS.find((p) => p.id === id) || PARTICLE_PRESETS[0]
@@ -83,6 +90,7 @@ export function normalizeParticles(raw) {
   out.burst = !!(raw?.burst ?? base.burst)
   out.floor = !!(raw?.floor ?? base.floor)
   out.follow = !!raw?.follow
+  out.quiet = !!raw?.quiet // made by an explosion: does not show off while the timeline is at rest
   return out
 }
 
@@ -108,8 +116,9 @@ const smooth = (a, b, x) => {
   return t * t * (3 - 2 * t)
 }
 
-// Per particle: x y z, velocity x y z, size, rotation, shape seed, how far through its colours (0..1), opacity.
-export const STRIDE = 11
+// Per particle: x y z, velocity x y z, size, rotation, shape seed, how far through its colours (0..1), opacity,
+// heat (1 = burning and giving off light, 0 = not).
+export const STRIDE = 12
 
 // Work out every particle alive at `time`. Fills `out` (Float32Array, STRIDE numbers each, world space); returns how many.
 //   matrixAt(bornAt)  the effect's world matrix (16 numbers) when that particle was born, so a moving effect leaves a trail
@@ -139,7 +148,9 @@ export function evaluateParticles(s, time, matrixAt, out, floorY = 0) {
       if (born >= end) continue
     }
     const age = time - born
-    const life = look.steady ? s.life : s.life * (0.65 + 0.35 * rnd(i, k, 1, s.seed))
+    let life = look.steady ? s.life : s.life * (0.65 + 0.35 * rnd(i, k, 1, s.seed))
+    const flash = look.fire && i % 3 === 0 // a third are flames only: gone before the smoke
+    if (flash) life *= 0.2
     if (age < 0 || age >= life) continue
     const f = age / life
 
@@ -209,6 +220,12 @@ export function evaluateParticles(s, time, matrixAt, out, floorY = 0) {
     out[o + 8] = rnd(i, k, 12, s.seed)
     out[o + 9] = f
     out[o + 10] = alpha
+    out[o + 11] = 0
+    if (look.fire) {
+      const burning = s.life * (0.06 + 0.13 * rnd(i, k, 13, s.seed))
+      out[o + 11] = flash ? 1 : 1 - smooth(burning * 0.5, burning * 1.6, age)
+      if (flash) out[o + 6] *= 0.8
+    }
     n++
   }
   return n

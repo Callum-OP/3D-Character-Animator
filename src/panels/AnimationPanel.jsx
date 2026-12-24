@@ -82,6 +82,8 @@ import {
 import { setAllDangleCollisionsUndoable } from '../three/dangle.js'
 import * as THREE from 'three'
 import { simulateRagdollClip } from '../three/ragdoll.js'
+import { isBlastHidden } from '../three/debris.js'
+import { ObjectRagdoll, ExplodeSection } from './PhysicsSection.jsx'
 import {
   getObjectRoots,
   getObjectRootById,
@@ -226,7 +228,7 @@ function ObjectMovementEditor({ onScrub, onCharacterKeyframe, onCharacterTrackCh
   const sceneLights = useStore((s) => s.sceneLights)
   const activeCharacterId = useStore((s) => s.activeCharacterId)
   const objectAnimData = useStore((s) => s.objectAnimData)
-  const hasParticles = useStore((s) => s.sceneObjects.some((item) => item.kind === 'particles'))
+  const hasParticles = useStore((s) => s.sceneObjects.some((item) => item.kind === 'particles' || item.debris))
   const objectAttachmentData = useStore((s) => s.objectAttachmentData)
   const globalTime = useStore((s) => s.globalTime)
   const duration = useStore((s) => s.objectAnimDuration)
@@ -748,6 +750,13 @@ function ObjectMovementEditor({ onScrub, onCharacterKeyframe, onCharacterTrackCh
         <ObjectSpeed animationKey={selected.animationKey} onScrub={scrubObjectAnimation} onPlay={onPlay} playing={playing} />
       )}
 
+      {selected.kind === 'model' && !selected.isCharacter && (
+        <section className="movement-track" aria-label="Ragdoll and explosion" style={{ marginTop: 12 }}>
+          <ObjectRagdoll id={selected.id} />
+          <ExplodeSection id={selected.id} />
+        </section>
+      )}
+
       {selected.animationKey && !selected.isCharacter && (
         <section className="movement-track" aria-labelledby="attachment-track-heading" style={{ marginTop: 12 }}>
           <div className="movement-heading" id="attachment-track-heading">Pick up / release</div>
@@ -900,7 +909,9 @@ export default function AnimationPanel() {
   const setStopAtFirstClipEnd = useStore((s) => s.setStopAtFirstClipEnd)
   const objectAnimData = useStore((s) => s.objectAnimData)
   const objectAttachmentData = useStore((s) => s.objectAttachmentData)
+  const allDebris = useStore((s) => s.sceneObjects.some((item) => item.debris))
   const hasObjectAnimation =
+    allDebris ||
     Object.values(objectAnimData || {}).some((keys) => keys && keys.length) ||
     Object.values(objectAttachmentData || {}).some((track) => track?.keys?.length) ||
     (characterOrder.length === 0 &&
@@ -1563,7 +1574,7 @@ export default function AnimationPanel() {
     }
     const obstacles = []
     for (const root of getObjectRoots()) {
-      if (!root.visible) continue
+      if (!root.visible || isBlastHidden(root)) continue
       root.updateWorldMatrix(true, true)
       root.traverse((obj) => {
         if (obj.isMesh) obstacles.push(new THREE.Box3().setFromObject(obj))
@@ -2943,9 +2954,10 @@ export default function AnimationPanel() {
                   onClick={onRagdoll}
                   title="Let the character fall limply to the ground from its current pose — the fall is saved as a clip"
                 >
-                  💥 Ragdoll to ground
+                  🤸 Ragdoll to ground
                 </button>
                 {ragdollMsg && <div className="pose-msg">{ragdollMsg}</div>}
+                <ExplodeSection id={activeCharacterId} />
               </>
             )}
             </div>

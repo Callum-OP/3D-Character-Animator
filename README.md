@@ -116,7 +116,7 @@ mocap retargeting, allows mesh-level edits for accessories and clothing, and add
   bone, with attach/detach changes keyed to the All animation playhead. The app
   also supports root motion capture for characters that walk through the scene
   instead of staying fixed in place.
-- **Particles** — add **smoke, sparks, rain, magic sparkles, a magic swirl or a magic burst** from **Add particles** in the
+- **Particles** — add **smoke, sparks, rain, magic sparkles, a magic swirl, a magic burst or a fiery explosion** from **Add particles** in the
   Objects panel (or Edit → Add → Particles). An effect is an object like any other: move, turn and resize it, keyframe it, or
   attach it to a bone or another object. Change its amount, size, speed, spread, colours, brightness and more, and set
   when it starts and how long it lasts. It runs live while nothing is playing; once you play or scrub, every
@@ -131,6 +131,14 @@ mocap retargeting, allows mesh-level edits for accessories and clothing, and add
   jiggle and secondary motion for hair, accessories, and loose parts.
 - **Add bones to hair, hoods and capes** — in Mesh mode, pick faces across one or more compatible skinned parts, choose how many bones and chains, and the bones and skin weights are built for you. New rigs attach to the original skeleton by default; attaching one added rig to another is an explicit opt-in. Duplicate a rig with its physics, then edit its face selection and settings. The newest rig controls overlapping faces. Deleting never removes dependent rigs automatically. Rigs are saved with projects and scene layouts, restored before saved poses, included in glTF/GLB exports, and undoable.
 - **Blend clothing with body** — in either Pose view, blend the original body skinning with the added-bone skinning so clothing can follow body bends while its added bones can still swing during animation. This is an approximate blend, limited to the four strongest retained influences, not a cloth simulation. It applies to rigs created with Add bones, whose original weights are available; existing imported dangle bones are not changed. Turning it off restores the added-bone weights. The setting is saved per character with projects and scene layouts.
+- **Object ragdoll** — select a 3D object (or several) and press **Ragdoll** in the Animate panel: it falls over from where it
+  is at the playhead, bumping into the ground, scenery, characters and the other falling objects. **Push** and **Falls** set how
+  hard and which way it is knocked. The fall is saved as ordinary movement keys.
+- **Explosion** — right under Ragdoll, for objects (Animate panel) and characters (More tools → Character tools). **Explode**
+  breaks it into solid chunks at the playhead that fly, tumble and land. **Pieces** and **Strength** set how many and how hard;
+  **Explosion effects** adds a fireball that turns into smoke. The original is not deleted: it shows until the blast, and
+  undoing (or deleting the "pieces" object) makes it whole again. Chunks do not push other objects, and 3D exports hold the
+  chunks as they are at the current moment, without their movement.
 - **Ragdoll and physics-based motion** — bake a ragdoll-style animation from a
   posed character or motion clip, then reuse it as a generated clip with the same
   timeline and export flow as other animation data.

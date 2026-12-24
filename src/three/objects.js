@@ -7,6 +7,7 @@ import { useStore } from '../store.js'
 import { releaseFollowersOf } from './attach.js'
 import { normalizeParticles } from './particleMath.js'
 import { pickParticles } from './particles.js'
+import { normalizeDebris, debrisEnd, isBlastHidden, showCopy } from './debris.js'
 import { clampUniformScale } from './scaleLimits.js'
 import { getMeshEditsForMeshes, applyMeshEditsToMeshes } from './meshedit.js'
 import {
@@ -324,6 +325,23 @@ export function addParticles(settings, name, animationKey = null) {
   return { id, animationKey: entry.animationKey, name, format: 'particles', kind: 'particles', particles: entry.particles }
 }
 
+// Objects that are the pieces of an explosion (see debris.js).
+export function getDebrisEntries() {
+  return o.objects.filter((e) => e.debris)
+}
+
+export function setObjectDebris(id, debris) {
+  const entry = o.objects.find((e) => e.id === id && e.kind === 'model')
+  if (!entry) return null
+  entry.debris = normalizeDebris(debris)
+  o.requestRender()
+  return entry.debris
+}
+
+export function getObjectRootByAnimationKey(key) {
+  return o.objects.find((e) => e.animationKey === key)?.root || null
+}
+
 export function getParticleEntries() {
   return o.objects.filter((e) => e.kind === 'particles')
 }
@@ -415,7 +433,7 @@ export function getObjectAnimationDuration(store = useStore.getState()) {
     (end, keys) => Math.max(end, keys?.[keys.length - 1]?.time || 0),
     0,
   )
-  return Math.max(0.1, Number(store.objectAnimDuration) || 2, transformEnd, attachmentEnd, cameraEnd, lightEnd)
+  return Math.max(0.1, Number(store.objectAnimDuration) || 2, transformEnd, attachmentEnd, cameraEnd, lightEnd, debrisEnd(store.sceneObjects))
 }
 
 function applyObjectTransform(root, transform) {
@@ -732,6 +750,7 @@ function captureObjectClip(entry, isTop) {
     outline: entry.outline,
     castShadow: entry.kind === 'model' ? entry.castShadow !== false : false,
     particles: entry.particles,
+    debris: entry.debris,
     local: isTop ? null : objectTransform(entry.root),
     children: o.objects.filter((e) => e.attachedObjectId === entry.id).map((e) => captureObjectClip(e, false)),
   }
@@ -794,6 +813,7 @@ export function pasteObject() {
       outline: clip.outline === undefined ? null : clip.outline,
       castShadow: clip.kind === 'model' ? clip.castShadow !== false : false,
       particles: clip.particles,
+      debris: clip.debris,
       attachedBoneName: null,
       attachedCharacterId: null,
       attachedBone: null,
@@ -811,6 +831,7 @@ export function pasteObject() {
         format: entry.format,
         kind: entry.kind,
         particles: entry.particles,
+        debris: entry.debris,
         attachedToObjectId: entry.attachedObjectId,
         outline: entry.outline,
         nightImmune: meshes.some((m) => m.userData && m.userData.nightImmune) || undefined,
@@ -1040,6 +1061,7 @@ function stripRiders(root) {
 
 function cloneObjectRoot(source, originalMaterials = null) {
   const root = source.clone(true)
+  showCopy(root)
   stripRiders(root)
   let meshIndex = 0
   root.traverse((obj) => {
@@ -1537,6 +1559,7 @@ export function getObjectsForSave(meshOverrides) {
     .map((e) => ({
       kind: e.kind || 'model',
       particles: e.particles,
+      debris: e.debris || undefined,
       animationKey: e.animationKey,
       fileName: e.file?.name,
       blob: e.file || undefined,
@@ -1678,6 +1701,7 @@ export function startObjectAnimation() {
   const hasKeys =
     Object.values(store.objectAnimData || {}).some((keys) => keys?.length) ||
     Object.values(store.objectAttachmentData || {}).some((track) => track?.keys?.length) ||
+    debrisEnd(store.sceneObjects) > 0 ||
     (!(store.characterOrder || []).length &&
       (Object.values(store.animData?.cameras || {}).some((keys) => keys?.length) ||
         Object.values(store.animData?.lights || {}).some((keys) => keys?.length)))
@@ -1784,6 +1808,7 @@ export function getObjectRootById(id) {
 // Hidden ones are left out unless includeHidden. A prop riding on something hidden is off screen too, so it counts as hidden.
 export function getAllRootsForExport({ includeHidden = false } = {}) {
   const wanted = (e) => {
+    if (isBlastHidden(e.root) && (e.debris || !includeHidden)) return false // the file shows the moment on screen
     if (includeHidden) return true
     for (let node = e.root; node; node = node.parent) if (!node.visible) return false
     return true

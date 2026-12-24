@@ -68,6 +68,7 @@ import {
   setPoseModel,
   clearPoseModel,
   updateBoneHelpers,
+  setBoneDotsInSight,
   disposePosing,
   suspendPosing,
   resumePosing,
@@ -214,7 +215,8 @@ import {
   getMotionPathMoment,
   withActiveCharacterPoses,
 } from './animation.js'
-import { updateParticles, particlesGlow, disposeParticles } from './particles.js'
+import { updateParticles, particleClock, particlesGlow, disposeParticles } from './particles.js'
+import { updateDebris, isBlastHidden, debrisEnd, remapDebris } from './debris.js'
 import { normalizeParticles, particlePreset } from './particleMath.js'
 import { motionPathTimes, renderMotionPath, disposeMotionPath } from './motionPath.js'
 import { startWorkingFromClip } from './clipSave.js'
@@ -245,6 +247,9 @@ import {
   addImage,
   addParticles,
   getParticleEntries,
+  getDebrisEntries,
+  setObjectDebris,
+  getObjectRootByAnimationKey,
   setObjectParticles,
   copyObject,
   pasteObject,
@@ -1079,7 +1084,19 @@ function renderOnce({ cameraOnly = false, mayWait = false } = {}) {
   updateLightSources() // ghost source sphere on the selected light + size-driven shadow softness
   const camera = state.viewCamera || state.camera
   if (camera === state.camera) updateFreeCameraClipping()
-  updateParticles(getParticleEntries(), {
+  // One clock for the pieces of an explosion and the effects around them, so they always agree.
+  const particleEntries = getParticleEntries()
+  const debrisEntries = getDebrisEntries()
+  const moment = particleEntries.length || debrisEntries.length
+    ? particleClock(useStore.getState(), { globalRunning: globalClock, exact: state.capturingFrames })
+    : null
+  updateDebris(debrisEntries, moment?.time || 0, {
+    rootOfObject: getObjectRootByAnimationKey,
+    rootOfCharacter: (id) => state.characters.get(id)?.root,
+  })
+  setBoneDotsInSight(!isBlastHidden(state.currentModel?.root))
+  updateParticles(particleEntries, {
+    moment,
     scene: state.scene,
     camera,
     floorY: state.groundY,
@@ -1758,7 +1775,8 @@ function hasKeys(v) {
 
 function objectKeysExist(store) {
   return Object.values(store.objectAnimData || {}).some((keys) => keys && keys.length) ||
-    Object.values(store.objectAttachmentData || {}).some((track) => track?.keys?.length)
+    Object.values(store.objectAttachmentData || {}).some((track) => track?.keys?.length) ||
+    debrisEnd(store.sceneObjects) > 0
 }
 
 function standaloneCameraLightKeysExist(store) {
@@ -2605,6 +2623,58 @@ export function addParticleEffect(settings, { name, animationKey, recordHistory 
   if (recordHistory) recordObjectAdded(meta.id)
   requestRender()
   return meta
+}
+
+// Every loaded character, as { id, model }.
+export function getCharacterModels() {
+  return [...state.characters].map(([id, model]) => ({ id, model }))
+}
+
+// Which moment the viewport is showing, in seconds (the playhead that moved last).
+export function getSceneMoment() {
+  return particleClock(useStore.getState(), { globalRunning: globalClock }).time
+}
+
+// Make an object the pieces of an explosion (see debris.js), on the live object and in the list.
+export function setObjectDebrisById(id, raw) {
+  const debris = setObjectDebris(id, raw)
+  if (debris) useStore.setState((s) => ({ sceneObjects: s.sceneObjects.map((item) => (item.id === id ? { ...item, debris } : item)) }))
+  return debris
+}
+
+// Log several objects that were added together as one undo step.
+export function recordObjectsAdded(ids) {
+  const batches = ids.map((id) => pushPresenceBatch('add', id))
+  pushUndoBatch('object', {
+    entries: [],
+    kind: 'add',
+    run(direction) {
+      if (direction === 'undo') for (const b of [...batches].reverse()) removePresence(b)
+      else for (const b of batches) restorePresence(b)
+      requestRender()
+    },
+    discard() {
+      batches.forEach((b) => b.discard())
+    },
+  })
+}
+
+// What a part really looks like, for writing it into a file: its materials with every edit, and its geometry when
+// painted regions have to be split off. { material, geometry? }
+export function getPartExportLook(mesh) {
+  let owner = getObjectMaterialModelForMesh(mesh)
+  let overrides = useStore.getState().meshOverrides
+  if (!owner) {
+    for (const [id, c] of state.characters) {
+      if (!c.meshes.includes(mesh)) continue
+      owner = c
+      if (id !== state.activeCharacterId) overrides = useStore.getState().characters[id]?.meshOverrides || {}
+    }
+  }
+  const ov = overrides[mesh.uuid]
+  const material = (owner && materialsForExport(owner, mesh, ov)) || mesh.material
+  if (!ov?.regions || mesh.isSkinnedMesh) return { material }
+  return bakeRegionsForExport(mesh, ov.regions, material) || { material }
 }
 
 // Change an effect's settings. A slider drag arrives as many small changes: they become one undo step.
@@ -4624,6 +4694,15 @@ export function clearProjectScene() {
   trimMemory(state.renderer)
 }
 
+// Explosions that came with those props: point them at the characters and props they blew up, as they are known now.
+function reconnectDebris(restoredObjects, characterIds) {
+  const keys = new Map(restoredObjects.map((r) => [r.obj.animationKey, r.animationKey]))
+  for (const { obj, id } of restoredObjects) {
+    const debris = obj.debris && useStore.getState().sceneObjects.find((item) => item.id === id)?.debris
+    if (debris) setObjectDebrisById(id, remapDebris(debris, characterIds, keys))
+  }
+}
+
 // Props that were attached to another prop: once every prop exists, re-parent them (their saved transform is
 // already relative to the parent) and put that transform back. `restoredObjects` come from restoreObjectRecord;
 // parents are found by the SAVED animation key (obj.animationKey), whatever key each prop ended up with.
@@ -4662,6 +4741,7 @@ async function restoreObjectRecord(obj, { animationKey = obj.animationKey, attac
   }
   setObjectTransform(meta.id, obj.transform)
   setObjectVisibleById(meta.id, obj.visible !== false, false)
+  if (obj.debris) setObjectDebrisById(meta.id, obj.debris)
   // Restore this prop's per-part (mesh) overrides — saved keyed by mesh
   // INDEX (see objectMeshOverridesByIndex in objects.js), remapped here
   // onto whatever fresh uuids this load just gave its meshes.
@@ -4826,6 +4906,7 @@ async function applyProjectDataNow(record) {
   }
 
   let activeIdToRestore = null
+  const newCharacterIds = new Map() // saved id -> id here
   const skippedPartRigs = []
   for (let i = 0; i < characterRecords.length; i++) {
     const c = characterRecords[i]
@@ -4833,6 +4914,7 @@ async function applyProjectDataNow(record) {
     // The first character replaces the (already-empty) active slot; every
     // subsequent one is added alongside it as its own character.
     const id = await restoreCharacterRecord(c, { addNew: i > 0, legacyAnimData: record.format === 'project-v1' ? record.animData : null, skippedPartRigs, pendingIk })
+    newCharacterIds.set(c.id, id)
     if (c.isActive || (record.format === 'project-v1' && i === 0)) activeIdToRestore = id
   }
   if (skippedPartRigs.length) {
@@ -4894,6 +4976,7 @@ async function applyProjectDataNow(record) {
   }
 
   reattachRestoredObjectParents(restoredObjects)
+  reconnectDebris(restoredObjects, newCharacterIds)
 
   const objectAnimData = record.objectAnimData || {}
   const objectAttachmentData = record.objectAttachmentData || {}
@@ -5011,6 +5094,7 @@ export async function importProjectData(record) {
   const skippedPartRigs = []
   const pendingIk = []
   const importedCharacterIds = []
+  const newCharacterIds = new Map() // saved id -> id here
   let importedActiveId = null
   let restoredObjects = []
   let lightCount = 0
@@ -5025,6 +5109,7 @@ export async function importProjectData(record) {
         pendingIk,
       })
       importedCharacterIds.push(id)
+      newCharacterIds.set(c.id, id)
       if (c.isActive) importedActiveId = id
     }
     if (importedActiveId == null) importedActiveId = importedCharacterIds[importedCharacterIds.length - 1] ?? null
@@ -5038,6 +5123,7 @@ export async function importProjectData(record) {
       restoredObjects.push(await restoreObjectRecord(obj, { animationKey: null, attachTo: importedActiveId }))
     }
     reattachRestoredObjectParents(restoredObjects)
+    reconnectDebris(restoredObjects, newCharacterIds)
 
     // Keyframes: carry each prop's tracks over to the key it was given here.
     const savedAnim = record.objectAnimData || {}
