@@ -98,6 +98,9 @@ mocap retargeting, allows mesh-level edits for accessories and clothing, and add
   camera views at specific times. Rendering and video export follow the active
   camera and cut timing. The main camera (the free view) can also follow the
   active character as it moves.
+- **Mix clips** — turn two clips into one: play one and then the other with a smooth
+  change (walk to run, matched so the steps line up), or both at once (a wave from
+  the arms over a walk). In Animate, under **Mix clips**; the originals are kept.
 - **Mocap import and retargeting** — import BVH motion capture, auto-map bones by
   body part and side, manually correct any mapping in the mapping editor, and
   retarget motion onto the loaded rig. Converted clips can be applied as a pose or

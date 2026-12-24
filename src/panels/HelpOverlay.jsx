@@ -55,7 +55,7 @@ const STEPS = [
       <>
         In <b>Animate</b>, play a built-in clip, import motion capture (<code>.bvh</code>), or make your own: set the
         Duration, move the playhead and press <b>Key Position</b> to save the character's place, pose and shape keys at
-        that moment. Tick <b>Motion path</b> to see outlines of the frames before and after. Open <b>Speed</b> to make a move start slowly, stop softly or bounce. Open <b>Sound &amp; lip sync</b> to add a voice or music and make a character's mouth follow it. Sliding feet, jitter or floor clipping? <b>Tools ▸ Tidy Poses…</b> cleans a clip up and can make
+        that moment. Tick <b>Motion path</b> to see outlines of the frames before and after. Open <b>Speed</b> to make a move start slowly, stop softly or bounce. Open <b>Sound &amp; lip sync</b> to add a voice or music and make a character's mouth follow it. Open <b>Mix clips</b> to go smoothly from one clip to another (walk to run), or play two at once (wave while walking). Sliding feet, jitter or floor clipping? <b>Tools ▸ Tidy Poses…</b> cleans a clip up and can make
         it loop seamlessly.
       </>
     ),

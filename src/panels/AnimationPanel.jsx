@@ -4,6 +4,7 @@ import { useStore } from '../store.js'
 import EditableValue from './EditableValue.jsx'
 import RetargetEditor from './RetargetEditor.jsx'
 import LockInPlaceSection from './LockInPlaceSection.jsx'
+import MixClipsSection from './MixClipsSection.jsx'
 import MotionPathControl from './MotionPathControl.jsx'
 import { CharacterSpeed, ObjectSpeed } from './SpeedPanel.jsx'
 import ShapeKeyPicker from './ShapeKeyPicker.jsx'
@@ -31,6 +32,7 @@ import {
   blendClipFrames,
   groundClip,
   combineClips,
+  mixClips,
   clipFromTracks,
   addGeneratedClip,
   exportClipJSON,
@@ -2067,6 +2069,21 @@ export default function AnimationPanel() {
     setBvhMsg(`Combined ${combineSel.length} clips into “${newName}”, in the order you picked them.`)
   }
 
+  // Animate > Mix clips. `replace` names an earlier try to take the place of.
+  function onMixClips(recipe, replace) {
+    const made = mixClips(recipe, animFps)
+    if (made.error) return made
+    let { name } = made
+    if (replace && removeClip(replace)) {
+      st().removeImportedClipName(replace)
+      name = renameClip(name, replace) || name
+    }
+    armClip(name)
+    play()
+    st().setPlayback('playing')
+    return { name }
+  }
+
   const playing = playback === 'playing'
 
   return (
@@ -2485,6 +2502,7 @@ export default function AnimationPanel() {
           <div className="anim-extras-tabs" role="tablist" aria-label="More animation tools">
             {[
               ['clips', 'Manage clips'],
+              ...(hasBones ? [['mix', 'Mix clips']] : []),
               ['edit', 'Edit current clip'],
               ['character', 'Character tools'],
               ['files', '3D clip files'],
@@ -2519,7 +2537,7 @@ export default function AnimationPanel() {
                 Clips on this character ({clipNames.length})
               </div>
               <div className="kf-help">
-                Tick clips in playback order to combine them, or press × on a checked clip to delete the checked imported clips.
+                Tick clips in playback order to join them end to end, or press × on a checked clip to delete the checked imported clips. For a smooth change, or two at once, use <b>Mix clips</b>.
               </div>
               <div className="kf-list" style={{ maxHeight: 220 }}>
                 {clipNames.map((name, i) => {
@@ -2616,6 +2634,12 @@ export default function AnimationPanel() {
                 )}
               </div>
 
+            </div>
+          )}
+
+          {extrasTab === 'mix' && hasBones && (
+            <div className="anim-extras-body" role="tabpanel" aria-label="Mix clips">
+              <MixClipsSection key={activeCharacterId} clipNames={clipNames} onMix={onMixClips} />
             </div>
           )}
 

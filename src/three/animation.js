@@ -3,6 +3,8 @@ import { makeClipNamesUnique, uniqueClipName } from './clipNames.js'
 import { hasEditorKeys, editorKeyTimes, editorKeysFingerprint } from './editorKeys.js'
 import { blendTracks, mirrorRootContinuation } from './clipTrackEdits.js'
 import { mirrorBodyBones } from './mirrorBodyRegion.js'
+import { findHip } from './followCharacter.js'
+import { layOutKeys, layerTakes, partBones, sequenceTakes } from './mixClips.js'
 import { groundCharacter } from './clipGround.js'
 import { clipSectionRanges, easeAt, expandEasedKeys, retimeKeys, retimeTracks } from './speedCurves.js'
 import { parseBVH, retargetParsed, buildSlotMapping, buildNameMatch, mergeNames } from './bvh.js'
@@ -989,6 +991,187 @@ export function combineClips(names, fps, opts = {}) {
   return addGeneratedClip(combined)
 }
 
+// --- Mixing two clips (Animate > Mix clips; the maths is in mixClips.js) ---------------------------------------------
+
+const boneOfTrack = (track, bones) => {
+  const { nodeName, propertyName } = THREE.PropertyBinding.parseTrackName(track.name)
+  return { propertyName, bone: bones.find((b) => b.name === nodeName || b.uuid === nodeName) || null }
+}
+
+// Is it a held pose (still), or does it end in (nearly) the pose it began in, so that it can be repeated (loops)?
+const POSE_SECONDS = 0.2 // imported poses arrive as clips a few frames long
+function clipNature(clip) {
+  let worst = 0
+  let moves = false
+  const q = new THREE.Quaternion()
+  for (const track of clip.tracks) {
+    if (!/\.quaternion$/.test(track.name) || track.times.length < 2) continue
+    if (!boneOfTrack(track, a.model.bones).bone) continue
+    const v = track.values
+    const first = new THREE.Quaternion().fromArray(v, 0)
+    worst = Math.max(worst, first.angleTo(q.fromArray(v, v.length - 4)))
+    for (let i = 4; !moves && i < v.length; i += 4) moves = first.angleTo(q.fromArray(v, i)) > 0.02
+  }
+  for (const track of clip.tracks) {
+    if (moves || !/\.position$/.test(track.name)) continue
+    const v = track.values
+    for (let i = 3; !moves && i < v.length; i++) moves = Math.abs(v[i] - v[i % 3]) > 1e-3
+  }
+  const still = !moves || clip.duration <= POSE_SECONDS
+  return { still, loops: still || worst < 0.3 }
+}
+
+// What the Mix clips panel needs to know about a clip: { duration, loops, still }, or null.
+export function getMixInfo(name) {
+  const clip = a.model && findClip(name)
+  return clip ? { duration: clip.duration, ...clipNature(clip) } : null
+}
+
+// The bone that carries the whole body: the hips, if the legs and the back hang from them, else the top bone.
+function bodyBone(bones) {
+  const hip = findHip(bones)
+  const under = (bone) => { for (let p = bone; p; p = p.parent) if (p === hip) return true; return false }
+  const limbs = [...partBones(bones, 'upper')]
+  const legs = mirrorBodyBones(bones, 'lower')
+  return hip && bones.every((b) => (!legs.has(b) && !limbs.includes(b.name)) || under(b)) ? hip : findSkeletonRootBone(bones)
+}
+
+function sampleTake(clip, fps, body) {
+  const res = sampleClipRange(clip, fps, 0, clip.duration, false, { captureHip: true, hipBone: body })
+  const frames = []
+  let yaw = 0
+  for (const f of res.hip.frames) {
+    const raw = hipYaw(f.quat, res.hip.restQuat, yaw)
+    yaw = raw + TWO_PI * Math.round((yaw - raw) / TWO_PI)
+    frames.push({ pos: f.pos.toArray(), quat: f.quat.toArray(), yaw })
+  }
+  const bones = { ...res.tracks }
+  // The body bone's world path already includes everything above it, so those bones stay at rest.
+  for (let b = body; b; b = b.parent) delete bones[b.name]
+  return { duration: res.duration, ...clipNature(clip), bones, hip: { name: body.name, frames, groundY: res.hip.groundY } }
+}
+
+// Bones this clip really poses: a wave made of one arm must not drag the other arm to its rest pose.
+function posedBones(clip) {
+  const names = new Set()
+  const q = new THREE.Quaternion()
+  for (const track of clip.tracks) {
+    if (!/\.quaternion$/.test(track.name)) continue
+    const { bone } = boneOfTrack(track, a.model.bones)
+    const rest = bone && a.restQuats.get(bone)
+    if (!rest) continue
+    for (let i = 0; i < track.values.length; i += 4) {
+      if (rest.angleTo(q.fromArray(track.values, i)) > 0.01) {
+        names.add(bone.name)
+        break
+      }
+    }
+  }
+  return names
+}
+
+// Face shapes and moved parts: keyed ones are carried over key by key, baked shape curves are sampled and blended.
+function mixPresentation(target, first, second, mixed, layered, takeOver) {
+  const lists = (x, y) => {
+    const own = layOutKeys({ first: x, second: y }, mixed.pieces)
+    if (!layered) return own
+    return takeOver && y?.length ? layOutKeys({ second: y }, mixed.topPieces) : own
+  }
+  const names = (x, y) => new Set([...Object.keys(x || {}), ...Object.keys(y || {})])
+  const mesh = {}
+  for (const n of names(first.charMeshTracks, second.charMeshTracks)) {
+    const keys = lists(first.charMeshTracks?.[n], second.charMeshTracks?.[n])
+    if (keys.length) mesh[n] = keys
+  }
+  const morph = {}
+  for (const n of names(first.charMorphTracks, second.charMorphTracks)) {
+    for (const shape of names(first.charMorphTracks?.[n], second.charMorphTracks?.[n])) {
+      const keys = lists(first.charMorphTracks?.[n]?.[shape], second.charMorphTracks?.[n]?.[shape])
+      if (keys.length) (morph[n] ||= {})[shape] = keys
+    }
+  }
+  target.charMeshTracks = Object.keys(mesh).length ? cloneKeys(mesh) : null
+  target.charMorphTracks = Object.keys(morph).length ? cloneKeys(morph) : null
+
+  const curves = (clip) => new Map(clip.tracks.filter((t) => t.name.includes('morphTargetInfluences')).map((t) => [t.name, t]))
+  const ca = curves(first)
+  const cb = curves(second)
+  const valueAt = (track, from, time, list) => {
+    const piece = list.findLast((p) => p.from === from && p.at <= time + 1e-6) || list.find((p) => p.from === from)
+    return piece ? Array.from(track.createInterpolant().evaluate(Math.min(track.times.at(-1), Math.max(0, time - piece.at)))) : null
+  }
+  for (const name of new Set([...ca.keys(), ...cb.keys()])) {
+    if (layered && !ca.has(name) && !takeOver) continue
+    const x = ca.get(name)
+    const y = !layered || takeOver ? cb.get(name) : null
+    const values = []
+    for (const time of mixed.times) {
+      const p = x && valueAt(x, 'first', time, mixed.pieces)
+      const q = y && valueAt(y, 'second', time, layered ? mixed.topPieces : mixed.pieces)
+      const size = (p || q).length
+      const w = mixed.weight(time)
+      for (let i = 0; i < size; i++) values.push((p?.[i] ?? 0) * (1 - (y || !layered ? w : 0)) + (q?.[i] ?? 0) * w)
+    }
+    target.tracks.push(new (x || y).constructor(name, mixed.times, values))
+  }
+}
+
+// Make a new clip out of two. recipe:
+//   { kind: 'sequence', first, second, firstSeconds, secondSeconds, fade }
+//   { kind: 'layer', first, second, part, start, fade, repeat }   (first = whole body, second = the part)
+// Returns { name, duration } or { error }. The clips themselves are not changed.
+export function mixClips(recipe, fps, label) {
+  const first = a.model && findClip(recipe.first)
+  const second = a.model && findClip(recipe.second)
+  if (!first || !second || !(first.duration > 0) || !(second.duration > 0)) return { error: 'Choose two clips to mix.' }
+  const { bones } = a.model
+  if (!bones.length) return { error: 'This model has no skeleton.' }
+  const layered = recipe.kind === 'layer'
+  let chosen = null
+  if (layered) {
+    const part = partBones(bones, recipe.part)
+    if (!part.size) return { error: 'Could not tell which bones belong to that part of this character.' }
+    const posed = posedBones(second)
+    chosen = new Set([...part].filter((name) => posed.has(name)))
+    if (!chosen.size) return { error: `“${recipe.second}” does not move that part of the body. Pick another part, or swap the two clips.` }
+  }
+  stop() // from home: a character parked part-way through a walk would start the new clip from there
+  const body = bodyBone(bones)
+  const takeA = sampleTake(first, fps, body)
+  const takeB = sampleTake(second, fps, body)
+  const mixed = layered
+    ? layerTakes(takeA, takeB, { ...recipe, bones: chosen, fps })
+    : sequenceTakes(takeA, takeB, { ...recipe, fps })
+
+  // The body bone goes back from world space to its own, under a parent at rest.
+  body.parent.updateWorldMatrix(true, false)
+  const intoParent = body.parent.matrixWorld.clone().invert()
+  const parentTurn = body.parent.getWorldQuaternion(new THREE.Quaternion()).invert()
+  mixed.bones[body.name] = mixed.hip.map((h, i) => ({
+    time: mixed.times[i],
+    pos: new THREE.Vector3().fromArray(h.pos).applyMatrix4(intoParent).toArray(),
+    quat: parentTurn.clone().multiply(_hq.fromArray(h.quat)).toArray(),
+  }))
+
+  const tracks = {}
+  for (const bone of bones) {
+    const keys = mixed.bones[bone.name]
+    if (!keys?.length) continue
+    for (let i = 1; i < keys.length; i++) {
+      const p = keys[i - 1].quat
+      const q = keys[i].quat
+      if (p[0] * q[0] + p[1] * q[1] + p[2] * q[2] + p[3] * q[3] < 0) keys[i].quat = q.map((v) => -v) // same turn, short way round
+    }
+    const rest = { quat: a.restQuats.get(bone)?.toArray(), pos: a.restPos?.get(bone)?.toArray() }
+    if (rest.quat && keys.every((k) => quatClose(k.quat, rest.quat) && posClose(k.pos, rest.pos))) continue
+    tracks[bone.name] = keys
+  }
+  const clip = buildEditClip(tracks, mixed.duration, {})
+  mixPresentation(clip, first, second, mixed, layered, layered && (recipe.part === 'upper' || recipe.part === 'head'))
+  clip.name = label || (layered ? `${recipe.first} + ${recipe.second}` : `${recipe.first} to ${recipe.second}`)
+  return { name: addGeneratedClip(clip), duration: mixed.duration }
+}
+
 const TWO_PI = Math.PI * 2
 const _worldUp = new THREE.Vector3(0, 1, 0)
 const _hv = new THREE.Vector3()
@@ -1758,7 +1941,7 @@ function sampleClipRange(clip, fps, startTime, endTime, prune = true, opts = {})
   // caller can re-base its travel and heading. The character's own root
   // placement (clip root tracks / current position) is held fixed while
   // sampling, so only the skeleton's own motion is captured.
-  const hipBone = opts.captureHip ? findMovingRootBone(clip, a.model.bones) : null
+  const hipBone = opts.hipBone || (opts.captureHip ? findMovingRootBone(clip, a.model.bones) : null)
   const hipFrames = hipBone ? [] : null
   // Ground level of this clip = the lowest a foot gets across the whole clip
   // (falls back to the lowest bone when the rig has no foot-named bones).

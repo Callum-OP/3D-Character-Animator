@@ -4278,3 +4278,25 @@ img.pl-thumb-model { object-fit: contain; }
 .physics-section .slider-row { grid-template-columns: 66px 1fr 46px; }
 .physics-section .slider-row.physics-direction { grid-template-columns: 66px 1fr; }
 .physics-section .btn { margin-top: 6px; }
+
+/* Animate > Mix clips */
+.mix-clips { display: grid; gap: 8px; }
+.mix-kinds { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.mix-kind { display: grid; gap: 2px; justify-items: center; padding: 10px 6px; border-radius: 8px; border: 1px solid var(--panel-border); background: var(--panel-bg-2); color: var(--text); font: inherit; text-align: center; cursor: pointer; }
+.mix-kind:hover { border-color: var(--accent); }
+.mix-kind.active { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.mix-kind small { color: var(--text-dim); }
+.mix-icon { font-size: 1.3em; }
+.mix-picks { display: grid; grid-template-columns: 1fr auto; gap: 6px 8px; align-items: center; }
+.mix-picks .mix-pick { grid-column: 1; }
+.mix-swap { grid-column: 2; grid-row: 1 / span 2; width: auto; margin: 0; padding: 6px 10px; }
+.mix-pick { display: grid; grid-template-columns: 7.5em minmax(0, 1fr); gap: 6px; align-items: center; font-size: 12px; }
+.mix-pick select { width: 100%; min-width: 0; }
+.mix-seconds { display: grid; grid-template-columns: 7.5em minmax(0, 1fr) 4.8em; gap: 6px; align-items: center; font-size: 12px; }
+.mix-seconds input { width: 100%; min-width: 0; margin: 0; }
+.mix-value { text-align: right; color: var(--text-dim); }
+.mix-picture { display: grid; gap: 3px; padding: 6px; border-radius: 6px; background: rgba(var(--tint-rgb), 0.05); }
+.mix-lane { position: relative; height: 20px; }
+.mix-bar { position: absolute; top: 0; bottom: 0; padding: 0 6px; border-radius: 4px; font-size: 11px; line-height: 20px; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; box-sizing: border-box; }
+.mix-bar.one { background: color-mix(in srgb, var(--accent) 75%, #000); }
+.mix-bar.two { background: color-mix(in srgb, var(--accent-2) 75%, #000); }
