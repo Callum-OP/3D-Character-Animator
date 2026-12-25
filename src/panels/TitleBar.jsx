@@ -207,7 +207,7 @@ function RichItem({ title, desc, onClick, disabled, tip }) {
 // video export shares exportShot.js with the Export panel.
 const MENU_ORDER = ['file', 'edit', 'view', 'animation', 'tools', 'help']
 
-export default function TitleBar({ onOpenSettings, onOpenPoseFinder, onOpenMotionTidy }) {
+export default function TitleBar({ onOpenSettings, onOpenPoseFinder, onOpenWebcamMocap, onOpenMotionTidy }) {
   const [openMenu, setOpenMenu] = useState(null) // 'file' | 'edit' | 'animation' | 'tools' | 'help' | null
   const [recents, setRecents] = useState([])
   const [busy, setBusy] = useState(false)
@@ -1170,6 +1170,7 @@ export default function TitleBar({ onOpenSettings, onOpenPoseFinder, onOpenMotio
                 <MenuItem label="Export animation (.bvh)" onClick={onExportBVH} disabled={!hasCharacter} />
                 <MenuSep />
                 <MenuItem label="Video to motion (Pose Finder)…" onClick={run(() => onOpenPoseFinder?.())} />
+                <MenuItem label="Webcam motion capture…" onClick={run(() => onOpenWebcamMocap?.())} />
                 <MenuItem label="Clean up a clip (Tidy Poses)…" onClick={run(() => onOpenMotionTidy?.())} />
               </SubMenu>
             </div>
@@ -1206,6 +1207,11 @@ export default function TitleBar({ onOpenSettings, onOpenPoseFinder, onOpenMotio
                 title="Pose Finder…"
                 desc={poseFinderAvailable ? 'Turn a video into a mocap clip' : 'Turn a video into a mocap clip · desktop app only'}
                 onClick={() => { setOpenMenu(null); onOpenPoseFinder?.() }}
+              />
+              <RichItem
+                title="Webcam motion capture…"
+                desc="Drive the face or body live from your camera, and record it"
+                onClick={() => { setOpenMenu(null); onOpenWebcamMocap?.() }}
               />
               <RichItem
                 title="Tidy Poses…"

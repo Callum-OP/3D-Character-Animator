@@ -18,7 +18,7 @@ const { registerBlenderIpc } = require('./blender.cjs')
 const { registerAutoRigIpc } = require('./autorig.cjs')
 const { registerPoseEngineIpc } = require('./poseEngine.cjs')
 const { writeFileSafely } = require('./safeWrite.cjs')
-const { isOwnOrigin: matchesOwnOrigin } = require('./origin.cjs')
+const { isOwnOrigin: matchesOwnOrigin, isAllowedPermission } = require('./origin.cjs')
 
 const DIST = path.join(__dirname, '..', 'dist')
 const DEV_URL = process.env.ELECTRON_START_URL || ''
@@ -255,12 +255,11 @@ function registerCloseIpc() {
 }
 
 function hardenSession() {
-  const allowed = new Set(['fileSystem', 'clipboard-sanitized-write', 'clipboard-read', 'fullscreen'])
   session.defaultSession.setPermissionRequestHandler((wc, permission, callback, details) => {
-    callback(allowed.has(permission) && isOwnOrigin(details.requestingUrl || wc.getURL()))
+    callback(isAllowedPermission(permission, details.mediaTypes) && isOwnOrigin(details.requestingUrl || wc.getURL()))
   })
-  session.defaultSession.setPermissionCheckHandler((wc, permission, origin) => {
-    return allowed.has(permission) && isOwnOrigin(origin)
+  session.defaultSession.setPermissionCheckHandler((wc, permission, origin, details) => {
+    return isAllowedPermission(permission, details?.mediaType ? [details.mediaType] : []) && isOwnOrigin(origin)
   })
 }
 

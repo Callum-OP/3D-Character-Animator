@@ -11,4 +11,12 @@ function isOwnOrigin(url, devUrl = '') {
   }
 }
 
-module.exports = { isOwnOrigin }
+// Whether the page may have a permission it asks for. The camera (webcam motion capture) is allowed, the microphone is
+// not: `mediaTypes` is what the request names, and one that names nothing is refused.
+const ALLOWED = new Set(['fileSystem', 'clipboard-sanitized-write', 'clipboard-read', 'fullscreen'])
+function isAllowedPermission(permission, mediaTypes = []) {
+  if (permission === 'media') return mediaTypes.length > 0 && mediaTypes.every((t) => t === 'video')
+  return ALLOWED.has(permission)
+}
+
+module.exports = { isOwnOrigin, isAllowedPermission }

@@ -16,6 +16,7 @@ import HelpOverlay from './panels/HelpOverlay.jsx'
 import AutoRiggerDialog from './panels/AutoRiggerDialog.jsx'
 import FaceRiggerDialog from './panels/FaceRiggerDialog.jsx'
 import PoseFinderPanel from './panels/PoseFinderPanel.jsx'
+import WebcamMocapPanel from './panels/WebcamMocapPanel.jsx'
 import MotionTidyPanel from './panels/MotionTidyPanel.jsx'
 import CloseGuard from './panels/CloseGuard.jsx'
 import RecoveryPrompt from './panels/RecoveryPrompt.jsx'
@@ -82,6 +83,7 @@ class AppErrorBoundary extends Component {
 function AppInner() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [poseFinderOpen, setPoseFinderOpen] = useState(false)
+  const [webcamMocapOpen, setWebcamMocapOpen] = useState(false)
   const [motionTidyOpen, setMotionTidyOpen] = useState(false)
   const mode = useStore((s) => s.mode)
   const modelInfo = useStore((s) => s.modelInfo)
@@ -117,6 +119,7 @@ function AppInner() {
       <TitleBar
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenPoseFinder={() => setPoseFinderOpen(true)}
+        onOpenWebcamMocap={() => setWebcamMocapOpen(true)}
         onOpenMotionTidy={() => setMotionTidyOpen(true)}
       />
       <div className={'app' + (settingsOpen ? ' settings-is-open' : '') + (sidebarHidden ? ' sidebar-hidden' : '')}>
@@ -204,6 +207,7 @@ function AppInner() {
         </Accordion>
       </aside>
       {poseFinderOpen && <PoseFinderPanel onClose={() => setPoseFinderOpen(false)} />}
+      {webcamMocapOpen && <WebcamMocapPanel onClose={() => setWebcamMocapOpen(false)} />}
       {motionTidyOpen && <MotionTidyPanel onClose={() => setMotionTidyOpen(false)} />}
       {settingsOpen && <SettingsDialog onClose={closeSettings} />}
       <PoseLibrary onOpenPoseFinder={() => setPoseFinderOpen(true)} />

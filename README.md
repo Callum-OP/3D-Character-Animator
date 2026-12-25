@@ -105,6 +105,10 @@ mocap retargeting, allows mesh-level edits for accessories and clothing, and add
   body part and side, manually correct any mapping in the mapping editor, and
   retarget motion onto the loaded rig. Converted clips can be applied as a pose or
   baked into editable keyframes.
+- **Webcam motion capture** (Tools menu) — your character copies your face, upper body
+  or whole body live from a camera, including fingers. Record a take and save it as a
+  new clip, or add just the face to an animation you already have. Tracking runs on
+  your own computer: the picture is never saved or sent anywhere.
 - **Tidy Poses** (Tools menu) — clean up a clip's foot sliding, shaky jitter,
   floor clipping and over-rotated joints, and optionally turn it into a
   seamless loop. It can also add travel from the footsteps (easing to a stop
@@ -323,6 +327,12 @@ Vite build sets `base: '/3D-Character-Animator/'` (see `vite.config.js`). Local
    estimation. BVH is sampled at
    the export frame rate and carries root translation and joint rotations,
    not animated scale or non-root joint translation.
+   **Tools ▸ Webcam motion capture…** drives the character from a camera. Choose
+   **Face & head**, **Upper body** or **Full body**, press **Start camera**, sit or
+   stand naturally and press **Set neutral pose**, then **Record**. Save the take
+   as a new clip, or add it to the current animation from the playhead. The face
+   needs shape keys (**Tools ▸ Face Rigger…** can add them); the body needs a
+   humanoid skeleton. Details: [electron/WEBCAM_MOCAP.md](electron/WEBCAM_MOCAP.md).
    From the title bar's **Tools** menu, **Tidy Poses…** cleans up foot
    sliding, jitter and floor clipping on any of the character's clips, and
    can turn one into a seamless loop. Pick a clip and a preset (or leave
@@ -361,6 +371,7 @@ Vite build sets `base: '/3D-Character-Animator/'` (see `vite.config.js`). Local
 - **[Vite](https://vitejs.dev/) + [React](https://react.dev/)** (JavaScript, not TypeScript)
 - **[Three.js](https://threejs.org/)** — `GLTFLoader`, `FBXLoader`, `OrbitControls`
 - **[Zustand](https://github.com/pmndrs/zustand)** for app state
+- **[MediaPipe Tasks Vision](https://github.com/google-ai-edge/mediapipe)** (Apache-2.0) for webcam tracking
 - **[Electron](https://www.electronjs.org/)** for the packaged Windows desktop build (MS Store)
 
 ## Project structure
@@ -390,6 +401,7 @@ src/
     limits.js           # bone rotation/position limits
     localdb.js          # local storage via IndexedDB
     ragdoll.js          # ragdoll physics
+    mocap/              # webcam motion capture: tracking, solving, recording
     undoPriority.js     # undo system state priority
     Viewport.jsx        # canvas host + drag-and-drop + mode/keyboard shortcuts
   panels/

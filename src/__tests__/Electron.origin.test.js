@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { createRequire } from 'node:module'
 
 const require = createRequire(import.meta.url)
-const { isOwnOrigin } = require('../../electron/origin.cjs')
+const { isOwnOrigin, isAllowedPermission } = require('../../electron/origin.cjs')
 
 describe('Electron trusted origins', () => {
   it('accepts the packaged app origin and paths', () => {
@@ -30,5 +30,21 @@ describe('Electron trusted origins', () => {
       expect(isOwnOrigin(url, 'http://localhost:5173/')).toBe(false)
       expect(isOwnOrigin(url, 'app://app')).toBe(false)
     }
+  })
+})
+
+describe('Electron permissions', () => {
+  it('allows the camera but never the microphone', () => {
+    expect(isAllowedPermission('media', ['video'])).toBe(true)
+    expect(isAllowedPermission('media', ['audio'])).toBe(false)
+    expect(isAllowedPermission('media', ['video', 'audio'])).toBe(false)
+    expect(isAllowedPermission('media', [])).toBe(false)
+    expect(isAllowedPermission('media')).toBe(false)
+  })
+
+  it('keeps the rest of the list', () => {
+    expect(isAllowedPermission('fileSystem')).toBe(true)
+    expect(isAllowedPermission('fullscreen')).toBe(true)
+    for (const p of ['geolocation', 'notifications', 'display-capture', 'midi']) expect(isAllowedPermission(p)).toBe(false)
   })
 })

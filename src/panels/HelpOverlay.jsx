@@ -285,6 +285,10 @@ function TipsPane({ onOpenSettings }) {
             <b>Tools ▸ Pose Finder…</b>: turn a video of someone moving into a motion-capture clip (desktop app).
           </li>
           <li>
+            <b>Tools ▸ Webcam motion capture…</b>: your character copies your face, upper body or whole body live from a
+            camera. Record it as a new clip, or add just the face to an animation you already have.
+          </li>
+          <li>
             <b>Tools ▸ Tidy Poses…</b>: fix foot sliding, jitter and floor clipping, or make a clip loop seamlessly.
           </li>
         </ul>
@@ -332,7 +336,7 @@ function TipsPane({ onOpenSettings }) {
         <h3>Your data</h3>
         <ul className="help-list">
           <li>Your models, poses and projects stay on your device.</li>
-          <li>The Auto Rigger and Pose Finder run on your own computer; nothing is uploaded.</li>
+          <li>The Auto Rigger, Pose Finder and webcam capture run on your own computer; nothing is uploaded.</li>
           <li>Save a project (File ▸ Save) to keep everything in one file you can reopen later.</li>
           <li>Exports (images, videos, mocap, models) are written only where you choose to save them.</li>
           <li>

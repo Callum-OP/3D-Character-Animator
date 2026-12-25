@@ -1158,6 +1158,13 @@ export function setViewOverlay(fn) {
   requestCameraRender() // nothing in the scene itself changed
 }
 
+// Something that poses the active character live (webcam capture): run every frame while an animation plays, after it
+// has posed the character. null to stop.
+let livePose = null
+export function setLivePose(fn) {
+  livePose = fn
+}
+
 // What the person is looking through, and the canvas it is drawn on.
 export function getViewport() {
   return { camera: state.viewCamera || state.camera, canvas: state.renderer?.domElement }
@@ -1500,6 +1507,7 @@ export function setContinuousRender(on, reason = 'anim') {
         advanceWind(animationDelta)
         updateAnimation(animationDelta) // advance the mixer before drawing
         stepObjectAnimation(animationDelta, globalClock ? globalClockLoop : undefined)
+        livePose?.() // webcam capture, on top of what plays
         stepIkPins() // hold pinned hands / feet on their markers (after the animation and any moving object)
         advanceGlobalClock(animationDelta)
         stepClothLive(animationDelta) // step any LIVE cloth sims, following the current pose
@@ -5351,7 +5359,7 @@ function frameCameraToObject(object) {
 // largest dimension fits. `yaw` turns that viewing angle about the vertical
 // axis (used to look at a character from the way it faces). Moves nothing but
 // the camera — no ground or shadow changes, so it's safe for framing a part.
-function placeCameraOnBox(box, yaw = 0) {
+function placeCameraOnBox(box, yaw = 0, from = [0.5, 0.35, 1]) {
   const size = box.getSize(new THREE.Vector3())
   const center = box.getCenter(new THREE.Vector3())
 
@@ -5362,7 +5370,7 @@ function placeCameraOnBox(box, yaw = 0) {
   dist = Math.max(dist, 0.1)
 
   // Place the camera off to the front-side at a pleasant 3/4 angle.
-  const dir = new THREE.Vector3(0.5, 0.35, 1).normalize()
+  const dir = new THREE.Vector3(...from).normalize()
   if (yaw) dir.applyAxisAngle(new THREE.Vector3(0, 1, 0), yaw)
   state.camera.position.copy(center.clone().add(dir.multiplyScalar(dist)))
 
@@ -6417,6 +6425,22 @@ export function setCameraToBones(names = null) {
   const extra = (minSize - Math.max(size.x, size.y, size.z)) / 2
   if (extra > 0) box.expandByScalar(extra)
   commitFramingChange(() => placeCameraOnBox(box, activeCharacterFacingYaw()))
+  return true
+}
+
+// Look at the active character's face, nearly straight on. The head joint sits at the base of the skull, so the head is
+// taken to be above it, sized from the length of the body (hips to head).
+export function setCameraToFace(headName, hipsName) {
+  const model = state.characters.get(state.activeCharacterId)
+  const at = (name) => model?.bones?.find((b) => b.name === name)?.getWorldPosition(new THREE.Vector3())
+  model?.root.updateMatrixWorld(true)
+  const head = at(headName)
+  if (!head) return false
+  const hips = at(hipsName)
+  const size = (hips ? head.distanceTo(hips) * 0.5 : 0) || state.modelRadius * 0.3
+  head.y += size * 0.35
+  const box = new THREE.Box3().setFromCenterAndSize(head, new THREE.Vector3(size, size, size).multiplyScalar(1.1))
+  commitFramingChange(() => placeCameraOnBox(box, activeCharacterFacingYaw(), [0.15, 0.05, 1]))
   return true
 }
 

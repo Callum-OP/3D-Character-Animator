@@ -101,6 +101,14 @@ describe('Tools menu', () => {
     expect(useStore.getState().autoRiggerOpen).toBe(true)
   })
 
+  it('opens webcam motion capture, on the web build too', () => {
+    const onOpenWebcamMocap = vi.fn()
+    render(<TitleBar onOpenWebcamMocap={onOpenWebcamMocap} />)
+    open('Tools')
+    fireEvent.click(item(/Webcam motion capture/))
+    expect(onOpenWebcamMocap).toHaveBeenCalledTimes(1)
+  })
+
   it('stays visible on the web build and says it needs the desktop app', () => {
     const onOpenPoseFinder = vi.fn()
     render(<TitleBar onOpenPoseFinder={onOpenPoseFinder} />)

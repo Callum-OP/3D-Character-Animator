@@ -23,6 +23,7 @@
     "onnxruntime-node": "^1.31.1"
   },
   "devDependencies": {
+    "@mediapipe/tasks-vision": "0.10.35",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/react": "^16.3.3",
     "@vitejs/plugin-react": "^4.3.4",
@@ -87,6 +88,10 @@
       "publisher": "CN=08FEADE4-7024-438F-99AB-86942FD832C3",
       "publisherDisplayName": "Callum-OP",
       "applicationId": "Animare3DAnimator",
+      "capabilities": [
+        "runFullTrust",
+        "webcam"
+      ],
       "displayName": "Animare 3D Animator",
       "backgroundColor": "transparent",
       "customExtensionsPath": "build/appx-extensions.xml",

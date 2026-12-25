@@ -167,7 +167,7 @@ function bonePoser(model) {
 
 // Put new keys into the editor and show them. A clip that is only being played becomes editable keys first, the same
 // way Key position does it (the clip itself is not changed).
-function editKeys(change, minDuration = 0) {
+export function editKeys(change, minDuration = 0) {
   const st = useStore.getState
   if (st().playback === 'playing') {
     pause()
