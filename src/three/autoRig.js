@@ -104,3 +104,20 @@ export function collectWorldPositions(root, THREE) {
   })
   return new Float32Array(out)
 }
+
+// The triangles of the same meshes, as indices into collectWorldPositions' vertices.
+export function collectWorldTriangles(root) {
+  const out = []
+  let base = 0
+  root.traverse((o) => {
+    if (!o.isMesh || o.visible === false) return
+    const geo = o.geometry
+    const attr = geo?.getAttribute?.('position')
+    if (!attr) return
+    const idx = geo.index?.array
+    const n = idx ? idx.length : attr.count
+    for (let i = 0; i + 2 < n; i += 3) for (let k = 0; k < 3; k++) out.push(base + (idx ? idx[i + k] : i + k))
+    base += attr.count
+  })
+  return new Uint32Array(out)
+}

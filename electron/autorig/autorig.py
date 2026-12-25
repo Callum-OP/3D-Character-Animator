@@ -95,6 +95,8 @@ REQUIRED = ['pelvis', 'spine', 'chest', 'upper_chest', 'neck', 'head', 'head_top
 
 DEFAULTS = {
     'proxy_voxels': 150,        # voxels along the character's height (retries go coarser)
+    'solid_proxy': 'auto',      # solve on the outside of the filled body, not on every layer of clothing: 'auto' | 'on' | False
+    'solid_from': 0.16,         # 'auto': when more than this share of the vertices lies under other layers
     'smooth_iterations': 2,
     'smooth_strength': 0.5,
     'max_influences': 4,
@@ -237,10 +239,47 @@ def world_vertices(obj):
 ORIGIN = {}  # piece object name -> name of the original mesh object it was split from
 
 
+NORMALS = 'autorig_normals'
+
+
+def keep_normals(obj):
+    """Remember the shading of every face corner on the mesh itself: welding, splitting and joining carry the numbers
+    along, but change Blender's own normals where seams and hems meet (they came out scalloped and dark)."""
+    try:
+        me = obj.data
+        n = np.empty(len(me.loops) * 3, dtype=np.float32)
+        if hasattr(me, 'corner_normals'):
+            me.corner_normals.foreach_get('vector', n)
+        else:                                   # before Blender 4.1
+            me.calc_normals_split()
+            me.loops.foreach_get('normal', n)
+        me.attributes.new(NORMALS, 'FLOAT_VECTOR', 'CORNER').data.foreach_set('vector', n)
+    except Exception as e:                      # only the shading is at stake
+        log('normals not kept:', e)
+
+
+def restore_normals(obj):
+    try:
+        me = obj.data
+        a = me.attributes.get(NORMALS)
+        if a is None:
+            return
+        n = np.empty(len(me.loops) * 3, dtype=np.float32)
+        a.data.foreach_get('vector', n)
+        me.attributes.remove(a)
+        if not hasattr(me, 'corner_normals'):
+            me.use_auto_smooth = True
+        me.polygons.foreach_set('use_smooth', np.ones(len(me.polygons), dtype=bool))
+        me.normals_split_custom_set(n.reshape(-1, 3).tolist())
+    except Exception as e:
+        log('normals not restored:', e)
+
+
 def split_components(meshes, weld):
     """Weld-aware loose parts: UV-seam duplicates do not split a part. Each loose part becomes its own object."""
     out = []
     for obj in meshes:
+        keep_normals(obj)
         origin_name = obj.name
         before = set(bpy.data.objects)
         bpy.ops.object.select_all(action='DESELECT')
@@ -1031,6 +1070,135 @@ def make_proxy(body_objs, height, voxels):
     return proxy
 
 
+def surface_points(objs, spacing):
+    """Points covering every triangle of these objects, no further apart than `spacing`."""
+    out = []
+    for o in objs:
+        co = world_vertices(o)
+        out.append(co)
+        me = o.data
+        me.calc_loop_triangles()
+        tris = np.empty(len(me.loop_triangles) * 3, dtype=np.int64)
+        me.loop_triangles.foreach_get('vertices', tris)
+        a, b, c = (co[tris.reshape(-1, 3)[:, k]] for k in range(3))
+        longest = np.max([np.linalg.norm(a - b, axis=1), np.linalg.norm(b - c, axis=1), np.linalg.norm(c - a, axis=1)], axis=0) if len(tris) else np.zeros(0)
+        steps = np.clip(np.ceil(longest / spacing).astype(int), 1, 400)
+        for n in np.unique(steps):
+            if n < 2:
+                continue
+            sel = steps == n
+            i, j = np.meshgrid(np.arange(n + 1), np.arange(n + 1), indexing='ij')
+            keep = i + j <= n
+            u, v = i[keep] / n, j[keep] / n
+            for part in np.array_split(np.flatnonzero(sel), max(1, int(sel.sum() * len(u) / 2e6))):
+                pts = a[part][:, None] * (1 - u - v)[None, :, None] + b[part][:, None] * u[None, :, None] + c[part][:, None] * v[None, :, None]
+                out.append(pts.reshape(-1, 3))
+    return np.concatenate(out)
+
+
+def grow(mask):
+    """The mask grown by one cell along each axis."""
+    out = mask.copy()
+    for ax in range(3):
+        lo = [slice(None)] * 3
+        hi = [slice(None)] * 3
+        lo[ax], hi[ax] = slice(None, -1), slice(1, None)
+        out[tuple(hi)] |= mask[tuple(lo)]
+        out[tuple(lo)] |= mask[tuple(hi)]
+    return out
+
+
+def solid_cells(points, voxel):
+    """Cells of a grid that are the body or enclosed by it. Gaps up to about two cells wide count as closed, so the
+    space between a jacket and the shirt under it is inside. -> (mask, position of cell 0's corner)"""
+    origin = points.min(axis=0) - 4 * voxel
+    ijk = np.floor((points - origin) / voxel).astype(np.int64)
+    shape = ijk.max(axis=0) + 5
+    wall = np.zeros(shape, dtype=bool)
+    wall[ijk[:, 0], ijk[:, 1], ijk[:, 2]] = True
+    free = ~grow(wall)
+    outside = np.zeros_like(wall)
+    outside[0, 0, 0] = True
+    count = 0
+    while True:
+        # spread along whole free runs, one axis at a time (a cell at a time would take hundreds of passes)
+        for ax in range(3):
+            o, f = np.moveaxis(outside, ax, 0), np.moveaxis(free, ax, 0)
+            for k in range(1, len(o)):
+                o[k] |= o[k - 1] & f[k]
+            for k in range(len(o) - 2, -1, -1):
+                o[k] |= o[k + 1] & f[k]
+        now = int(outside.sum())
+        if now == count:
+            break
+        count = now
+    return ~(grow(outside) & ~wall), origin
+
+
+def buried_share(points, solid, origin, voxel):
+    """How much of the model lies inside itself: the share of vertices more than two cells under the outside."""
+    skin = grow(grow(~solid))
+    c = np.clip(np.floor((points - origin) / voxel).astype(np.int64), 0, np.array(solid.shape) - 1)
+    return float((~skin[c[:, 0], c[:, 1], c[:, 2]]).mean())
+
+
+def make_solid(proxy, solid, origin, voxel):
+    """Replace the proxy's surface by the outside of the solid body. A dressed character is many surfaces inside each
+    other (skin, shirt, an open jacket with a lining), and the remeshed proxy keeps every one of them, each with weights
+    of its own: the real vertices then read them from whichever wall happens to be nearest, so neighbours on one sleeve
+    move differently and the cloth tears and bulges. One solid has one answer everywhere."""
+    dims = np.array(solid.shape) + 1
+    quads = []
+    # a square on every side of a cell that borders on the outside, wound to face out
+    for ax in range(3):
+        a = np.diff(solid.astype(np.int8), axis=ax)
+        for sign in (-1, 1):
+            c = np.argwhere(a == sign)
+            c[:, ax] += 1
+            others = [k for k in range(3) if k != ax]
+            ring = []
+            for du, dv in ((0, 0), (1, 0), (1, 1), (0, 1)):
+                q = c.copy()
+                q[:, others[0]] += du
+                q[:, others[1]] += dv
+                ring.append((q[:, 0] * dims[1] + q[:, 1]) * dims[2] + q[:, 2])
+            if (sign == 1) != (ax == 1):
+                ring.reverse()
+            quads.append(np.stack(ring, axis=1))
+    quads = np.concatenate(quads)
+    ids, faces = np.unique(quads, return_inverse=True)
+    co = np.stack([ids // (dims[1] * dims[2]), (ids // dims[2]) % dims[1], ids % dims[2]], axis=1) * voxel + origin
+    me = bpy.data.meshes.new('AutoRigSolid')
+    me.from_pydata(co.tolist(), [], faces.reshape(-1, 4).tolist())
+    old = proxy.data
+    proxy.data = me
+    bpy.data.meshes.remove(old)
+    proxy.matrix_world = Matrix.Identity(4)
+    me.remesh_voxel_size = voxel
+    me.remesh_voxel_adaptivity = 0.0
+    bpy.ops.object.select_all(action='DESELECT')
+    proxy.select_set(True)
+    bpy.context.view_layer.objects.active = proxy
+    bpy.ops.object.voxel_remesh()       # cells that only touch along an edge come out as a clean surface
+    # take the steps out of the surface
+    me = proxy.data
+    co = np.empty(len(me.vertices) * 3)
+    me.vertices.foreach_get('co', co)
+    co = co.reshape(-1, 3)
+    e = np.empty(len(me.edges) * 2, dtype=np.int64)
+    me.edges.foreach_get('vertices', e)
+    e = e.reshape(-1, 2)
+    n = np.maximum(np.bincount(e.ravel(), minlength=len(co)), 1)[:, None]
+    for k in range(8):                  # there and back, so thin parts do not shrink
+        s = np.zeros_like(co)
+        np.add.at(s, e[:, 0], co[e[:, 1]])
+        np.add.at(s, e[:, 1], co[e[:, 0]])
+        co += (0.5 if k % 2 == 0 else -0.52) * (s / n - co)
+    me.vertices.foreach_set('co', co.ravel())
+    me.update()
+    return proxy
+
+
 def heat_weight(proxy, arm):
     bpy.ops.object.select_all(action='DESELECT')
     proxy.select_set(True)
@@ -1106,6 +1274,12 @@ def skin_proxy(body_objs, arm, bone_names, height, opt):
             log('proxy voxels=%d rejected (verts=%d): not a faithful copy of the body' % (voxels, len(proxy.data.vertices)))
             discard(proxy)
             continue
+        if opt['solid_proxy']:
+            solid, origin = solid_cells(surface_points(body_objs, voxel * 0.5), voxel)
+            buried = buried_share(body_co, solid, origin, voxel)
+            log('buried share of the vertices: %.3f' % buried)
+            if opt['solid_proxy'] == 'on' or buried > opt['solid_from']:
+                make_solid(proxy, solid, origin, voxel)
         heat_weight(proxy, arm)
         W = dense_weights(proxy, bone_names)
         has = W.sum(axis=1) >= 1e-6
@@ -1208,12 +1382,13 @@ def transfer(proxy, W, targets, names, cx, height, opt, voxel_size):
     sampled, mirrored, mdist = {}, {}, {}
     for obj in targets:
         co = world_vertices(obj)
-        sampled[obj.name], _ = sample_weights(tree, verts, tris, W, co)
+        sampled[obj.name], own = sample_weights(tree, verts, tris, W, co)
         if opt['mirror'] != 'off':
             mco = co.copy()
             mco[:, 0] = 2 * cx - mco[:, 0]
             mw, md = sample_weights(tree, verts, tris, W, mco)
-            mirrored[obj.name], mdist[obj.name] = mw[:, perm], md
+            # skin deep under the clothes is far from the solved surface on both sides: what counts is the difference
+            mirrored[obj.name], mdist[obj.name] = mw[:, perm], np.maximum(md - own, 0.0)
     coverage = 0.0
     if mdist:
         allm = np.concatenate([d for d in mdist.values()])
@@ -1437,14 +1612,16 @@ def hand_isolate(W, co, names, layouts, near=0.15, far=0.35, reach=0.75):
 
 
 def mirror_names(names):
+    """For each bone, the index of the same bone on the other side (centre bones: themselves)."""
     out = []
     for n in names:
-        if ':Left' in n:
-            out.append(names.index(n.replace(':Left', ':Right')))
-        elif ':Right' in n:
-            out.append(names.index(n.replace(':Right', ':Left')))
+        if n.startswith('Left'):
+            other = 'Right' + n[4:]
+        elif n.startswith('Right'):
+            other = 'Left' + n[5:]
         else:
-            out.append(names.index(n))
+            other = n
+        out.append(names.index(other))
     return out
 
 
@@ -1645,6 +1822,64 @@ def hip_rebalance(Wobj, co, arm, names, height):
     return W, int((factor < 0.999).sum())
 
 
+def edge_islands(n, edges):
+    """A label per vertex: vertices joined by edges share one."""
+    lab = np.arange(n)
+    if not len(edges):
+        return lab
+    a, b = edges[:, 0], edges[:, 1]
+    while True:
+        low = np.minimum(lab[a], lab[b])
+        new = lab.copy()
+        np.minimum.at(new, lab[a], low)
+        np.minimum.at(new, lab[b], low)
+        new = new[new]
+        while True:
+            deeper = new[new]
+            if np.array_equal(deeper, new):
+                break
+            new = deeper
+        if np.array_equal(new, lab):
+            return lab
+        lab = new
+
+
+def leg_split(co, edges, arm, height):
+    """Where the two legs of one mesh join, read from how its surface is connected: followed up from the knees, the
+    height at which the left leg's surface first meets the right one's. Legs that touch or overlap do not fool it.
+    -> (height, side per vertex below it: 1 left, -1 right, 0 neither), or None (not a mesh with two legs that join)."""
+    bones = arm.data.bones
+    knees = [arm.matrix_world @ bones['%sLeg' % s].head_local for s in ('Left', 'Right')]
+    knee_z = min(k.z for k in knees)
+    hip_z = float(np.mean([(arm.matrix_world @ bones['%sUpLeg' % s].head_local).z for s in ('Left', 'Right')]))
+    near = np.stack([np.linalg.norm(co[:, :2] - np.array([k.x, k.y]), axis=1) for k in knees], axis=1)
+    band = (co[:, 2] > knee_z) & (co[:, 2] < knee_z + 0.25 * (hip_z - knee_z)) & (np.abs(near[:, 0] - near[:, 1]) > 0.02 * height)
+    left, right = band & (near[:, 0] < near[:, 1]), band & (near[:, 1] < near[:, 0])
+    if left.sum() < 8 or right.sum() < 8:
+        return None
+    ez = co[edges, 2].max(axis=1)
+
+    def sides(cut):
+        lab = edge_islands(len(co), edges[(ez < cut) & (co[edges, 2].min(axis=1) > knee_z)])
+        a, b = np.unique(lab[left]), np.unique(lab[right])
+        return None if len(np.intersect1d(a, b)) else (lab, a, b)
+    lo, hi = knee_z + 0.25 * (hip_z - knee_z), hip_z + 0.08 * height
+    if sides(lo) is None or sides(hi) is not None:
+        return None
+    for _ in range(12):
+        mid = 0.5 * (lo + hi)
+        if sides(mid) is None:
+            hi = mid
+        else:
+            lo = mid
+    lab, a, b = sides(lo)
+    side = np.zeros(len(co))
+    below = co[:, 2] < lo
+    side[below & np.isin(lab, a)] = 1.0
+    side[below & np.isin(lab, b)] = -1.0
+    return float(lo), side
+
+
 def crotch_apex(Wobj, co, names, height, axis_x=0.0):
     """Height of the crotch of one mesh: the lowest vertex near the middle that still carries both thighs.
     None when the mesh has no crotch (a shirt, a jacket, the head)."""
@@ -1655,7 +1890,7 @@ def crotch_apex(Wobj, co, names, height, axis_x=0.0):
     return float(co[seam, 2].min())
 
 
-def crotch_profile(Wobj, co, arm, names, height, axis_x, apex, width_frac=0.0064):
+def crotch_profile(Wobj, co, arm, names, height, axis_x, apex, width_frac=0.0064, leg=None):
     """Skin, underwear and trousers meet in one place between the legs and must share the same thigh handover.
     The proxy hands the thigh weight over differently on every layer: the skin is 100% one thigh right up to the
     middle, while the cloth next to it is split 74/26 or 50/50. With the legs apart the cloth then slides away from
@@ -1674,6 +1909,8 @@ def crotch_profile(Wobj, co, arm, names, height, axis_x, apex, width_frac=0.0064
     cut = 4.5 * scale
     z = co[:, 2]
     dx = left_sign * (co[:, 0] - axis_x)
+    if leg is not None:                 # a leg that reaches over the middle line is still that leg
+        dx = np.where(leg > 0, np.maximum(dx, 0.0), np.where(leg < 0, np.minimum(dx, 0.0), dx))
     rise = 0.0116 * height
     gz = np.clip((z - (apex - 0.5 * rise)) / rise, 0.0, 1.0) * np.clip(((hip_z + 0.05 * height) - z) / (0.023 * height), 0.0, 1.0)
     gz = gz * gz * (3.0 - 2.0 * gz)
@@ -1683,9 +1920,17 @@ def crotch_profile(Wobj, co, arm, names, height, axis_x, apex, width_frac=0.0064
     W = Wobj.copy()
     legs = W[:, li] + W[:, ri]
     other = 0.5 * np.exp(-np.abs(dx) / scale)
-    left_share = np.where(dx >= 0.0, 1.0 - other, other)
+    left_share = np.where(dx > 0.0, 1.0 - other, np.where(dx < 0.0, other, 0.5))
     W[:, li] = (1.0 - g) * W[:, li] + g * legs * left_share
     W[:, ri] = (1.0 - g) * W[:, ri] + g * legs * (1.0 - left_share)
+    if leg is not None:
+        # below the crotch each leg is a surface of its own: no share of the other thigh, however close it lies
+        b = np.clip((apex - z) / rise, 0.0, 1.0)
+        b = b * b * (3.0 - 2.0 * b)
+        for sign, own, far in ((1.0, li, ri), (-1.0, ri, li)):
+            moved = np.where(leg == sign, W[:, far] * b, 0.0)
+            W[:, far] -= moved
+            W[:, own] += moved
     return W, int((g > 0.01).sum())
 
 
@@ -1839,7 +2084,8 @@ def self_check(arm, skinned_objs, rest_vols, rest_co, rest_edges, height):
                 rest_len = np.linalg.norm(rest_co[o.name][e[:, 0]] - rest_co[o.name][e[:, 1]], axis=1)
                 pose_len = np.linalg.norm(co[e[:, 0]] - co[e[:, 1]], axis=1)
                 ratio = pose_len / np.maximum(rest_len, 1e-6)
-                big = rest_len > 1e-4
+                # an edge of a tenth of a millimetre can grow many times over without anything to see
+                big = (rest_len > 1e-4) & ((pose_len - rest_len > 0.0035 * height) | (ratio <= 2.5))
                 if big.any():
                     worst_stretch = max(worst_stretch, float(ratio[big].max()))
                     spikes += int((ratio[big] > 2.5).sum())
@@ -1998,13 +2244,15 @@ def main():
         staged = fixed
     crotch_vertices = 0
     if opt['crotch_profile']:
-        apexes = [crotch_apex(W, co, names, height, cx) for o, W, co in staged]
+        splits = {o.name: leg_split(co, rest_edges[o.name], arm, height) for o, W, co in staged}
+        apexes = [sp[0] for sp in splits.values() if sp] or [crotch_apex(W, co, names, height, cx) for o, W, co in staged]
         apexes = [a for a in apexes if a is not None]
         if apexes:
             apex = min(apexes)          # every layer uses the lowest crotch (the trousers hang lower than the skin)
             fixed = []
             for o, W, co in staged:
-                W, count = crotch_profile(W, co, arm, names, height, cx, apex, opt['crotch_width'])
+                W, count = crotch_profile(W, co, arm, names, height, cx, apex, opt['crotch_width'],
+                                          splits[o.name][1] if splits[o.name] else None)
                 crotch_vertices += count
                 fixed.append((o, W, co))
             staged = fixed
@@ -2097,6 +2345,8 @@ def main():
     progress(0.70, 'Exporting')
     report['timings'] = dict(TIMINGS)
     joined = rejoin_pieces(arm)
+    for o in joined:
+        restore_normals(o)
     report['meshes_out'] = len(joined)
     # export
     bpy.ops.object.select_all(action='DESELECT')

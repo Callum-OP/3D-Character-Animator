@@ -282,6 +282,10 @@ function TipsPane({ onOpenSettings }) {
             and Blender 2.80+ (free from blender.org).
           </li>
           <li>
+            <b>Tools ▸ Face Rigger…</b>: gives a face its expressions. It finds the face and suggests whether to keep the
+            model’s own mouth, add teeth and a tongue, or replace what is there; check the markers, then build.
+          </li>
+          <li>
             <b>Tools ▸ Pose Finder…</b>: turn a video of someone moving into a motion-capture clip (desktop app).
           </li>
           <li>

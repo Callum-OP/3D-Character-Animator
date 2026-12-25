@@ -29,7 +29,7 @@ function uniqueBoneName(base, used) {
 }
 
 // mesh rows: [{ mesh, meshIndex, points, index, role }], all skinned. `toFace` = world → face space.
-export function addFaceBones(model, head, meshes, { markers, toFace, strength, eyePivots: sharedPivots = null, eyes = true }) {
+export function addFaceBones(model, head, meshes, { markers, toFace, strength, eyePivots: sharedPivots = null, eyes = true, version = 2 }) {
   const K = FACE_BONES.length
   const info = { sealedMouth: [], innerParts: 0, eyeParts: 0 }
   // weights first: they also say where the eyeballs are
@@ -45,7 +45,7 @@ export function addFaceBones(model, head, meshes, { markers, toFace, strength, e
     if (!eyes) for (const k of EYE_BONES) for (let v = k; v < res.weights.length; v += K) res.weights[v] = 0
     return { ...row, weights: res.weights }
   })
-  const layout = faceBoneLayout(markers, eyePivots)
+  const layout = faceBoneLayout(markers, eyePivots, { version })
 
   // ---- bones ----
   const fromFace = toFace.clone().invert()
@@ -145,7 +145,7 @@ export function addFaceBones(model, head, meshes, { markers, toFace, strength, e
     skeletons: skeletonRecs,
     skin,
     rest: Object.fromEntries(created.map((b) => [b.name, b.quaternion.toArray()])),
-    poses: faceBonePoses(markers, strength, eyePivots),
+    poses: faceBonePoses(markers, strength, eyePivots, { version }),
   }
   notifyBonesChanged(model)
   return { record, info }

@@ -134,11 +134,13 @@ describe.skipIf(!blenderPath)('real Blender: synthetic humanoid → rigged glb',
     // each separate part is owned by the right bone (the thing you would check by eye)
     const dom = Object.fromEntries(Object.entries(report.per_component).map(([k, v]) => [k, v.bone]))
     expect(dom).toMatchObject({
-      Head: 'Head', Neck: 'Neck', Pelvis: 'Hips',
+      Head: 'Head', Pelvis: 'Hips',
       LUpperArm: 'LeftArm', LForeArm: 'LeftForeArm',
       RUpperArm: 'RightArm', RForeArm: 'RightForeArm',
       LThigh: 'LeftUpLeg', LShin: 'LeftLeg', RThigh: 'RightUpLeg', RShin: 'RightLeg',
     })
+    // the neck piece reaches as far below the neck joint as above it, so it is shared about evenly with the chest
+    expect(dom.Neck).toMatch(/^(Neck|Spine2)$/)
     for (const k of ['LForeArm', 'LThigh', 'Head']) expect(report.per_component[k].share).toBeGreaterThan(0.6)
     // a hand is split between the palm and its fingers: its dominant bone is one of the left hand's
     expect(report.per_component.LHand.bone).toMatch(/^LeftHand/)
@@ -323,6 +325,14 @@ describe.skipIf(!blenderPath)('real Blender: synthetic humanoid → rigged glb',
 })
 
 describe.skipIf(!blenderPath)('real Blender: localized deformation weights', () => {
+  it('treats a dressed body as one solid, swaps left and right bones, and tells touching legs apart', () => {
+    const r = spawnSync(blenderPath, [
+      '--background', '--factory-startup', '--python-exit-code', '3',
+      '--python', path.join(__dirname, 'helpers/autorigSolid.py'),
+      '--', path.join(__dirname, '../../electron/autorig/autorig.py'),
+    ], { encoding: 'utf8', timeout: 120000 })
+    expect(r.status, r.stdout + r.stderr).toBe(0)
+  }, 150000)
   it('fits and isolates fingers, preserves thumb axes, and smoothly transitions the hips', () => {
     const r = spawnSync(blenderPath, [
       '--background', '--factory-startup', '--python-exit-code', '3',

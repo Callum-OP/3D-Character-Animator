@@ -152,7 +152,8 @@ describe('eye poses and expressions on face bones', () => {
     const rest = eye.quaternion.clone()
     applyFaceEntry(preset('eyes-left'), { target: 'bones' })
     const looking = eye.quaternion.clone()
-    expect(looking.angleTo(rest)).toBeGreaterThan(0.1)
+    // (these eyes are flat, so they slide: a small turn about a point far behind them)
+    expect(looking.angleTo(rest)).toBeGreaterThan(0.02)
     applyFaceEntry({ name: 'Open', data: { values: { jawOpen: 1 } } }, { target: 'bones' })
     expect(jaw.quaternion.angleTo(new THREE.Quaternion().fromArray(model.__faceRig.bones.rest.Face_Jaw))).toBeGreaterThan(0.1)
     expect(eye.quaternion.angleTo(looking)).toBeLessThan(1e-3) // still looking left

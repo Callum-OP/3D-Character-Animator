@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import * as THREE from 'three'
 import {
-  FACE_MARKER_IDS, FACE_SHAPE_NAMES, ESSENTIAL_SHAPE_NAMES, computeFaceShapes, detectFaceMarkers, validateFaceMarkers,
+  FACE_MARKER_IDS, FACE_SHAPE_NAMES, ESSENTIAL_SHAPE_NAMES, computeFaceShapes, computeFaceShapesMixed, detectFaceMarkers, validateFaceMarkers,
   enforceFaceMirror, moveFaceMarker, guessFaceMarkers, vertexNormals,
 } from '../three/faceRigMath.js'
 import { canonicalShapeName, resolveExpression, captureCanonical, FACE_PRESETS, faceThumbShape } from '../three/faceExpressions.js'
@@ -411,6 +411,66 @@ describe('Opening the mouth', () => {
     // without the mesh's connections it falls back to the height split, which cannot tell them apart
     const blind = computeFaceShapes(g.points, markers, { shapes: ['jawOpen'] }).jawOpen
     expect(Math.abs(blind[low * 3 + 1] - blind[up * 3 + 1])).toBeLessThan(1e-6)
+  })
+  it('does not tear a face whose every quad has vertices of its own (hard edges everywhere)', () => {
+    const g = lipGrid(true)
+    const pts = []
+    const index = []
+    const from = []
+    for (let q = 0; q < g.index.length; q += 6) {
+      const own = new Map()
+      for (let k = 0; k < 6; k++) {
+        const v = g.index[q + k]
+        if (!own.has(v)) {
+          own.set(v, pts.length / 3)
+          pts.push(g.points[v * 3], g.points[v * 3 + 1], g.points[v * 3 + 2])
+          from.push(v)
+        }
+        index.push(own.get(v))
+      }
+    }
+    const info = {}
+    const d = computeFaceShapesMixed(new Float32Array(pts), markers, { shapes: ['jawOpen'], index: new Uint32Array(index), info }).jawOpen
+    // the copies of one vertex move as one: no cracks
+    const first = new Map()
+    let worst = 0
+    from.forEach((v, i) => {
+      if (!first.has(v)) return first.set(v, i)
+      worst = Math.max(worst, Math.abs(d[i * 3 + 1] - d[first.get(v) * 3 + 1]))
+    })
+    expect(worst).toBeLessThan(1e-4)
+    // nothing in such a mesh says where the lips part, so they count as joined (and can be cut apart)
+    expect(info.sealedMouth).toBe(true)
+  })
+  it('opens lips whose texture is in small patches without tearing either lip', () => {
+    const g = lipGrid(true)
+    const row = 48 // quads across (see lipGrid)
+    const pts = []
+    const index = []
+    const from = []
+    const own = new Map()
+    for (let q = 0; q < g.index.length / 6; q++) {
+      const patch = `${Math.floor((q % row) / 4)},${Math.floor((Math.floor(q / row) - 22) / 4)}` // a seam runs along the lips
+      for (let k = 0; k < 6; k++) {
+        const v = g.index[q * 6 + k]
+        const key = `${patch},${v}`
+        if (!own.has(key)) {
+          own.set(key, pts.length / 3)
+          pts.push(g.points[v * 3], g.points[v * 3 + 1], g.points[v * 3 + 2])
+          from.push(v)
+        }
+        index.push(own.get(key))
+      }
+    }
+    const d = computeFaceShapesMixed(new Float32Array(pts), markers, { shapes: ['jawOpen'], index: new Uint32Array(index) }).jawOpen
+    const first = new Map()
+    let worst = 0
+    from.forEach((v, i) => {
+      if (!first.has(v)) first.set(v, i)
+      // (right at a corner the lips meet in a point: which of them a copy is on cannot be known)
+      else if (Math.abs(Math.abs(g.points[v * 3]) - 0.4) > 0.01) worst = Math.max(worst, Math.abs(d[i * 3 + 1] - d[first.get(v) * 3 + 1]))
+    })
+    expect(worst).toBeLessThan(0.01) // the copies of one point move as one
   })
   it('says so when the lips are one joined surface', () => {
     const g = lipGrid(false)

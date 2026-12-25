@@ -94,7 +94,8 @@ const smoothstep = (a, b, x) => {
 
 // The opening in the face's skin round the mouth (where the lips curl in, or where a removed mouth part was): the
 // skin's open edges near the mouth, after joining vertices that share a place (UV seams are not openings).
-// Returns { left, right, top, bottom } in face space, or null when the skin has no opening there.
+// Returns { left, right, top, bottom, front (its depth at the middle of the lips), side (at the corners) } in face
+// space, or null when the skin has no opening there.
 export function skinMouthOpening(skin, markers) {
   const { U, cx, mouthY, mouthW } = faceMeasures(markers)
   const reachX = 0.9 * mouthW + 0.3 * U
@@ -147,7 +148,8 @@ export function skinMouthOpening(skin, markers) {
       const y = points[v * 3 + 1]
       const r = find(v)
       let b = loops.get(r)
-      if (!b) loops.set(r, (b = { left: x, right: x, top: y, bottom: y, near: true }))
+      if (!b) loops.set(r, (b = { left: x, right: x, top: y, bottom: y, near: true, rim: [] }))
+      b.rim.push([x, points[v * 3 + 2], y])
       b.left = Math.min(b.left, x)
       b.right = Math.max(b.right, x)
       b.top = Math.max(b.top, y)
@@ -159,7 +161,21 @@ export function skinMouthOpening(skin, markers) {
       if (!box || (b.right - b.left) * (b.top - b.bottom) < (box.right - box.left) * (box.top - box.bottom)) box = b
     }
   }
-  if (box) delete box.near
+  if (box) {
+    // the depth of the rim's points nearest the middle and nearest the two ends
+    const half = Math.max(1e-9, (box.right - box.left) / 2)
+    const mid = (box.right + box.left) / 2
+    const depth = (far) => {
+      const near = [...box.rim].sort((a, b) => Math.abs(Math.abs(a[0] - mid) / half - far) - Math.abs(Math.abs(b[0] - mid) / half - far)).slice(0, 4)
+      return near.reduce((a, q) => a + q[1], 0) / near.length
+    }
+    box.front = depth(0)
+    box.side = depth(1)
+    const middle = [...box.rim].sort((a, b) => Math.abs(a[0] - mid) - Math.abs(b[0] - mid)).slice(0, 4)
+    box.line = middle.reduce((a, q) => a + q[2], 0) / middle.length // the height where the lips meet
+    delete box.near
+    delete box.rim
+  }
   return box
 }
 
@@ -168,16 +184,31 @@ export function lipsJoined(points, index, markers) {
   return !!index && !skinMouthOpening([{ points, index }], markers)
 }
 
+// How far behind the lips' edge the mouth's lining starts and the front teeth stand (in U). With no opening to measure
+// from, the lips' own thickness comes on top.
+const RIM_BEHIND = 0.03
+const TEETH_BEHIND = 0.05
+const LIP_THICK = 0.08
+
 // Where everything goes, from the markers (and the skin's opening, which the cavity must cover).
-function mouthFrame(markers, m, opening = null) {
+function mouthFrame(markers, m, opening = null, field = null) {
   const M = faceMeasures(markers)
-  const { U, cx, mouthY, mouthW } = M
+  const { U, cx, mouthW } = M
+  // where the lips really meet, when that can be measured near where the markers say
+  const mouthY = opening && Math.abs(opening.line - M.mouthY) < 0.25 * U ? opening.line : M.mouthY
   const lipFront = Math.max(markers.lip_top[2], markers.lip_bottom[2])
-  const cornerZ = (markers.mouth_l[2] + markers.mouth_r[2]) / 2
-  const rimZ = lipFront - 0.16 * U // the cavity's opening sits just inside the lips
+  const cornerZ = opening ? opening.side : (markers.mouth_l[2] + markers.mouth_r[2]) / 2
+  // the edge where the lips meet: measured, or a lip's thickness in from the front of them
+  const edgeZ = opening ? Math.min(opening.front, lipFront) : lipFront - LIP_THICK * U
+  const rimZ = edgeZ - RIM_BEHIND * U // the cavity's opening sits just inside the lips
   let W0 = (0.5 * mouthW + 0.1 * U) * m.size // past the corners, so the opening is covered from the side too
-  let H0 = 0.32 * U * m.size // well above and below the lips: a dropped jaw still looks into it
-  let yc = mouthY - 0.04 * U
+  // Well above and below the lips: a dropped jaw still looks into it. Not so far down that a chin sloping back would
+  // push its lower edge (and with it the lower teeth) deep into the head.
+  const up = 0.28 * U * m.size
+  let down = 0.36 * U * m.size
+  if (field) while (down > 0.18 * U && field.front(cx, mouthY - down) < rimZ - 0.06 * U) down -= 0.02 * U
+  let H0 = (up + down) / 2
+  let yc = mouthY + (up - down) / 2
   if (opening) {
     // reach past the skin's own opening on every side, so nothing behind the face shows round the edge
     const pad = 0.1 * U
@@ -189,7 +220,7 @@ function mouthFrame(markers, m, opening = null) {
   }
   // the opening bends back with the mouth's curve (the corners are further back than the middle of the lips)
   const bendX = Math.max(0.04 * U, rimZ - (cornerZ - 0.08 * U))
-  const archFront = lipFront - 0.2 * U // teethBack moves the teeth once they are fitted (see generateMouthParts)
+  const archFront = edgeZ - TEETH_BEHIND * U // teethBack moves the teeth once they are fitted (see generateMouthParts)
   return { M, U, cx, mouthY, mouthW, lipFront, rimZ, W0, H0, yc, bendX, bendY: 0.1 * U, D: 0.75 * U * m.depth, archFront }
 }
 
@@ -206,7 +237,7 @@ function cavityPart(F) {
   const put = (x, y, s) => {
     const z = F.rimZ - F.bendX * (x / F.W0) ** 2 - F.bendY * (y / F.H0) ** 2 - s * F.D
     pts.push(F.cx + x, F.yc + y, z)
-    jaw.push(smoothstep(0.15 * F.U, -0.12 * F.U, y))
+    jaw.push(smoothstep(0.11 * F.U, -0.16 * F.U, F.yc + y - F.mouthY))
   }
   for (let k = 0; k < R; k++) {
     const q = ((k / R) * Math.PI) / 2
@@ -427,9 +458,14 @@ function tonguePart(F, m) {
 }
 
 // ---- Keeping it inside the face ----
-// The face's front surface round the mouth as a grid of depths: for each cell, the frontmost face vertex in it.
-// facePoints: face-space positions of the face's own meshes (Float32Arrays).
-export function faceFrontField(facePoints, markers) {
+// The face's front surface round the mouth as a grid of depths: for each cell, the frontmost bit of face in it.
+// skin: the face's own meshes in face space, as { points, index } (or just their positions, when the triangles aren't
+// known). The triangles are filled in, not only their vertices: on a face with fewer vertices than cells, a cell no
+// front vertex fell in read the BACK of the head behind it, and the whole mouth was pushed back there. For the same
+// reason nothing behind the jaw hinge counts.
+export function faceFrontField(skin, markers) {
+  const surfaces = skin.map((s) => (s.points ? s : { points: s, index: null }))
+  const facePoints = surfaces.map((s) => s.points)
   const { U, cx, mouthY } = faceMeasures(markers)
   const cell = 0.04 * U
   const x0 = cx - 1.4 * U
@@ -451,8 +487,40 @@ export function faceFrontField(facePoints, markers) {
       const gx = Math.floor((pts[i] - x0) / cell)
       const gy = Math.floor((pts[i + 1] - y0) / cell)
       if (gx < 0 || gy < 0 || gx >= nx || gy >= ny) continue
+      if (pts[i + 2] <= frontHalf) continue
       const k = gy * nx + gx
       if (pts[i + 2] > z[k]) z[k] = pts[i + 2]
+    }
+  }
+  // the triangles between them, at each cell's middle
+  for (const { points: P, index } of surfaces) {
+    if (!index) continue
+    for (let t = 0; t + 2 < index.length; t += 3) {
+      const a = index[t] * 3
+      const b = index[t + 1] * 3
+      const c = index[t + 2] * 3
+      if (P[a + 2] <= frontHalf || P[b + 2] <= frontHalf || P[c + 2] <= frontHalf) continue
+      // in cells, from the middle of the first one
+      const ax = (P[a] - x0) / cell - 0.5, ay = (P[a + 1] - y0) / cell - 0.5
+      const bx = (P[b] - x0) / cell - 0.5, by = (P[b + 1] - y0) / cell - 0.5
+      const dx = (P[c] - x0) / cell - 0.5, dy = (P[c + 1] - y0) / cell - 0.5
+      const gx0 = Math.max(0, Math.ceil(Math.min(ax, bx, dx)))
+      const gx1 = Math.min(nx - 1, Math.floor(Math.max(ax, bx, dx)))
+      const gy0 = Math.max(0, Math.ceil(Math.min(ay, by, dy)))
+      const gy1 = Math.min(ny - 1, Math.floor(Math.max(ay, by, dy)))
+      if (gx0 > gx1 || gy0 > gy1) continue
+      const den = (bx - ax) * (dy - ay) - (dx - ax) * (by - ay)
+      if (Math.abs(den) < 1e-12) continue // edge on
+      for (let gy = gy0; gy <= gy1; gy++) {
+        for (let gx = gx0; gx <= gx1; gx++) {
+          const v = ((gx - ax) * (dy - ay) - (dx - ax) * (gy - ay)) / den
+          const w = ((bx - ax) * (gy - ay) - (gx - ax) * (by - ay)) / den
+          if (v < 0 || w < 0 || v + w > 1) continue
+          const d = P[a + 2] + v * (P[b + 2] - P[a + 2]) + w * (P[c + 2] - P[a + 2])
+          const k = gy * nx + gx
+          if (d > z[k]) z[k] = d
+        }
+      }
     }
   }
   // cells no vertex fell in (big triangles): the nearest filled neighbour's depth
@@ -546,10 +614,6 @@ function pushBackEvenly(part, need, cx, U) {
 
 // How far behind the face's surface the teeth and tongue are kept (the cavity: CAVITY_MARGIN).
 const PART_MARGIN = 0.015
-// How far the teeth go forward of where they fit (in U)
-const TEETH_FORWARD = 0.03
-// … and how close that lets them come to the skin (in U)
-const TEETH_SKIN = 0.004
 const CAVITY_MARGIN = 0.02
 
 // Moves the parts back where they would come through the face's surface: the teeth evenly (see pushBackEvenly), the
@@ -706,10 +770,10 @@ function matchSkinJaw(part, skin, U) {
 export function generateMouthParts(markers, rawMouth, skin = null) {
   const m = normalizeMouthSpec(rawMouth)
   if (!mouthPartsWanted(m)) return []
-  const F = mouthFrame(markers, m, skin?.length ? skinMouthOpening(skin, markers) : null)
+  const field = skin?.length ? faceFrontField(skin, markers) : null
+  const F = mouthFrame(markers, m, skin?.length ? skinMouthOpening(skin, markers) : null, field)
   const out = []
   if (m.parts.cavity) out.push({ part: 'cavity', ...cavityPart(F), colour: m.colours.cavity })
-  const field = skin?.length ? faceFrontField(skin.map((s) => s.points), markers) : null
   // both rows get the same arch (the narrower of what each needs), so they still meet
   const narrow = field ? Math.min(teethNarrow(F, m, true, field), teethNarrow(F, m, false, field) / LOWER_ARCH) : 1
   // the user's width on top of the fitted one (fitting it again would only undo a wider setting)
@@ -726,15 +790,6 @@ export function generateMouthParts(markers, rawMouth, skin = null) {
     const tongue = out.find((p) => p.part === 'tongue')
     if (cavity && tongue) tongueInside(tongue, cavity, field.U)
     if (cavity && skin.every((s) => s.jaw)) matchSkinJaw(cavity, skin, field.U)
-  }
-  // a little forward of where they fit (just behind the lips reads better than a clear gap), but no closer to the
-  // skin than TEETH_SKIN (further, the front teeth came out over the closed lower lip)
-  if (field) {
-    for (const p of out) {
-      if (!p.part.startsWith('teeth')) continue
-      for (let i = 2; i < p.points.length; i += 3) p.points[i] += TEETH_FORWARD * F.U
-      pushBackEvenly(p, (i) => needBack(p.points, i, field, TEETH_SKIN * F.U), F.cx, F.U)
-    }
   }
   // then the user's own setting moves them from there either way (forward, they can come through the lips: theirs
   // to judge)

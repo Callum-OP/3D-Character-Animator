@@ -121,7 +121,59 @@ function measureHandLength(pos, sl, tipP, dir, H) {
   return len >= 0.05 * H && len <= 0.3 * H ? len : null
 }
 
-export function detectLandmarks(pos) {
+// Where the legs join when they touch (so there is no gap to see), read from how the surface is connected: going up from
+// the knees, the height at which the left leg's surface first meets the right one's. Trouser legs that lie against each
+// other, or overlap a little, are still two surfaces there. -> height, or null (a skirt or a long coat joins them all the
+// way down; no triangles given; nothing found)
+function crotchFromSurface(pos, tris, cx, minY, H) {
+  if (!tris?.length) return null
+  const y = (i) => (pos[i * 3 + 1] - minY) / H
+  const low = 0.3
+  const high = 0.6
+  // vertices at one spot (split texture seams) are one
+  const at = new Map()
+  const parent = []
+  const node = new Int32Array(pos.length / 3).fill(-1)
+  const seeds = [-1, -1]
+  const find = (a) => {
+    while (parent[a] !== a) a = parent[a] = parent[parent[a]]
+    return a
+  }
+  const vertex = (i) => {
+    if (node[i] >= 0) return node[i]
+    const key = `${Math.round((pos[i * 3] / H) * 1e5)},${Math.round((pos[i * 3 + 1] / H) * 1e5)},${Math.round((pos[i * 3 + 2] / H) * 1e5)}`
+    let k = at.get(key)
+    if (k === undefined) {
+      k = parent.push(parent.length) - 1
+      at.set(key, k)
+      const dx = (pos[i * 3] - cx) / H
+      if (y(i) < low + 0.06 && Math.abs(dx) > 0.012 && Math.abs(dx) < 0.2) {
+        const s = dx > 0 ? 0 : 1
+        if (seeds[s] < 0) seeds[s] = k
+        else parent[k] = find(seeds[s])
+      }
+    }
+    return (node[i] = k)
+  }
+  const order = []
+  for (let t = 0; t + 2 < tris.length; t += 3) {
+    const a = y(tris[t])
+    const b = y(tris[t + 1])
+    const c = y(tris[t + 2])
+    if (Math.min(a, b, c) >= low && Math.max(a, b, c) <= high) order.push([Math.max(a, b, c), t])
+  }
+  order.sort((a, b) => a[0] - b[0])
+  for (const [top, t] of order) {
+    const a = find(vertex(tris[t]))
+    parent[find(vertex(tris[t + 1]))] = a
+    parent[find(vertex(tris[t + 2]))] = a
+    if (seeds[0] >= 0 && seeds[1] >= 0 && find(seeds[0]) === find(seeds[1])) return top >= 0.42 ? minY + top * H : null
+  }
+  return null
+}
+
+// tris (optional): the triangles, as indices into the vertices of `pos`.
+export function detectLandmarks(pos, tris = null) {
   const n = pos.length / 3
   const notes = []
   const box = boxOf(pos)
@@ -182,6 +234,7 @@ export function detectLandmarks(pos) {
       }
     }
   }
+  if (crotchY == null) crotchY = crotchFromSurface(pos, tris, cx, minY, H)
   if (crotchY != null) detected.push('crotch')
   else {
     crotchY = yAt(0.47)
@@ -267,7 +320,14 @@ export function detectLandmarks(pos) {
       const q = stats(pos, sl.range(yAt(0.7) - 0.01 * H, yAt(0.7) + 0.01 * H), (x) => Math.abs(x - cx) < 0.2 * H)
       return q.n ? (q.maxX - q.minX) / 2 : 0.08 * H
     })()
-    const shoulderX = cx + sgn * torsoHalf * 1.12
+    // (a baggy top makes the torso look far wider than the body in it: with the arms held out, the joint is never more
+    // than about a fifth of the way to the fingertips)
+    const shoulderX = cx + sgn * Math.min(torsoHalf * 1.12, tpose ? 0.22 * Math.abs(tipP[0] - cx) : Infinity)
+    // T-pose: the joint sits in the upper part of the arm (the deltoid is above it, the armpit well below), so with the
+    // arm lowered it comes down close to the body
+    const upperArm = tpose ? stats(pos, sl.range(tipP[1] - 0.1 * H, tipP[1] + 0.1 * H), (x) => Math.abs(x - (shoulderX + sgn * 0.04 * H)) < 0.01 * H) : { n: 0 }
+    const armHalf = upperArm.n > 15 ? (upperArm.maxY - upperArm.minY) / 2 : 0
+    const shoulderY = armHalf > 0 && armHalf < 0.055 * H ? (upperArm.maxY + upperArm.minY) / 2 + 0.35 * armHalf : tipP[1]
     const shoulder = tpose ? [shoulderX, tipP[1], tipP[2]] : [shoulderX, neckBase - 0.032 * H, neckZ]
     // wrist: a typical hand is ~11.5% of the height, but a big glove / paw or a tiny hand is measured on the mesh;
     // elbow ~46% of the way from shoulder to wrist
@@ -290,7 +350,7 @@ export function detectLandmarks(pos) {
         }
       }
     }
-    L[`${k}_shoulder`] = shoulder
+    L[`${k}_shoulder`] = [shoulder[0], tpose ? shoulderY : shoulder[1], shoulder[2]]
     L[`${k}_elbow`] = elbow
     L[`${k}_wrist`] = wrist
     L[`${k}_fingertip`] = tipP

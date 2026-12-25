@@ -31,7 +31,8 @@ mocap retargeting, allows mesh-level edits for accessories and clothing, and add
   part per material is picked up whole, and so is one mesh holding several materials, each part rigged as what it
   is) and places 17 markers (eye centres, upper and lower eyelid edges, eye
   corners, brows, mouth corners, lips, nose, chin and jaw hinge; the lids and mouth corners are fitted to the
-  openings in the skin), which you check and drag in front and side views, with
+  openings in the skin; the window also picks whether to keep, add or replace the inside of the mouth, and says why),
+  which you check and drag in front and side views, with
   left/right mirroring and undo. You can preview any shape or expression before
   building. Separate eye, brow and mouth parts place their markers exactly, which
   suits flat anime faces. It adds up to the full set of 52 shape keys named like Apple ARKit's (`jawOpen`,
@@ -418,7 +419,7 @@ scripts/                 # itch.io packaging, Electron dev runner, Store bundlin
 ## Possible Future Work
 
 ### Auto Rigger
-The desktop Auto Rigger uses an installed Blender to generate a humanoid skeleton and weights locally. Generated bones have unprefixed names such as `Hips` and `LeftUpLeg`; previously exported models are not renamed. Check the detected markers in both views before rigging; existing skeletons are replaced. Upper-leg weights are separated near the centre seam, thumb tips follow their distal bone when their ownership is clear, and nearby layers receive smoothly blended weights. Skinning cannot guarantee collision-free clothing in every pose, so test animations and refine the rig as needed. Facial shape keys are made separately by the Face Rigger (see Features). Future work could include in-app weight editing and painting the face shapes by hand.
+The desktop Auto Rigger uses an installed Blender to generate a humanoid skeleton and weights locally. Generated bones have unprefixed names such as `Hips` and `LeftUpLeg`; previously exported models are not renamed. Check the detected markers in both views before rigging; existing skeletons are replaced. Upper-leg weights are separated near the centre seam, thumb tips follow their distal bone when their ownership is clear, and nearby layers receive smoothly blended weights. A dressed body (skin inside a shirt inside a jacket) is weighted as one solid, so the layers bend together instead of ballooning apart, and where trouser legs touch, the crotch is read from how their surfaces join. Skinning cannot guarantee collision-free clothing in every pose, so test animations and refine the rig as needed. Facial shape keys are made separately by the Face Rigger (see Features). Future work could include in-app weight editing and painting the face shapes by hand.
 
 ### Pose Saving
 While the app works well at importing mocap files for animation it is not as great when it comes to building animations from scratch, the first thing to combat this would be a way to directly save and access poses, maybe even with a preset library of not just full body poses but also hand poses so users are not starting from scratch. This could be improved further with sliders, especially for hands a slider to change and transition from open hand to closed fist.

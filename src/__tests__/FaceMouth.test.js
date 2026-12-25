@@ -4,7 +4,7 @@ import * as THREE from 'three'
 import { faceMeasures, faceContext } from '../three/faceRigMath.js'
 import { normalizeMouthSpec, mouthWanted, generateMouthParts, cutLipLine, geometryWithCut, DEFAULT_MOUTH } from '../three/faceMouth.js'
 import { setMeshEditModel, clearMeshEditModel } from '../three/meshedit.js'
-import { buildFaceRig, removeFaceRig, faceRigBoneQuats, faceMeshCandidates, getFaceRigData, restoreFaceRig } from '../three/faceRig.js'
+import { buildFaceRig, removeFaceRig, faceRigBoneQuats, faceMeshCandidates, getFaceRigData, restoreFaceRig, suggestMouthMode, skinRoundLips } from '../three/faceRig.js'
 
 // The face of FaceRig.test.js / FaceBones.test.js: 1 unit between the eyes, looking down +Z, the mouth at y −0.3.
 const MARKERS = {
@@ -144,6 +144,22 @@ describe('The generated mouth: parts', () => {
     }
     return true
   }
+
+  it('sits just behind the lips on a whole head, not back at the skull', () => {
+    // the back of the head is in the same mesh as the face, far behind it
+    const face = skinOf(sheet())
+    const back = new THREE.PlaneGeometry(3.6, 4.4, 40, 40)
+    back.translate(0, 0.3, -2.5)
+    const n = face.points.length / 3
+    const points = Float32Array.from([...face.points, ...back.attributes.position.array])
+    const whole = { points, index: Uint32Array.from([...face.index, ...Array.from(back.index.array, (i) => i + n)]), jaw: Float32Array.from([...face.jaw, ...new Float32Array(back.attributes.position.count)]) }
+    const parts = Object.fromEntries(generateMouthParts(MARKERS, normalizeMouthSpec({ mode: 'add' }), [whole]).map((p) => [p.part, p]))
+    for (const k of ['teethUpper', 'teethLower', 'cavity']) {
+      const front = range(parts[k].points, 2)[1]
+      expect(front, k).toBeGreaterThan(0.3 - 0.35)
+      expect(front, k).toBeLessThan(0.3)
+    }
+  })
 
   it('fits the teeth to the face evenly, the same on both sides', () => {
     const skin = skinOf(sheet())
@@ -428,6 +444,29 @@ describe('Face Rigger with a generated mouth', () => {
     expect(teeth.visible).toBe(true)
     applyMaterials(model, { mode: 'original' })
     expect(teeth.visible).toBe(true)
+  })
+
+  it('suggests what to do with the inside of the mouth from what the model has there', () => {
+    const none = skinnedModel()
+    expect(suggestMouthMode(none.model, { meshIndices: [0], markers: MARKERS }).mode).toBe('add')
+    const own = skinnedModel({ ownTeeth: true })
+    expect(suggestMouthMode(own.model, { meshIndices: [0, 1], markers: MARKERS }).mode).toBe('keep')
+    own.model.meshes[1].material.transparent = true
+    own.model.meshes[1].material.opacity = 0.4
+    const see = suggestMouthMode(own.model, { meshIndices: [0, 1], markers: MARKERS })
+    expect(see.mode).toBe('replace')
+    expect(see.why).toMatch(/see-through/)
+    // the same when the app draws it with a solid toon material of its own
+    const teeth = own.model.meshes[1]
+    own.model.materials = { originals: new Map([[teeth, teeth.material]]) }
+    teeth.material = new THREE.MeshBasicMaterial()
+    expect(suggestMouthMode(own.model, { meshIndices: [0, 1], markers: MARKERS }).mode).toBe('replace')
+  })
+
+  it('fits the mouth to the skin round the lips, whatever else in the face is bigger', () => {
+    const near = { points: pointsOf(sheet()) }
+    const helmet = new THREE.SphereGeometry(6, 200, 100)
+    expect(skinRoundLips([{ points: pointsOf(helmet) }, near], MARKERS)).toEqual([near])
   })
 
   it('rebuilds the same mouth from a saved rig', () => {

@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import * as THREE from 'three'
 import { FACE_SHAPE_NAMES, computeFaceShapes, computeFaceBoneWeights, faceBonePoses, FACE_BONE_NAMES, findTongue, innerMouthParts, meshIslands, faceMeasures } from '../three/faceRigMath.js'
+import { normalizeFaceRigSpec } from '../three/faceRig.js'
 import { FACE_PRESETS } from '../three/faceExpressions.js'
 
 // The full ARKit set (52 shapes), and what the ten that complete it do.
@@ -147,6 +148,22 @@ describe('ARKit 52', () => {
     expect(computeFaceShapes(pts, MARKERS, { role: 'inner', jawShare: jaw }).tongueOut).toBeUndefined()
   })
 
+  it('the tongue comes out over the lower lip, not through the chin', () => {
+    const M = faceMeasures(MARKERS)
+    const flat = M.mouthY - 0.13 * M.U // where a made tongue lies (faceMouth.js tonguePart)
+    const g = new THREE.SphereGeometry(0.2, 12, 8, 0, Math.PI * 2, 0, Math.PI / 2).scale(1, 0.35, 1.4).translate(0, flat, 0)
+    const pts = g.attributes.position.array
+    const d = computeFaceShapes(pts, MARKERS, { role: 'inner', jawShare: new Float32Array(pts.length / 3).fill(1), tongue: true }).tongueOut
+    let crossing = 0
+    for (let i = 0; i < pts.length; i += 3) {
+      const z = pts[i + 2] + d[i + 2]
+      if (z < M.mouthC[2] - 0.1 * M.U || z > M.mouthC[2] + 0.05 * M.U) continue
+      crossing++
+      expect(pts[i + 1] + d[i + 1]).toBeGreaterThan(M.mouthY - 0.01)
+    }
+    expect(crossing).toBeGreaterThan(0)
+  })
+
   it('face bones: a tongue bone on the jaw, and a pose for every shape', () => {
     const poses = faceBonePoses(MARKERS)
     for (const name of ARKIT_52) expect(poses[name], name).toBeTruthy()
@@ -160,7 +177,7 @@ describe('ARKit 52', () => {
   })
 })
 
-import { openEdgeLoops, refineMarkersFromSkin } from '../three/faceRigMath.js'
+import { openEdgeLoops, refineMarkersFromSkin, lashesFollowLids, faceEyePivots, faceBoneLayout } from '../three/faceRigMath.js'
 
 // A flat face grid with holes cut out: two eye openings and a mouth slit, all where `holes` says.
 function holedFace(holes) {
@@ -216,5 +233,85 @@ describe('Face Rigger: markers from the openings in the skin', () => {
     expect(markers.lidlow_l[1]).toBeLessThan(markers.lid_l[1])
     // mirrored
     expect(markers.lid_r[1]).toBeCloseTo(markers.lid_l[1])
+  })
+})
+
+describe('Eyelids, lashes and eyes that are not balls', () => {
+  // the skin round one eye: a grid over an eyeball with an oval hole in it
+  function lidSkin() {
+    const e = faceMeasures(MARKERS).eyes.l
+    const pts = []
+    const index = []
+    const R = 14
+    const S = 48
+    for (let r = 0; r <= R; r++) {
+      for (let k = 0; k < S; k++) {
+        const a = (k / S) * Math.PI * 2
+        const x = Math.cos(a) * e.rx * (1 + r * 0.06)
+        const y = Math.sin(a) * (Math.sin(a) > 0 ? e.ry : e.ryLow) * (1 + r * 0.12)
+        pts.push(e.centre[0] + x, e.centre[1] + y, e.ball[2] + Math.sqrt(Math.max(0.01, (e.r * 1.03) ** 2 - x * x - y * y)))
+      }
+    }
+    for (let r = 0; r < R; r++) for (let k = 0; k < S; k++) {
+      const a = r * S + k
+      const b = r * S + ((k + 1) % S)
+      index.push(a, a + S, b, b, a + S, b + S)
+    }
+    return { points: new Float32Array(pts), index: new Uint32Array(index), e }
+  }
+
+  it('lays the upper lashes along the closed lid, in front of the skin', () => {
+    const { points, index, e } = lidSkin()
+    const N = 20
+    const pts = []
+    const idx = []
+    for (let k = 0; k <= N; k++) { // a thin band on the upper lid's edge
+      const x = (k / N * 2 - 1) * 0.9 * e.rx
+      const y = e.ry * Math.sqrt(1 - (x / e.rx) ** 2)
+      for (const h of [0, 0.05]) pts.push(e.centre[0] + x, e.centre[1] + y + h, e.ball[2] + Math.sqrt(Math.max(0.01, (e.r * 1.03) ** 2 - x * x - y * y)) + 0.01)
+      if (k) idx.push(2 * k - 2, 2 * k, 2 * k - 1, 2 * k - 1, 2 * k, 2 * k + 1)
+    }
+    const lash = new Float32Array(pts)
+    const lashIndex = new Uint32Array(idx)
+    const skin = computeFaceShapes(points, MARKERS, { shapes: ['eyeBlinkLeft'], index })
+    const d = computeFaceShapes(lash, MARKERS, { shapes: ['eyeBlinkLeft'], index: lashIndex, role: 'lash' })
+    lashesFollowLids(lash, lashIndex, d, MARKERS, [{ points, index, shapes: skin }])
+    const moved = lash.map((v, i) => v + d.eyeBlinkLeft[i])
+    const lid = points.map((v, i) => v + skin.eyeBlinkLeft[i])
+    for (let k = 3; k <= N - 3; k++) {
+      const [x, y, z] = moved.subarray(k * 6, k * 6 + 3)
+      let edge = Infinity // the closed upper lid's lowest point about here
+      let front = -Infinity
+      for (let i = 0; i < 48 * 15; i++) {
+        if (points[i * 3 + 1] <= e.centre[1] || Math.abs(lid[i * 3] - x) > 0.05) continue
+        edge = Math.min(edge, lid[i * 3 + 1])
+        if (Math.abs(lid[i * 3 + 1] - y) < 0.03) front = Math.max(front, lid[i * 3 + 2])
+      }
+      expect(Math.abs(y - edge)).toBeLessThan(0.06)
+      expect(z).toBeGreaterThan(front - 0.02)
+    }
+  })
+
+  it('draws a flat eye back under a closing lid, and leaves a real eyeball where it is', () => {
+    const e = faceMeasures(MARKERS).eyes.l
+    const disc = new THREE.CircleGeometry(0.15, 16).translate(e.centre[0], e.centre[1], e.centre[2] + 0.05)
+    const flat = computeFaceShapes(disc.attributes.position.array, MARKERS, { shapes: ['eyeBlinkLeft'], index: disc.index.array, role: 'eye' })
+    expect(flat.eyeBlinkLeft[2]).toBeLessThan(0)
+    const ball = new THREE.SphereGeometry(e.r, 24, 16).translate(...e.ball)
+    const row = { points: ball.attributes.position.array, index: ball.index.array, role: 'eye' }
+    const real = computeFaceShapes(row.points, MARKERS, { shapes: ['eyeBlinkLeft'], index: row.index, role: 'eye', eyePivots: faceEyePivots([row], MARKERS) })
+    expect(real.eyeBlinkLeft).toBeUndefined()
+  })
+
+  it('keeps the bone pivots of rigs saved by older versions', () => {
+    const flatEyes = { ...faceEyePivots([], MARKERS) }
+    const old = faceBoneLayout(MARKERS, flatEyes, { version: 1 })
+    const now = faceBoneLayout(MARKERS, flatEyes)
+    const e = faceMeasures(MARKERS).eyes.l
+    expect(old.Face_Eye_L.pivot).toEqual(e.ball)
+    expect(now.Face_Eye_L.pivot[2]).toBeLessThan(e.ball[2] - 1)
+    expect(old.Face_Tongue.pivot[2]).toBeCloseTo(old.Face_Tongue.tip[2])
+    expect(normalizeFaceRigSpec({ version: 1 }).version).toBe(1)
+    expect(normalizeFaceRigSpec({}).version).toBe(2)
   })
 })

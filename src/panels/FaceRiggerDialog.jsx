@@ -1,14 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { useStore } from '../store.js'
-import { getCurrentModel, requestRender } from '../three/scene.js'
+import { getCurrentModel, applyModelMaterials, requestRender } from '../three/scene.js'
 import {
-  FACE_MARKERS, FACE_SHAPES, validateFaceMarkers, moveFaceMarker, enforceFaceMirror, computeFaceShapesMixed, faceMeasures, shapeNamesForSet, faceEyePivots, resolvePartRole,
-  completeFaceMarkers, FACE_BONE_NAMES, faceContext, mirrorFaceId,
+  FACE_MARKERS, FACE_SHAPES, validateFaceMarkers, moveFaceMarker, enforceFaceMirror, computeFaceShapesMixed, lashesFollowLids, faceMeasures, shapeNamesForSet, faceEyePivots, resolvePartRole,
+  completeFaceMarkers, FACE_BONE_NAMES, faceContext, mirrorFaceId, innerMouthParts,
 } from '../three/faceRigMath.js'
 import {
   FACINGS, FACE_RIG_MODES, faceRigMode, DEFAULT_FACE_STRENGTH, faceMeshCandidates, autoFindFace, samplePreview, getFaceRigSpec, buildFaceRigUndoable, removeFaceRigUndoable, faceRigShapeNames,
-  ownMouthMeshIndices, partRoles,
+  ownMouthMeshIndices, partRoles, suggestMouthMode, skinRoundLips,
 } from '../three/faceRig.js'
 import { MOUTH_MODES, MOUTH_PARTS, TEETH_STYLES, normalizeMouthSpec, mouthWanted, generateMouthParts, cutLipLine, lipsJoined } from '../three/faceMouth.js'
 import { FACE_PRESETS, resolveExpression } from '../three/faceExpressions.js'
@@ -79,6 +79,15 @@ function Dialog({ onClose }) {
   const [strength, setStrength] = useState(existing?.strength || DEFAULT_FACE_STRENGTH)
   const [mouth, setMouthState] = useState(() => normalizeMouthSpec(existing?.mouth))
   const setMouth = (patch) => setMouthState((m) => normalizeMouthSpec({ ...m, ...patch, parts: { ...m.parts, ...patch.parts }, colours: { ...m.colours, ...patch.colours } }))
+  const mouthTouched = useRef(!!existing) // the user (or the saved rig) chose: never change it by itself
+  const [mouthWhy, setMouthWhy] = useState(null) // why the mode was picked by itself
+  const chooseMouth = (patch) => {
+    if ('mode' in patch) {
+      mouthTouched.current = true
+      setMouthWhy(null)
+    }
+    setMouth(patch)
+  }
   const [mouthVersion, setMouthVersion] = useState(0)
   const [lipsCutPreview, setLipsCutPreview] = useState(false) // the preview's lips were joined and are shown cut
   const [test, setTest] = useState('')
@@ -102,7 +111,14 @@ function Dialog({ onClose }) {
   const problems = useMemo(() => (markers ? validateFaceMarkers(markers) : []), [markers])
   const totalVerts = meshIndices.reduce((s, i) => s + (rows[i]?.verts || 0), 0)
   // the model's own mouth-inside parts (what "Replace" hides)
-  const ownMouth = useMemo(() => (model ? ownMouthMeshIndices(model, meshIndices) : []), [model, meshIndices])
+  const [settled, setSettled] = useState(null) // the markers as they were when last let go of
+  useEffect(() => {
+    if (!dragging) setSettled(markers)
+  }, [markers, dragging])
+  const ownMouth = useMemo(
+    () => (model ? ownMouthMeshIndices(model, meshIndices, settled && !validateFaceMarkers(settled).length ? { markers: settled, facing } : null) : []),
+    [model, meshIndices, settled, facing]
+  )
   const expressionCount = expressions ? FACE_PRESETS.filter((p) => p.layer !== 'eyes' && Object.keys(p.values).length).length : 0
   const shapeCount = shapeNamesForSet(shapeSet).filter((n) => eyes || !/^eyeLook/.test(n)).length + expressionCount
   const memoryMB = (totalVerts * shapeCount * 12) / (1024 * 1024)
@@ -140,6 +156,11 @@ function Dialog({ onClose }) {
       if (mkRef.current) history.current.push(mkRef.current)
       commit(start)
       setNotes(found.notes)
+      if (!mouthTouched.current) {
+        const s = suggestMouthMode(model, { meshIndices: keepMeshes && indices ? indices : found.meshIndices, markers: start, facing: face })
+        setMouth({ mode: s.mode })
+        setMouthWhy(s.why)
+      }
       viewState.current.zoom = 1
       viewState.current.pan.set(0, 0, 0)
       bump((n) => n + 1)
@@ -220,7 +241,12 @@ function Dialog({ onClose }) {
       p.mesh.material.dispose()
     }
     t.previews = t.previews.filter((q) => !q.generated)
-    // put back a face whose lips were cut for the last preview
+    // put back what the last preview left out or cut
+    for (const p of t.previews) {
+      if (!p.fullIndex) continue
+      p.mesh.geometry.setIndex(p.fullIndex)
+      delete p.fullIndex
+    }
     for (const p of t.previews) {
       if (!p.uncut) continue
       p.mesh.geometry.dispose()
@@ -235,8 +261,9 @@ function Dialog({ onClose }) {
     if (markers && !dragging && !problems.length && mouthWanted(mouth)) {
       try {
         // joined lips: cut them apart in the preview as the build will (faceRig.js addGeneratedMouth)
-        const skinRows = t.previews.filter((p) => p.role === 'face' && !['mouth', 'teeth'].includes(p.kind))
-        const main = [...skinRows].sort((a, b) => b.base.length - a.base.length)[0]
+        const faceRows = t.previews.filter((p) => p.role === 'face' && !ownMouth.includes(p.index))
+        const skinRows = skinRoundLips(faceRows.map((row) => ({ row, points: row.base })), markers).map((r) => r.row)
+        const main = skinRows[0]
         if (mouth.openLips && main) {
           const index = main.mesh.geometry.index?.array || null
           if (lipsJoined(main.base, index, markers)) {
@@ -264,7 +291,23 @@ function Dialog({ onClose }) {
             }
           }
         }
-        const key = `${JSON.stringify(markers)}|${previewVersion}|${lipsCut}`
+        // the mouth's parts inside a face mesh are left out too when it is replaced, as the build does
+        if (replacing) {
+          for (const p of faceRows) {
+            const attr = p.mesh.geometry.index
+            const inner = attr && innerMouthParts(p.base, attr.array, markers)
+            if (!inner) continue
+            const keep = []
+            const index = attr.array
+            for (let k = 0; k + 2 < index.length; k += 3) {
+              if (!(inner[index[k]] >= 0 && inner[index[k + 1]] >= 0 && inner[index[k + 2]] >= 0)) keep.push(index[k], index[k + 1], index[k + 2])
+            }
+            if (keep.length === index.length) continue
+            p.fullIndex = attr
+            p.mesh.geometry.setIndex(keep)
+          }
+        }
+        const key = `${JSON.stringify(markers)}|${previewVersion}|${lipsCut}|${replacing}|${ownMouth}`
         if (skinJawCache.current?.key !== key) {
           const skin = skinRows.map((p) => {
             const index = p.mesh.geometry.index?.array || null
@@ -317,19 +360,33 @@ function Dialog({ onClose }) {
       eyePivots = faceEyePivots(t.previews.map((p) => ({ points: p.base, index: p.mesh.geometry.index?.array || null, role: roleOf(p) })), markers)
       shapeCache.current.set(pivotKey, eyePivots)
     }
+    // one shape's movement of one mesh, worked out once
+    const shapeOf = (p, name) => {
+      const ck = `${markerKey}|${p.index}|${p.base.length}|${name}|${p.generated ? JSON.stringify(mouth) : ''}`
+      let d = shapeCache.current.get(ck)
+      if (!d) {
+        const index = p.mesh.geometry.index?.array || null
+        const role = roleOf(p)
+        const made = computeFaceShapesMixed(p.base, markers, { shapes: [name], strength, index, role, eyePivots, jawShare: p.jawShare || null, tongue: !!p.tongue }, p.parts ? partRoles(p.parts, p.base, markers) : null)
+        if (role === 'lash' && made[name]) { // lashes go where the lids go, as in the built rig
+          const skins = t.previews.filter((q) => roleOf(q) === 'face')
+            .map((q) => ({ points: q.base, index: q.mesh.geometry.index?.array || null, shapes: { [name]: shapeOf(q, name) } }))
+            .filter((q) => q.shapes[name].length)
+          if (skins.length) lashesFollowLids(p.base, index, made, markers, skins)
+        }
+        d = made[name] || new Float32Array(0)
+        if (shapeCache.current.size > 80) shapeCache.current.clear()
+        shapeCache.current.set(ck, d)
+      }
+      return d
+    }
     for (const p of t.previews) {
       const pos = p.mesh.geometry.attributes.position
       const arr = pos.array
       arr.set(p.base)
       if (testNames && !dragging && !problems.length) {
         for (const [name, weight] of Object.entries(testNames)) {
-          const ck = `${markerKey}|${p.index}|${p.base.length}|${name}|${p.generated ? JSON.stringify(mouth) : ''}`
-          let d = shapeCache.current.get(ck)
-          if (!d) {
-            if (shapeCache.current.size > 80) shapeCache.current.clear()
-            d = computeFaceShapesMixed(p.base, markers, { shapes: [name], strength, index: p.mesh.geometry.index?.array || null, role: roleOf(p), eyePivots, jawShare: p.jawShare || null, tongue: !!p.tongue }, p.parts ? partRoles(p.parts, p.base, markers) : null)[name] || new Float32Array(0)
-            shapeCache.current.set(ck, d)
-          }
+          const d = shapeOf(p, name)
           const w = weight * testValue
           for (let i = 0; i < d.length; i++) arr[i] += d[i] * w
         }
@@ -804,6 +861,7 @@ function Dialog({ onClose }) {
     setRigged(!!getFaceRigSpec(model))
     setRigMode(faceRigMode(model))
     useStore.getState().bumpMeshVersion?.()
+    applyModelMaterials() // a made mouth gets the look the character is drawn in (it was grey until something else did this)
     requestRender()
   }
   function onBuild() {
@@ -1095,7 +1153,7 @@ function Dialog({ onClose }) {
                   <div className="face-build-grid">
                     <label className="face-field" title="A mouth inside the face (the inside of the mouth, teeth, tongue), so an open mouth shows a mouth and not the back of the head. It is added with the face rig and goes when the face rig is removed.">
                       <span className="face-field-label">Inside the mouth</span>
-                      <select value={mouth.mode} onChange={(e) => setMouth({ mode: e.target.value })} aria-label="Inside the mouth">
+                      <select value={mouth.mode} onChange={(e) => chooseMouth({ mode: e.target.value })} aria-label="Inside the mouth">
                         {MOUTH_MODES.map(([k, l]) => (
                           <option key={k} value={k} disabled={k === 'replace' && !ownMouth.length}>{l}{k === 'replace' && !ownMouth.length ? ' (none found)' : ''}</option>
                         ))}
@@ -1183,6 +1241,7 @@ function Dialog({ onClose }) {
                   )}
                   <p className="face-mouth-note">
                     {lipsCutPreview && 'The lips are one joined surface: they will be cut apart along the lip line so the mouth can open (try Jaw open in Preview). '}
+                    {mouthWhy && `${mouth.mode === 'add' ? 'Add' : 'Replace'} was picked because ${mouthWhy}. `}
                     {ownMouth.length
                       ? `This model has its own mouth inside (${ownMouth.map((i) => rows[i]?.name).join(', ')}). “Replace” hides it and puts a made one in its place while the face rig is on.`
                       : 'No mouth inside was found: an open mouth may show through to the back of the head. “Add a mouth inside” makes one.'}

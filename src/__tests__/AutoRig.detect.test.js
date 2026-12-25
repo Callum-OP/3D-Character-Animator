@@ -128,4 +128,50 @@ describe('Auto Rigger mesh-based marker placement', () => {
     expect(det.notes.join(' ')).toMatch(/legs touch/)
     expect(validateLandmarks(det.landmarks)).toEqual([])
   })
+  // Two leg tubes that touch all the way up, and the seat of the trousers joining them from `join` up, as triangles.
+  function touchingLegs(join) {
+    const pos = Array.from(body({ pose: 'T' }).pos)
+    const tris = []
+    const grid = (x0, x1, y0, y1) => {
+      const base = pos.length / 3
+      const nx = 6
+      const ny = Math.round((y1 - y0) / 0.005)
+      for (let j = 0; j <= ny; j++) for (let i = 0; i <= nx; i++) pos.push(x0 + ((x1 - x0) * i) / nx, y0 + ((y1 - y0) * j) / ny, 0.08)
+      for (let j = 0; j < ny; j++) {
+        for (let i = 0; i < nx; i++) {
+          const a = base + j * (nx + 1) + i
+          tris.push(a, a + 1, a + nx + 2, a, a + nx + 2, a + nx + 1)
+        }
+      }
+      return base
+    }
+    const right = grid(-0.08, 0.004, 0.3, join) // the right leg reaches a little over the middle line …
+    const left = grid(-0.002, 0.08, 0.3, join) // … and so does the left one: they overlap, but nothing joins them
+    const seat = grid(-0.075, 0.085, join, 1.1)
+    // the seat is sewn on to both legs
+    const n = Math.round((join - 0.3) / 0.005) * 7
+    tris.push(seat, seat + 1, right + n, seat + 5, seat + 6, left + n + 6)
+    return { pos: new Float32Array(pos), tris: new Uint32Array(tris) }
+  }
+  it('finds the crotch of legs that touch from where the surface crosses between them', () => {
+    for (const join of [0.82, 0.9]) {
+      const { pos, tris } = touchingLegs(join)
+      expect(detectLandmarks(pos).notes.join(' ')).toMatch(/legs touch/) // the vertices alone cannot tell
+      const det = detectLandmarks(pos, tris)
+      expect(det.notes.join(' ')).not.toMatch(/legs touch/)
+      const H = 1.775
+      expect(Math.abs(det.landmarks.l_hip[1] - (join + 0.045 * H))).toBeLessThan(0.02)
+    }
+  })
+  it('keeps the shoulder joints in the body when a baggy top makes the torso look wide', () => {
+    const { pos, joints } = body({ pose: 'T' })
+    const extra = []
+    capsule(extra, [0, 0.95, 0], [0, 1.25, 0], 0.32, 60, 48)
+    const merged = new Float32Array(pos.length + extra.length)
+    merged.set(pos)
+    merged.set(extra, pos.length)
+    const det = detectLandmarks(merged)
+    expect(Math.abs(det.landmarks.l_shoulder[0] - joints.l_shoulder[0])).toBeLessThan(0.05)
+    expect(Math.abs(det.landmarks.r_shoulder[0] - joints.r_shoulder[0])).toBeLessThan(0.05)
+  })
 })
