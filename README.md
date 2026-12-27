@@ -168,6 +168,9 @@ mocap retargeting, allows mesh-level edits for accessories and clothing, and add
   and use fullscreen capture for screen recordings and presentation work. Play
   All and video export can optionally stop when the shortest active character
   clip ends.
+- **Blender outfits** (desktop app, needs Blender) — a `.blend` with its clothes in collections such as `Outfit_School`
+  and `Outfit_Hoodie` opens with all of them, wearing the one that was visible. Switch with **Outfit** in the
+  right-click menu, the Objects panel or the Parts panel (Mesh mode). See `electron/BLENDER.md` for the names it recognises.
 - **Hide everything else** — `Shift+H`, the right-click menu or the button in the Objects and Parts panels leaves only
   the selection showing (in Mesh mode, only the selected parts of that model); use it again to bring the rest back. 3D
   exports leave out hidden objects and parts, unless you switch that off in the Export panel.

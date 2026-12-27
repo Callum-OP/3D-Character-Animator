@@ -108,6 +108,21 @@ describe.skipIf(!blenderPath)('real Blender: .blend → glb', () => {
     expect(j.nodes.map((n) => n.name)).toEqual(expect.arrayContaining(['Root', 'Arm', 'Body']))
   }, 120000)
 
+  it('outfit collections: every outfit comes along, tagged, and a hidden rig still counts', async () => {
+    const j = glbJson((await convert('outfits.blend')).glb)
+    expect(j.skins).toHaveLength(1)
+    const tags = Object.fromEntries(j.nodes.filter((n) => n.mesh != null).map((n) => [n.name, n.extras ?? null]))
+    expect(tags).toEqual({
+      Body: null, // no custom properties leak in either
+      Shirt: { animareOutfits: ['Casual Wear'] },
+      Shoes: { animareOutfits: ['Casual Wear', 'School'] }, // shared, so it shows
+      Blazer: { animareOutfits: ['School'], animareHidden: true }, // hidden collection
+      Plate: { animareOutfits: ['Armor'], animareHidden: true }, // excluded collection inside "Outfits"
+      Trunks: { animareOutfits: ['Swim'], animareHidden: true }, // hidden with the eye icon
+    }) // left out: a piece switched off in a worn outfit, an unrigged mannequin, an old version
+    expect(j.nodes.filter((n) => n.mesh != null).every((n) => n.skin === 0)).toBe(true)
+  }, 120000)
+
   it('shape keys (face morphs) survive — which is why modifiers are not applied for them', async () => {
     const j = glbJson((await convert('shapekeys.blend')).glb)
     expect(j.meshes[0].primitives[0].targets).toHaveLength(1)

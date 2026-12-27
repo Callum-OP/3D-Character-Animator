@@ -40,6 +40,7 @@ import {
   isClothShrinkwrap,
 } from '../three/clothmod.js'
 import EditableValue from './EditableValue.jsx'
+import OutfitPicker from './OutfitPicker.jsx'
 import { beginShapeKeyEdit } from '../three/shapeKeyHistory.js'
 import ColorControl from './ColorControl.jsx'
 import MaterialEditor from './MaterialEditor.jsx'
@@ -406,6 +407,7 @@ export default function MeshPanel() {
             </FxButtons>
           )}
 
+          <OutfitPicker parts={meshes} />
           <div className="mesh-part-lists">
             {meshes.length > 0 && (
               <div className="obj-list">
@@ -417,6 +419,7 @@ export default function MeshPanel() {
                 <div className="joint-parent" title={group.objectName}>
                   {group.objectName}
                 </div>
+                <OutfitPicker parts={group.parts} />
                 {group.parts.map((part) => renderPartRow(part))}
               </div>
             ))}

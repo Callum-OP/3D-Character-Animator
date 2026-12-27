@@ -48,10 +48,30 @@ Blender's own glTF exporter does the work, so the result is as good as File ▸ 
   their morphs instead), armatures + skinning, actions/animation, shape keys, basic
   (Principled BSDF) materials and their image textures (embedded in the `.glb`).
 * **Not carried over:** shader node setups beyond the basics, procedural textures, particles,
-  hair, Grease Pencil, cameras and lights (the app has its own), hidden objects.
+  hair, Grease Pencil, cameras and lights (the app has its own), hidden objects (except outfits, below, and
+  the armature of a visible mesh, which artists usually hide).
 * Textures that are *linked* by relative path (`//textures/a.png`) are found when the model is
   imported as a folder or zip, because the folder layout is rebuilt for Blender.
   Any it can't find are reported after the import.
+
+## Outfits
+
+Blender has no outfit feature or file standard. The usual habit is one armature, with each set of clothes in its own
+collection and all but one hidden. The conversion script recognises that by the collection's **name**:
+
+* a collection whose name starts or ends with *outfit*, *costume*, *clothes*, *clothing* or *attire*
+  (`Outfit_Hoodie`, `School outfit`), or
+* any collection directly inside one called `Outfits` or `Costumes`.
+
+Only meshes on an armature count. Hidden outfits are brought in too, each piece's glTF node gets
+`extras: { animareOutfits: [names], animareHidden }`, and the app starts in whatever was visible in Blender. The
+**Outfit** list in the Objects and Parts panels and in the right-click menus (`src/three/outfits.js`, `outfitMenu.js`,
+`OutfitPicker.jsx`) switches between them. A piece in two
+outfit collections shows with both; one switched off by itself inside a visible outfit is left out.
+
+Not covered: clothes in a separate `.blend` made for a different body (nothing is refitted), outfits switched by
+drivers or custom rig properties, and a body whose covered skin is removed by a Mask modifier (the mask is applied
+as it stands, so it may show gaps in another outfit).
 
 ## Safety
 

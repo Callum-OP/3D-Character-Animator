@@ -51,6 +51,16 @@ describe.skipIf(!blenderPath)('real .blend files through the whole import pipeli
     expect(parsed.info.meshCount).toBe(1)
   }, 120000)
 
+  it('outfits arrive as named parts, the ones not worn marked hidden (also a garment of two materials)', async () => {
+    const parsed = await loadModel(read('outfits.blend'), opts)
+    expect(parsed.info.boneCount).toBeGreaterThan(0)
+    const tagged = parsed.info.meshes.filter((m) => m.outfits).map((m) => `${m.outfits.join('+')}${m.hidden ? ' (hidden)' : ''}`)
+    expect(tagged.sort()).toEqual([
+      'Armor (hidden)', 'Casual Wear', 'Casual Wear+School', 'School (hidden)', 'School (hidden)', 'Swim (hidden)', // the blazer is two meshes
+    ])
+    parsed.root.traverse((o) => expect(o.userData.animareHidden).toBeUndefined()) // never written into exports
+  }, 120000)
+
   it('a textured .blend picks its texture up from a folder beside it, embedded in the result', async () => {
     const files = {
       'Crate.blend': new Uint8Array(fs.readFileSync(path.join(dir, 'crate.blend'))),

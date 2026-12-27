@@ -27,6 +27,7 @@ import {
   mergeObjectsToOne,
 } from '../three/scene.js'
 import { isolateItem, toggleIsolate } from '../three/isolate.js'
+import { outfitItems, runOutfitItem } from '../three/outfitMenu.js'
 import { setPartLook } from '../three/materialHistory.js'
 import { copyCurrentEdit, pasteCurrentEdit } from '../three/editClipboard.js'
 import { copySceneItem, pasteSceneItem } from '../three/sceneClipboard.js'
@@ -206,6 +207,7 @@ export function objectMenu(targets, ctx, state = useStore.getState()) {
   const isolateOn = { kind: 'objects', ids: targets.map((o) => o.id) }
   const isolate = isolateItem(isolateOn, state)
   if (isolate) items.push(isolate)
+  items.push(...outfitItems(isolateOn, state))
 
   const { look, shadow } = objectSettingItems(targets, state)
   if (look.length) items.push({ separator: true }, ...look)
@@ -292,6 +294,7 @@ export function objectMenu(targets, ctx, state = useStore.getState()) {
       return
     }
     if (id === 'isolate') return toggleIsolate(isolateOn)
+    if (runOutfitItem(id, isolateOn)) return
     if (runObjectSetting(id, targets, state)) return
     if (id === 'merge') {
       return mergeObjectsToOne(targets.map((o) => o.id)).then((r) => ctx.notify?.(r.message))
@@ -627,6 +630,7 @@ export function partMenu(uuids, ctx, state = useStore.getState()) {
     ...(!multi ? [{ id: 'rename', label: 'Rename', shortcut: 'Dbl-click' }] : []),
     { id: 'visibility', label: hidden ? 'Show' : 'Hide', shortcut: 'H' },
     ...(isolate ? [isolate] : []),
+    ...outfitItems(isolateOn, state),
     { separator: true },
     ...look,
     { separator: true },
@@ -653,6 +657,7 @@ export function partMenu(uuids, ctx, state = useStore.getState()) {
       return
     }
     if (id === 'isolate') return toggleIsolate(isolateOn)
+    if (runOutfitItem(id, isolateOn)) return
     if (runPartSetting(id, uuids, state)) return
     if (id === 'only') return st.setSelectedMeshUuid(first)
     if (id === 'reset') return multi ? resetMeshes(uuids) : resetMesh(first)

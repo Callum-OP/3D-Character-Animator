@@ -7,6 +7,7 @@ import { convertBlendToGlb } from './blendImport.js'
 import { sanitizeLoadedMaterials } from './materialUserData.js'
 import { fingerInfo, looksLikeHand } from './fingers.js'
 import { makeClipNamesUnique } from './clipNames.js'
+import { clearHiddenTags, readOutfitTag } from './outfits.js'
 import {
   readArchive,
   pickMainModelPath,
@@ -543,11 +544,13 @@ function parseRoot(root, animations, fileName, format, source) {
     clipNames: clips.map((c) => c.name),
     // Lightweight mesh list for per-mesh UI controls (outline/shading overrides).
     // uuid is the stable per-load key; name falls back to a positional label.
-    meshes: meshes.map((m, i) => ({ uuid: m.uuid, name: m.name || `Mesh ${i + 1}` })),
+    meshes: meshes.map((m, i) => ({ uuid: m.uuid, name: m.name || `Mesh ${i + 1}`, ...readOutfitTag(m) })),
     // Flat bone list for the pose panel's tree: depth = number of Bone ancestors
     // (for indentation); deform=false marks helper bones the UI can hide.
     bones: classifyBones(bones),
   }
+
+  clearHiddenTags(root)
 
   return { source, root, skinnedMeshes, meshes, skeleton, bones, clips, originalClipNames, info }
 }

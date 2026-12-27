@@ -32,8 +32,10 @@ const LOG_LIMIT = 1024 * 1024
 // of an Electron .asar archive.
 // ---------------------------------------------------------------------------
 const EXPORT_SCRIPT = String.raw`
+import json
 import os
 import re
+import struct
 import sys
 import traceback
 
@@ -183,6 +185,155 @@ def convert_shaders():
         log('converted', converted, 'materials to Principled BSDF so their colours and textures export')
 
 
+# ---- Outfits ----
+# Blender has no outfit feature. What people do is keep one rig, put each set of clothes in a
+# collection named after it ("Outfit_Hoodie", "Outfit_School", or folders inside "Outfits") and
+# hide all but one. So: bring the hidden ones too, and note on each piece which outfits it is in.
+OUTFIT_WORDS = {'outfit', 'outfits', 'costume', 'costumes', 'clothes', 'clothing', 'attire'}
+OUTFIT_FOLDERS = {'outfits', 'costumes'}
+
+
+def name_words(name):
+    name = re.sub(r'\.\d{3}$', '', name)
+    name = re.sub(r'([a-z0-9])([A-Z])', r'\1 \2', name)
+    return [w for w in re.split(r'[\s_\-.:]+', name) if w]
+
+
+def outfit_label(name):
+    # "Outfit_TshirtShorts" -> "Tshirt Shorts", "School outfit" -> "School", "Clothes" -> "Clothes", "Body" -> None
+    words = name_words(name)
+    if not words:
+        return None
+    if words[0].lower() in OUTFIT_WORDS:
+        return ' '.join(words[1:] or words)
+    if words[-1].lower() in OUTFIT_WORDS:
+        return ' '.join(words[:-1])
+    return None
+
+
+def find_outfits(root):
+    # -> [(label, collection)]
+    found = []
+
+    def walk(coll):
+        for child in coll.children:
+            words = name_words(child.name)
+            if len(words) == 1 and words[0].lower() in OUTFIT_FOLDERS and len(child.children):
+                found.extend((outfit_label(c.name) or ' '.join(name_words(c.name)) or c.name, c) for c in child.children)
+                continue
+            label = outfit_label(child.name)
+            if label:
+                found.append((label, child))
+            else:
+                walk(child)
+
+    walk(root)
+    return found
+
+
+def rig_of(obj):
+    for mod in obj.modifiers:
+        if mod.type == 'ARMATURE' and mod.object:
+            return mod.object
+    parent = obj.parent
+    while parent:
+        if parent.type == 'ARMATURE':
+            return parent
+        parent = parent.parent
+    return None
+
+
+def is_shown(coll):
+    # Is this collection switched on in the view layer (itself and everything above it)?
+    def find(layer):
+        if layer.collection == coll:
+            return layer
+        return next((hit for hit in map(find, layer.children) if hit), None)
+
+    layer = find(bpy.context.view_layer.layer_collection)
+    return bool(layer) and not layer.exclude and getattr(layer, 'is_visible', True)
+
+
+def hidden_itself(obj):
+    # Hidden with its own eye / monitor icon, rather than through its collection.
+    try:
+        return obj.hide_viewport or obj.hide_get()
+    except RuntimeError:
+        return False
+
+
+def reveal(objects):
+    # Showing a hidden collection would show everything else in it, so link just these objects
+    # to a visible collection of our own. (In memory only: the file is never saved.)
+    coll = bpy.data.collections.new('animare_export')
+    bpy.context.scene.collection.children.link(coll)
+    for obj in objects:
+        coll.objects.link(obj)
+    bpy.context.view_layer.update()
+    for obj in objects:
+        try:
+            obj.hide_viewport = False
+            obj.hide_set(False)
+        except (AttributeError, RuntimeError) as err:
+            log('warning: could not show', obj.name, '-', err)
+    bpy.context.view_layer.update()
+
+
+def include_outfits(visible):
+    # visible: the objects that show in the file. Reveals the clothes of every outfit and the rigs that all
+    # the meshes hang on. -> {object name: {'animareOutfits': [labels], 'animareHidden': True if not worn}}
+    shown = set(visible)
+    tags, extra = {}, []
+    for label, coll in find_outfits(bpy.context.scene.collection):
+        pieces = [o for o in coll.all_objects if o.type == 'MESH' and rig_of(o)]
+        # Not just "a piece of it shows": a piece shared with the outfit being worn shows too.
+        worn = [o for o in pieces if o in shown] if is_shown(coll) else []
+        # A piece switched off by itself is a leftover, unless that is how the whole outfit was hidden.
+        wanted = worn or [o for o in pieces if not hidden_itself(o)] or pieces
+        for o in wanted:
+            tag = tags.setdefault(o.name, {'animareOutfits': []})
+            if label not in tag['animareOutfits']:
+                tag['animareOutfits'].append(label)
+            if o not in shown:
+                tag['animareHidden'] = True
+                if o not in extra:
+                    extra.append(o)
+        if wanted:
+            log('outfit:', label, '(' + ('shown' if worn else 'hidden') + ',', len(wanted), 'parts)')
+
+    # A hidden armature is normal (its bones get in the way), but the exporter leaves out what is
+    # hidden, and the meshes then lose their skeleton and weights.
+    for o in list(visible) + extra:
+        rig = rig_of(o) if o.type == 'MESH' else None
+        if rig and rig not in shown and rig not in extra:
+            extra.append(rig)
+            log('showing hidden armature:', rig.name)
+    if extra:
+        reveal(extra)
+    return tags
+
+
+def write_tags(glb_path, tags):
+    # Put the tags in the .glb as node extras. Not the exporter's own "custom properties" option:
+    # that would also bring along every unrelated property in the file.
+    if not tags:
+        return
+    with open(glb_path, 'rb') as f:
+        data = f.read()
+    size = struct.unpack_from('<I', data, 12)[0]
+    doc = json.loads(data[20:20 + size].decode('utf-8'))
+    for node in doc.get('nodes', []):
+        if 'mesh' in node and node.get('name') in tags:
+            node['extras'] = {**node.get('extras', {}), **tags[node['name']]}
+    text = json.dumps(doc, separators=(',', ':'), ensure_ascii=False).encode('utf-8')
+    text += b' ' * (-len(text) % 4)
+    rest = data[20 + size:]
+    with open(glb_path, 'wb') as f:
+        f.write(struct.pack('<4sIIII', b'glTF', 2, 20 + len(text) + len(rest), len(text), 0x4E4F534A))
+        f.write(text)
+        f.write(rest)
+
+
 def export(out_path, search_root):
     # The glTF exporter ships with Blender and is on by default; make sure.
     if not hasattr(bpy.ops.export_scene, 'gltf'):
@@ -202,6 +353,7 @@ def export(out_path, search_root):
     use_visible = bool(visible)
     if not use_visible:
         log('no visible objects - exporting everything')
+    tags = include_outfits(visible) if use_visible else {}
 
     # Applying modifiers (subdivision, mirror, array...) matches what the model looks like,
     # but the exporter can't keep shape keys (face morphs) while doing it, so a model with
@@ -234,6 +386,7 @@ def export(out_path, search_root):
     result = op(**kwargs)
     if 'FINISHED' not in result:
         raise RuntimeError('glTF export did not finish: ' + str(result))
+    write_tags(out_path, tags)
     log('exported', out_path)
 
 

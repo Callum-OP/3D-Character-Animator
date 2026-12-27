@@ -25,6 +25,9 @@ import ColorControl from './ColorControl.jsx'
 import ParticleSection, { AddParticles } from './ParticleSection.jsx'
 import { modelFileFromInput, MODEL_ACCEPT } from '../three/modelBundle.js'
 import { isolateItem, toggleIsolate } from '../three/isolate.js'
+import { outfitModel, wearOutfitOn } from '../three/outfitMenu.js'
+import OutfitPicker from './OutfitPicker.jsx'
+import { FxEditor } from './FxCards.jsx'
 import { useRowMenu, RowMenuButton, RowName } from './rowMenu.jsx'
 import { objectMenu, objectTargets } from './rowMenus.js'
 
@@ -57,6 +60,7 @@ export default function ObjectsPanel() {
     ? { kind: 'objects', ids: multiSelected ? selectedObjectIds : [selectedObjectId] }
     : null
   const isolate = isolateItem(isolateOn)
+  const dressed = outfitModel(isolateOn)
   const effect = multiSelected ? null : sceneObjects.find((item) => item.id === selectedObjectId && item.particles)
 
   const fileRef = useRef(null)
@@ -358,6 +362,12 @@ export default function ObjectsPanel() {
             </button>
           )}
 
+          {dressed?.parts.some((part) => part.outfits) && (
+            <FxEditor style={{ margin: '0 0 8px' }}>
+              <OutfitPicker parts={dressed.parts} overrides={dressed.overrides} onPick={(name) => wearOutfitOn(isolateOn, name)} />
+            </FxEditor>
+          )}
+
           <div className="obj-list">
             {sceneObjects.map((o) => {
               // Small status marks for anything that differs from the default, so a row still
@@ -451,7 +461,7 @@ export default function ObjectsPanel() {
             })}
           </div>
           <p className="obj-row-hint">
-            Right-click an object (or press ⋯) to rename, duplicate, change its look and shadows, attach it to a bone and more.
+            Right-click an object (or press ⋯) to rename, duplicate, change its outfit, look and shadows, attach it to a bone and more.
           </p>
           {rowMenu.element}
         </>

@@ -70,6 +70,41 @@ bpy.ops.object.mode_set(mode='OBJECT')
 arm.animation_data.action.name = 'Wave'
 bpy.ops.wm.save_as_mainfile(filepath=OUT + 'rig.blend')
 
+# outfits: one hidden rig, a body, and clothes in collections of which only one shows
+reset()
+scene = bpy.context.scene
+def coll(name, parent=None, hidden=False):
+    c = bpy.data.collections.new(name); (parent or scene.collection).children.link(c); c.hide_viewport = hidden
+    return c
+def move(o, *colls):
+    for c in list(o.users_collection): c.objects.unlink(o)
+    for c in colls: c.objects.link(o)
+bpy.ops.object.armature_add(location=(0, 0, 0)); arm = bpy.context.active_object; arm.name = 'Rig'
+char = coll('Character'); move(arm, char)
+def garment(name, *colls, rigged=True):
+    bpy.ops.mesh.primitive_cube_add(size=1); o = bpy.context.active_object; o.name = name
+    o['junk'] = 1
+    if rigged:
+        o.vertex_groups.new(name='Bone').add(list(range(8)), 1.0, 'REPLACE')
+        o.modifiers.new('Armature', 'ARMATURE').object = arm
+    move(o, *colls)
+    return o
+casual, school = coll('Outfit_CasualWear'), coll('Outfit_School', hidden=True)
+folder = coll('Outfits'); armor = coll('Armor', folder); eyes = coll('Swim', folder)
+spare = coll('Old versions', hidden=True)
+garment('Body', char)
+garment('Shirt', casual); garment('Shoes', casual, school); garment('OldShirt', casual).hide_set(True)
+blazer = garment('Blazer', school)
+for n in ('BlazerRed', 'BlazerBlue'):
+    blazer.data.materials.append(bpy.data.materials.new(n))
+blazer.data.polygons[0].material_index = 1
+garment('Mannequin', school, rigged=False)
+garment('Plate', armor); garment('Trunks', eyes).hide_set(True)
+garment('BodyV1', spare)
+bpy.context.view_layer.layer_collection.children['Outfits'].children['Armor'].exclude = True
+arm.hide_set(True)
+bpy.ops.wm.save_as_mainfile(filepath=OUT + 'outfits.blend')
+
 # shape keys
 reset()
 bpy.ops.mesh.primitive_cube_add(size=2); sk = bpy.context.active_object; sk.name = 'Face'

@@ -3,6 +3,7 @@ import { clone as cloneSkeleton } from 'three/examples/jsm/utils/SkeletonUtils.j
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
 import { loadModel, disposeObject, classifyBones } from './loadModel.js'
+import { initialMeshOverrides } from './outfits.js'
 import {
   installShadowDarkening,
   setShadowDarkness,
@@ -691,7 +692,7 @@ export function initScene(container) {
     // Box/marquee-select (Shift/Ctrl-drag) — see meshedit.js's onPointerUp.
     onSelectMany: (uuids, additive) => useStore.getState().setMeshSelection(uuids, additive),
     onChange: () => useStore.getState().bumpMeshVersion(),
-    onVisibilityChange: (uuid, visible) => useStore.getState().setMeshVisible(uuid, visible),
+    onVisibilityChange: storeMeshVisible,
   })
 
   // --- Animation (baked clips + in-app keyframing) ---
@@ -1656,6 +1657,7 @@ export async function loadModelFile(file, { addNew = false, shouldAbort = null }
     setActiveCharacter(id, parsed, { frame: shouldFrameInitialCharacter, isNewLoad: true })
     const activeCharacter = useStore.getState()
     setFlattenerConfig(id, parsed, activeCharacter.flattenerEnabled, activeCharacter.flatteners)
+    hideUnwornOutfits(parsed)
     if (isAddition) recordCharacterAdded(id, previousCharacterState)
 
     requestRender()
@@ -1664,6 +1666,29 @@ export async function loadModelFile(file, { addNew = false, shouldAbort = null }
     store.setLoadError(err.message || String(err))
     throw err
   }
+}
+
+// Undo / redo of hiding a part: note it with the character that owns the part, which may no longer be the active one.
+export function storeMeshVisible(uuid, visible) {
+  const s = useStore.getState()
+  const owner = Object.keys(s.characters).find(
+    (id) => id !== String(s.activeCharacterId) && s.characters[id]?.modelInfo?.meshes?.some((m) => m.uuid === uuid),
+  )
+  if (!owner) return s.setMeshVisible(uuid, visible)
+  const character = s.characters[owner]
+  const meshOverrides = {
+    ...character.meshOverrides,
+    [uuid]: { outline: true, shading: 'full', ...character.meshOverrides?.[uuid], visible },
+  }
+  useStore.setState({ characters: { ...s.characters, [owner]: { ...character, meshOverrides } } })
+}
+
+// A model can bring outfits it isn't wearing (see outfits.js): those parts start hidden.
+function hideUnwornOutfits(parsed) {
+  const hidden = initialMeshOverrides(parsed.info.meshes)
+  if (!Object.keys(hidden).length) return
+  useStore.setState((s) => ({ meshOverrides: { ...s.meshOverrides, ...hidden } }))
+  for (const mesh of parsed.meshes) if (hidden[mesh.uuid]) mesh.visible = false
 }
 
 // Make `id` the character that posing / mesh-edit / the transform gizmo
@@ -2622,6 +2647,7 @@ export async function addObjectFile(file, { animationKey, recordHistory = true }
   registerObjectMeshes(meta.id, parsed.meshes) // makes its parts pickable/editable in Mesh mode
   useStore.getState().addSceneObject(meta) // sets selectedObjectId = meta.id
   if (state.characters.size === 0) useStore.getState().setMode('object')
+  hideUnwornOutfits(parsed)
   applyModelMaterials() // pick up the current Look settings immediately
   if (recordHistory) recordObjectAdded(meta.id)
   if (shouldFrameInitialObject) setCameraToObject(meta.id)

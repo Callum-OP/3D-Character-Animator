@@ -2,6 +2,7 @@ import * as THREE from 'three'
 import { easeAt } from './speedCurves.js'
 import { CombinedTransform } from './combinedTransform.js'
 import { disposeObject } from './loadModel.js'
+import { readOutfitTag } from './outfits.js'
 import { markHistoryAction, pushUndoBatch, registerUndoHistory } from './undoHistory.js'
 import { useStore } from '../store.js'
 import { releaseFollowersOf } from './attach.js'
@@ -1860,7 +1861,7 @@ export function getObjectMeshesInfo() {
     .map((e) => ({
       objectId: e.id,
       objectName: e.name,
-      parts: e.meshes.map((mesh, i) => ({ uuid: mesh.uuid, name: mesh.name || `Part ${i + 1}` })),
+      parts: e.meshes.map((mesh, i) => ({ uuid: mesh.uuid, name: mesh.name || `Part ${i + 1}`, ...readOutfitTag(mesh) })),
     }))
 }
 
