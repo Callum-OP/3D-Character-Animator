@@ -7,7 +7,7 @@ const fs = require('fs')
 const fsp = fs.promises
 const os = require('os')
 const path = require('path')
-const { getStatus, run, errorTail, isVersionSupported } = require('./blender.cjs')
+const { getStatus, run, errorTail, explainLaunchFailure, whyUnusable } = require('./blender.cjs')
 
 const crypto = require('crypto')
 
@@ -36,23 +36,6 @@ function makeProgressParser(onProgress) {
       if (m) onProgress({ frac: Math.min(1, Math.max(0, parseFloat(m[1]))), label: m[2] })
     }
   }
-}
-
-// Windows exit codes that mean the OS (or security software) stopped the process rather than Blender failing.
-const BLOCKED_EXIT_CODES = new Set([3221225781, 3221225477, 3221225794, 3221226505, 3221225786, -1073741819, -1073741515, -1073740791])
-
-// A plain-language message when the launch looks blocked, else null.
-function explainLaunchFailure(r, platform = process.platform) {
-  const code = r?.spawnError?.code
-  const log = r?.log || ''
-  const denied = code === 'EPERM' || code === 'EACCES' || code === 'UNKNOWN' || /access is denied|operation did not complete successfully because the file contains a virus|blocked by/i.test(log)
-  const killed = r && BLOCKED_EXIT_CODES.has(r.code) && !/autorig/i.test(log)
-  if (!denied && !killed) return null
-  if (platform === 'win32') {
-    return 'Windows or your security software stopped Blender from running. Open Windows Security → Virus & threat protection → Protection history and allow the blocked item, ' +
-      'add Blender and the Animare data folder to the exclusions, or turn off Controlled folder access for them. Then try again.'
-  }
-  return 'The system stopped Blender from running (permission denied). Check that the Blender executable is allowed to run and try again.'
 }
 
 // input: { name, data } (data: Buffer/Uint8Array/ArrayBuffer). → { glb: Buffer, report: object, log }
@@ -144,7 +127,7 @@ function registerAutoRigIpc({ ipcMain, app, deps = {} }) {
     try {
       const st = await status({ configuredPath: configuredPath() })
       if (!st.path) return { ok: false, code: 'not-found', error: 'Blender was not found. Install it from blender.org, or choose its location in Settings.' }
-      if (!st.available) return { ok: false, code: 'too-old', error: `Blender ${st.version || ''} is too old: version 2.80 or newer is needed.`.replace('  ', ' ') }
+      if (!st.available) return { ok: false, ...whyUnusable(st) }
       const onProgress = (p) => {
         try {
           event.sender.send('animare:autorig-progress', p)

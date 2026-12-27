@@ -34,6 +34,13 @@ describe('Blender settings (desktop app only)', () => {
     expect(screen.queryByText('Auto-detect')).toBeNull()
   })
 
+  it('says why when Blender is there but cannot start', async () => {
+    window.animare = { blender: bridge({ available: false, tooOld: false, path: '/b', version: null, problem: 'Windows blocked it' }) }
+    render(<BlenderSettings />)
+    expect(await screen.findByText(/Windows blocked it/)).toBeTruthy()
+    expect(screen.queryByText(/Blender not found|too old/)).toBeNull()
+  })
+
   it('says so when Blender is too old', async () => {
     window.animare = { blender: bridge({ available: false, tooOld: true, path: '/b', version: '2.79' }) }
     render(<BlenderSettings />)

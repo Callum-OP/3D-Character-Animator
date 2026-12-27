@@ -79,6 +79,13 @@ describe('The generated mouth: parts', () => {
     }
   })
 
+  it('fills the mouth with teeth from side to side, and keeps the tongue behind them', () => {
+    const fitted = Object.fromEntries(generateMouthParts(MARKERS, { mode: 'add' }, [skinOf(sheet())]).map((p) => [p.part, p]))
+    const [lo, hi] = range(fitted.teethUpper.points, 0)
+    expect(hi - lo).toBeGreaterThan(0.9 * M.mouthW)
+    expect(range(fitted.tongue.points, 2)[1]).toBeLessThan(range(fitted.teethLower.points, 2)[1] - 0.04 * M.U)
+  })
+
   it('moves the lower teeth and tongue with the jaw, keeps the upper teeth, and stretches the cavity between', () => {
     expect(by.teethLower.jaw.every((w) => w === 1)).toBe(true)
     expect(by.tongue.jaw.every((w) => w === 1)).toBe(true)

@@ -88,6 +88,7 @@ import {
   pasteCurrentEdit,
   cutCurrentEdit,
   toggleCurrentVisibility,
+  hasSelectedText,
 } from './editClipboard.js'
 import { toggleIsolate } from './isolate.js'
 import {
@@ -878,12 +879,16 @@ function Viewport() {
       const m = useStore.getState().mode
       if (m === 'object' || m === 'mesh') e.preventDefault()
     }
+    // Clicking in the 3D view lets go of highlighted text, so Ctrl+C is for the scene again.
+    const dropText = () => { if (hasSelectedText()) window.getSelection().removeAllRanges() }
+    el.addEventListener('pointerdown', dropText)
     el.addEventListener('pointerdown', gesture.pointerDown)
     el.addEventListener('pointermove', gesture.pointerMove)
     el.addEventListener('pointerup', gesture.pointerUp)
     el.addEventListener('pointercancel', gesture.cancel)
     el.addEventListener('contextmenu', onContextMenu)
     return () => {
+      el.removeEventListener('pointerdown', dropText)
       el.removeEventListener('pointerdown', gesture.pointerDown)
       el.removeEventListener('pointermove', gesture.pointerMove)
       el.removeEventListener('pointerup', gesture.pointerUp)
@@ -942,10 +947,12 @@ function Viewport() {
         if (e.shiftKey) toggleIsolate()
         else toggleCurrentVisibility(s)
       } else if ((e.ctrlKey || e.metaKey) && (e.key === 'c' || e.key === 'C')) {
+        if (hasSelectedText()) return // the browser copies the text
         if (copyCurrentEdit(s)) e.preventDefault()
       } else if ((e.ctrlKey || e.metaKey) && ['v', 'V', 'p', 'P'].includes(e.key)) {
         if (pasteCurrentEdit(s)) e.preventDefault()
       } else if ((e.ctrlKey || e.metaKey) && (e.key === 'x' || e.key === 'X')) {
+        if (hasSelectedText()) return
         if (cutCurrentEdit(s)) e.preventDefault()
       } else if (
         (e.ctrlKey || e.metaKey) &&

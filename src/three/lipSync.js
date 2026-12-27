@@ -96,13 +96,51 @@ export function countLipKeys(animData) {
   return count
 }
 
+// In speech the jaw is slow and the lips are quick: it drifts along at about the height of the syllables while the lips
+// close and part. Opened and shut with every sound it chattered. So the jaw follows a smoothed line, and where the lips
+// must meet (M, B, P) mouthClose brings them together over it. Only for a face that has a real mouthClose shape;
+// otherwise the jaw is what closes the mouth. Returns one { jaw, close } (0..1) per time.
+const JAW_SLOWNESS = 0.07 // seconds
+export function jawAndLips(times, weights, strength = 1) {
+  const at = (w) => VISEMES.reduce((sum, v) => sum + w[v] * (PRESET_OF[v].values.jawOpen || 0), 0)
+  const last = weights.length - 1
+  const raw = weights.map((w, i) => (i === 0 || i === last ? 0 : at(w)))
+  return weights.map((w, i) => {
+    if (i === 0 || i === last) return { jaw: 0, close: 0 }
+    let sum = 0
+    let total = 0
+    const add = (j) => {
+      const k = Math.exp(-(((times[j] - times[i]) / JAW_SLOWNESS) ** 2) / 2)
+      sum += raw[j] * k
+      total += k
+      return k > 0.01
+    }
+    add(i)
+    for (let j = i - 1; j >= 0 && add(j); j--);
+    for (let j = i + 1; j <= last && add(j); j++);
+    const jaw = Math.max(0, Math.min(1, (sum / total) * strength))
+    return { jaw, close: jaw * Math.min(1, w.mbp || 0) }
+  })
+}
+// The shape keys that open the jaw and that close the lips over it, or null when the face has not got both.
+function jawAndCloseNames(names) {
+  const find = (shape) => [...resolveExpression({ [shape]: 1 }, names).values.keys()]
+  const close = find('mouthClose').filter((n) => /mouth[\s_.-]*close/i.test(n))
+  const jaw = find('jawOpen')
+  return close.length && jaw.length ? { jaw, close } : null
+}
+
 // Mouth keys for shape keys: { shapeKeyName: [{ time, value, lip }] }.
 export function shapeKeyLipTracks(names, times, weights, strength) {
   const perViseme = VISEMES.map((v) => resolveExpression(PRESET_OF[v].values, names, { whole: PRESET_OF[v].whole }).values)
   const used = new Set(perViseme.flatMap((m) => [...m.keys()]))
+  const slow = jawAndCloseNames(names)
+  const mouth = slow && jawAndLips(times, weights, strength)
   const out = {}
   for (const name of used) {
     const rows = weights.map((w, i) => {
+      if (slow?.jaw.includes(name)) return [mouth[i].jaw]
+      if (slow?.close.includes(name)) return [mouth[i].close]
       if (i === 0 || i === weights.length - 1) return [0]
       let sum = 0
       VISEMES.forEach((v, k) => { sum += w[v] * (perViseme[k].get(name) || 0) })
@@ -117,6 +155,8 @@ export function shapeKeyLipTracks(names, times, weights, strength) {
 // Mouth keys for face bones: { boneName: [{ time, quat, pos?, lip }] }. poseOf(values) → { bone: { q, p? } }.
 export function boneLipTracks(poseOf, shapeNames, times, weights, strength) {
   const perViseme = VISEMES.map((v) => resolveExpression(PRESET_OF[v].values, shapeNames).values)
+  const slow = jawAndCloseNames(shapeNames)
+  const mouth = slow && jawAndLips(times, weights, strength)
   const poses = weights.map((w, i) => {
     const values = {}
     if (i > 0 && i < weights.length - 1) {
@@ -124,6 +164,10 @@ export function boneLipTracks(poseOf, shapeNames, times, weights, strength) {
         for (const [name, amount] of perViseme[k]) values[name] = (values[name] || 0) + w[v] * amount * strength
       })
       for (const name of Object.keys(values)) values[name] = Math.min(1, values[name])
+      if (slow) {
+        for (const name of slow.jaw) values[name] = mouth[i].jaw
+        for (const name of slow.close) values[name] = mouth[i].close
+      }
     }
     return poseOf(values)
   })

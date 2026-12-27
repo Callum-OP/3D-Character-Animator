@@ -100,7 +100,13 @@ describe('ARKit 52', () => {
     expect(open).toBeLessThan(-0.05)
     expect(Math.abs(closed)).toBeLessThan(0.35 * Math.abs(open))
     expect(Math.abs(at(shapes.mouthClose, chin)[1])).toBeLessThan(0.2 * Math.abs(at(shapes.jawOpen, chin)[1]))
-    expect(at(shapes.mouthClose, onSheet([0, -0.24]))[1]).toBeLessThan(0) // the upper lip meets it
+    // all along the lips, the corners as well, both lips are back exactly where they were
+    for (const x of [-0.4, -0.2, 0, 0.2, 0.4]) {
+      for (const y of [-0.24, -0.3, -0.34]) {
+        const v = onSheet([x, y])
+        for (const k of [0, 1, 2]) expect(at(shapes.jawOpen, v)[k] + at(shapes.mouthClose, v)[k], `${x},${y}`).toBeCloseTo(0, 5)
+      }
+    }
   })
 
   it('rolling a lip in takes its edge back into the mouth and leaves the chin and nose', () => {

@@ -7,7 +7,7 @@ import { triangleGlb } from './helpers/modelFixtures.js'
 
 const require = createRequire(import.meta.url)
 const blender = require('../../electron/blender.cjs')
-const { parseVersion, isVersionSupported, candidatePaths, findBlender, safeRelativePath, convertBlend, getStatus, registerBlenderIpc, EXPORT_SCRIPT } = blender
+const { parseVersion, isVersionSupported, candidatePaths, findBlender, safeRelativePath, convertBlend, getStatus, whyUnusable, registerBlenderIpc, EXPORT_SCRIPT } = blender
 
 let tmp
 beforeEach(() => {
@@ -102,6 +102,16 @@ describe('status for the Settings panel', () => {
     const p = touch(path.join(tmp, 'blender'))
     const s = await getStatus({ configuredPath: p, runner: runnerFor('Blender 2.79\n') })
     expect(s).toMatchObject({ available: false, tooOld: true, version: '2.79' })
+  })
+  it('says Windows blocked it, not that it is too old, when Blender cannot start', async () => {
+    const p = touch(path.join(tmp, 'blocked.exe'))
+    const s = await getStatus({ configuredPath: p, runner: async () => ({ code: 3236495362, log: '' }) })
+    expect(s).toMatchObject({ available: false, tooOld: false, version: null })
+    expect(s.problem).toMatch(/Smart App Control/)
+    expect(whyUnusable(s)).toEqual({ code: 'cannot-start', error: s.problem })
+    const slow = await getStatus({ configuredPath: p, runner: async () => ({ code: null, log: '', timedOut: true }) })
+    expect(slow.problem).toMatch(/too long to start/)
+    expect(whyUnusable({ version: '2.79' })).toMatchObject({ code: 'too-old' })
   })
   it('an executable that is not Blender is not available', async () => {
     const p = touch(path.join(tmp, 'blender'))

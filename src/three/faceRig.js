@@ -520,7 +520,9 @@ export function autoFindFace(model, facing = '+z', meshIndices = null) {
       const ring = refineMarkersFromSkin(skin.markers, others, det.axisX, { mouth: false })
       if (ring.eyes) skin = { ...ring, mouth: skin.mouth, notes: [...skin.notes, ...ring.notes] }
     }
-    const settled = settleMarkersOnSkin(skin.markers, [{ points, index: tris, keep: ownSkin }], { corners: !skin.mouth })
+    const settled = settleMarkersOnSkin(skin.markers, [{ points, index: tris, keep: ownSkin }], {
+      corners: !skin.mouth, findLips: !skin.mouth && !parts.some((p) => p.kind === 'mouth' || p.kind === 'lips'),
+    })
     return { meshIndices: chosen, markers: settled, axisX: det.axisX, notes: [...notes, ...det.notes, ...refined.notes, ...skin.notes] }
   })
 }

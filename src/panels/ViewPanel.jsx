@@ -400,6 +400,7 @@ export function BlenderSettings() {
   if (status) {
     if (status.available) summary = `Found Blender ${status.version}`
     else if (status.tooOld) summary = `Blender ${status.version} is too old (2.80 or newer needed)`
+    else if (status.path) summary = status.problem || 'Blender was found but could not be started'
     else summary = 'Blender not found'
   }
 

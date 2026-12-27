@@ -18,6 +18,13 @@ import { setLightVisible } from './lights.js'
 let meshClipboard = null
 let objectClipboardType = 'object'
 
+// Whether text on the page is highlighted: Ctrl+C is then meant for that text (an error message, say), not for the
+// pose or object, which would otherwise be copied in its place.
+export function hasSelectedText() {
+  const sel = typeof window === 'undefined' ? null : window.getSelection?.()
+  return !!sel && !sel.isCollapsed && sel.toString().trim() !== ''
+}
+
 export function copyCurrentEdit(state = useStore.getState()) {
   if (state.mode === 'object' && state.selectedCameraId != null) {
     return copySceneItem('camera', state.selectedCameraId)

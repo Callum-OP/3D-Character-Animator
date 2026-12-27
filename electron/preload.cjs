@@ -71,7 +71,7 @@ contextBridge.exposeInMainWorld('animare', {
 
   // .blend import: runs the user's own Blender, headless, to convert the file to glTF.
   blender: {
-    // → { available, path, source, version, tooOld }
+    // → { available, path, source, version, tooOld, problem }
     status: () => ipcRenderer.invoke('animare:blender-status'),
     // Native "find blender.exe" dialog; remembered. → status (plus `error` if it wasn't Blender)
     choose: () => ipcRenderer.invoke('animare:blender-choose'),

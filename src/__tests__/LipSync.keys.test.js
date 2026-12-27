@@ -10,7 +10,8 @@ vi.mock('../three/scene.js', async (original) => ({ ...(await original()), getCu
 
 const { useStore } = await import('../store.js')
 const { initAnimation, setAnimationModel, clipFromTracks, scrub, addGeneratedClip } = await import('../three/animation.js')
-const { generateLipSync, removeLipSync, countLipKeys, essentialSamples, keyTimes, mergeLipKeys, boneLipTracks, shapeKeyLipTracks } = await import('../three/lipSync.js')
+const { generateLipSync, removeLipSync, countLipKeys, essentialSamples, keyTimes, mergeLipKeys, boneLipTracks, shapeKeyLipTracks, jawAndLips } = await import('../three/lipSync.js')
+const { FACE_PRESETS } = await import('../three/faceExpressions.js')
 const { undo } = await import('../three/keyframeHistory.js')
 const { switchToClip } = await import('../three/clipSwitch.js')
 const { describeEditing, saveWorking } = await import('../three/clipSave.js')
@@ -170,8 +171,31 @@ describe('lip sync building blocks', () => {
     const tracks = boneLipTracks(poseOf, ['jawOpen'], [0, 1, 2], [none, { ...none, a: 1 }, none], 1)
     expect(Object.keys(tracks).sort()).toEqual(['Jaw', 'Lip'])
     expect(tracks.Jaw.map((k) => k.time)).toEqual([0, 1, 2])
-    expect(tracks.Jaw[1].quat[0]).toBeCloseTo(Math.sin(0.15))
-    expect(tracks.Lip[1].pos[1]).toBeCloseTo(-0.012)
+    const jaw = FACE_PRESETS.find((p) => p.id === 'v-a').values.jawOpen
+    expect(tracks.Jaw[1].quat[0]).toBeCloseTo(Math.sin(jaw * 0.25))
+    expect(tracks.Lip[1].pos[1]).toBeCloseTo(-jaw * 0.02)
     expect(tracks.Jaw[1].lip).toBe(true)
+  })
+  it('talks with the lips more than the jaw: an M in the middle of a word closes the lips over a jaw that stays open', () => {
+    const none = { a: 0, e: 0, i: 0, o: 0, u: 0, mbp: 0, fv: 0 }
+    const times = Array.from({ length: 41 }, (_, i) => i * 0.02)
+    const weights = times.map((t, i) => (i === 0 || i === 40 ? none : Math.abs(t - 0.4) < 0.05 ? { ...none, mbp: 1 } : { ...none, a: 1 }))
+    const mouth = jawAndLips(times, weights)
+    expect(mouth[20].jaw).toBeGreaterThan(0.15) // it does not snap shut …
+    expect(mouth[20].close).toBeCloseTo(mouth[20].jaw, 5) // … the lips meet over it
+    expect(mouth[10].close).toBe(0)
+    const at = (keys, t) => {
+      const k = keys.findIndex((q) => q.time >= t - 1e-9)
+      const [a, b] = [keys[Math.max(0, k - 1)], keys[k]]
+      return b.time === a.time ? b.value : a.value + ((b.value - a.value) * (t - a.time)) / (b.time - a.time)
+    }
+    const both = shapeKeyLipTracks(['jawOpen', 'mouthClose'], times, weights, 1)
+    expect(at(both.jawOpen, 0.4)).toBeGreaterThan(0.12)
+    expect(at(both.mouthClose, 0.4)).toBeCloseTo(at(both.jawOpen, 0.4), 1)
+    // a face that cannot close its lips over an open jaw shuts the jaw instead
+    expect(at(shapeKeyLipTracks(['jawOpen'], times, weights, 1).jawOpen, 0.4)).toBeLessThan(0.02)
+  })
+  it('opens the jaw less than half way for every speech sound', () => {
+    for (const p of FACE_PRESETS.filter((q) => q.category === 'Speech')) expect(p.values.jawOpen || 0, p.name).toBeLessThan(0.5)
   })
 })

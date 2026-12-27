@@ -31,7 +31,7 @@ mocap retargeting, allows mesh-level edits for accessories and clothing, and add
   part per material is picked up whole, and so is one mesh holding several materials, each part rigged as what it
   is) and places 17 markers (eye centres, upper and lower eyelid edges, eye
   corners, brows, mouth corners, lips, nose, chin and jaw hinge; the lids and mouth corners are fitted to the
-  openings in the skin; the window also picks whether to keep, add or replace the inside of the mouth, and says why),
+  openings in the skin, and closed lips to the crease between them; the window also picks whether to keep, add or replace the inside of the mouth, and says why),
   which you check and drag in front and side views, with
   left/right mirroring and undo. You can preview any shape or expression before
   building. Separate eye, brow and mouth parts place their markers exactly, which
@@ -73,6 +73,8 @@ mocap retargeting, allows mesh-level edits for accessories and clothing, and add
   the animation, is saved in the project, and goes into recorded videos (MP4 and WebM). Set its start time and volume, or
   mute it. **Generate lip sync** listens to the voice and writes mouth keyframes on the selected character, on its
   face shape keys or its face bones, with **Strength** and **Smooth** sliders. It runs on your computer and works in any language.
+  The lips do most of the talking: the jaw moves gently, and on a face with a mouthClose shape (the Face Rigger's has one)
+  the lips close over it instead of it snapping shut.
   Vowels and pauses follow the voice; lip-closing sounds (M, B, P) are a best guess, and music or several voices at once
   confuse it. Redoing it replaces only its own keys and other mouth keys while the sound plays; eyes, brows and body are kept.
   One sound per scene; image sequences, BVH and 3D exports do not include it.

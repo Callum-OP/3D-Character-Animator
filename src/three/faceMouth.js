@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import { faceMeasures } from './faceRigMath.js'
+import { faceMeasures, lipRim } from './faceRigMath.js'
 
 // ---------------------------------------------------------------------------
 // A mouth for the inside of the face, made by the Face Rigger from the face markers: the mouth cavity (a bag behind
@@ -97,7 +97,8 @@ const smoothstep = (a, b, x) => {
 // Returns { left, right, top, bottom, front (its depth at the middle of the lips), side (at the corners) } in face
 // space, or null when the skin has no opening there.
 export function skinMouthOpening(skin, markers) {
-  const { U, cx, mouthY, mouthW } = faceMeasures(markers)
+  const M = faceMeasures(markers)
+  const { U, cx, mouthY, mouthW } = M
   const reachX = 0.9 * mouthW + 0.3 * U
   const near = (x, y, z) => Math.abs(x - cx) < reachX && Math.abs(y - mouthY) < 0.6 * U && z > markers.jaw[2]
   let box = null
@@ -148,7 +149,10 @@ export function skinMouthOpening(skin, markers) {
       const y = points[v * 3 + 1]
       const r = find(v)
       let b = loops.get(r)
-      if (!b) loops.set(r, (b = { left: x, right: x, top: y, bottom: y, near: true, rim: [] }))
+      const z = points[v * 3 + 2]
+      if (!b) loops.set(r, (b = { left: x, right: x, top: y, bottom: y, back: z, ahead: z, near: true, rim: [] }))
+      b.back = Math.min(b.back, z)
+      b.ahead = Math.max(b.ahead, z)
       b.rim.push([x, points[v * 3 + 2], y])
       b.left = Math.min(b.left, x)
       b.right = Math.max(b.right, x)
@@ -157,6 +161,7 @@ export function skinMouthOpening(skin, markers) {
       if (!near(x, y, points[v * 3 + 2])) b.near = false
     }
     for (const b of loops.values()) {
+      if (!lipRim(b.back, b.ahead, M)) continue
       if (!b.near || b.left > cx || b.right < cx || b.top < mouthY - 0.05 * U || b.bottom > mouthY + 0.05 * U) continue
       if (!box || (b.right - b.left) * (b.top - b.bottom) < (box.right - box.left) * (box.top - box.bottom)) box = b
     }
@@ -264,12 +269,14 @@ function cavityPart(F) {
 }
 
 // ---- Teeth ----
+const TEETH = 12 // in a row
+const ARCH_PLAIN = { wide: 1, deep: 1 }
 // Both kinds sit on the same arch behind the lips: x = aW sin a, z = archFront − aD (1 − cos a) for a in −amax … amax.
-// `narrow` scales the arch's width (fitting it inside a small mouth, see fitTeeth).
+// `fit` scales the arch's width and depth so it fills the mouth without coming through the cheeks (see fitArch).
 const ARCH_MAX = 1.25 // radians each side
-function teethArch(F, m, upper, narrow = 1) {
-  const aW = 0.46 * F.mouthW * m.size * narrow
-  const aD = 0.3 * F.U * m.depth
+function teethArch(F, m, upper, fit = ARCH_PLAIN) {
+  const aW = 0.46 * F.mouthW * m.size * fit.wide
+  const aD = 0.3 * F.U * m.depth * fit.deep
   const at = (a) => [F.cx + aW * Math.sin(a), F.archFront - aD * (1 - Math.cos(a))]
   // the inward normal of the arch at a (into the mouth)
   const inward = (a) => {
@@ -278,7 +285,7 @@ function teethArch(F, m, upper, narrow = 1) {
     const l = Math.hypot(tx, tz) || 1
     return [tz / l, -tx / l]
   }
-  const top = F.mouthY + (upper ? -0.015 : -0.035) * F.U // the upper teeth show under the upper lip as it opens
+  const top = F.mouthY + (upper ? -0.015 : -0.06) * F.U // the upper teeth show under the upper lip as it opens; the lower lip covers most of the lower ones
   // a tooth's height at a: the front teeth are the biggest
   const height = (a) => (upper ? 0.12 : 0.09) * F.U * m.teethSize * m.teethHeight * (1 - 0.4 * (Math.abs(a) / ARCH_MAX))
   const th = 0.07 * F.U * m.teethSize
@@ -302,13 +309,13 @@ function teethArch(F, m, upper, narrow = 1) {
 }
 
 // One box per tooth along the arch.
-function teethPart(F, m, upper, narrow = 1) {
+function teethPart(F, m, upper, fit) {
   const pts = []
   const index = []
   const jaw = []
-  const count = 10
+  const count = TEETH
   const gap = 0.012 * F.U
-  const A = teethArch(F, m, upper, narrow)
+  const A = teethArch(F, m, upper, fit)
   const { top, th } = A
   for (let k = 0; k < count; k++) {
     const a0 = -ARCH_MAX + (2 * ARCH_MAX * k) / count
@@ -346,8 +353,8 @@ function teethPart(F, m, upper, narrow = 1) {
   return { points: new Float32Array(pts), index: new Uint32Array(index), jaw: new Float32Array(jaw), group: 24 }
 }
 
-// Where the canines are along the arch (the third tooth out from the middle of a row of ten).
-const CANINE_AT = 0.625
+// Where the canines are along the arch (the third tooth out from the middle).
+const CANINE_AT = (2.5 * 2 * ARCH_MAX) / TEETH
 // How far a one-piece row's biting edge reaches past its line at a: nothing, a little at the canines, or fangs.
 function canineBump(style, upper, a, U, size) {
   const d = Math.abs(Math.abs(a) - CANINE_AT)
@@ -364,8 +371,8 @@ function canineBump(style, upper, a, U, size) {
 }
 
 // A row of teeth as one piece (a band along the arch, like a gum shield), with its biting edge shaped by the style.
-function teethBandPart(F, m, upper, narrow = 1) {
-  const A = teethArch(F, m, upper, narrow)
+function teethBandPart(F, m, upper, fit) {
+  const A = teethArch(F, m, upper, fit)
   const { top, th } = A
   const N = 160 // stations along the arch: enough to shape the canines and fangs smoothly
   const st = []
@@ -426,7 +433,7 @@ function teethBandPart(F, m, upper, narrow = 1) {
   return { points: new Float32Array(pts), index: new Uint32Array(index), jaw: new Float32Array(n).fill(upper ? 0 : 1) }
 }
 
-const makeTeeth = (F, m, upper, narrow) => (m.teethStyle === 'realistic' ? teethPart : teethBandPart)(F, m, upper, narrow)
+const makeTeeth = (F, m, upper, fit) => (m.teethStyle === 'realistic' ? teethPart : teethBandPart)(F, m, upper, fit)
 
 // A flattened dome lying on the floor of the mouth, behind the lower teeth.
 function tonguePart(F, m) {
@@ -436,7 +443,7 @@ function tonguePart(F, m) {
   const ry = 0.08 * F.U * m.tongueHeight
   const rz = 0.34 * F.U * m.depth * m.tongueLength
   // its top a little under the lower teeth's biting edge (level with it, it came through them)
-  const c = [F.cx, F.mouthY - 0.13 * F.U, F.archFront - 0.06 * F.U - rz]
+  const c = [F.cx, F.mouthY - 0.155 * F.U, F.archFront - 0.06 * F.U - rz]
   const pts = []
   for (let k = 0; k <= R; k++) {
     const phi = (k / R) * (Math.PI / 2) // 0 = top, π/2 = the rim
@@ -676,6 +683,18 @@ function behindRim(part, cavity, upper, U, cx) {
   pushBackEvenly(part, need, cx, U)
 }
 
+// Fitting moves the lower teeth back further than the tongue: its tip goes back behind them again, or it lay over them
+// and showed as a pink strip along the lower lip.
+function tongueBehindTeeth(tongue, teeth, F) {
+  const frontOf = (p) => {
+    let z = -Infinity
+    for (let i = 0; i < p.length; i += 3) if (Math.abs(p[i] - F.cx) < 0.15 * F.mouthW) z = Math.max(z, p[i + 2])
+    return z
+  }
+  const over = frontOf(tongue.points) - (frontOf(teeth.points) - 0.06 * F.U)
+  if (over > 0) for (let i = 2; i < tongue.points.length; i += 3) tongue.points[i] -= over
+}
+
 // Shortens the tongue (front to back, keeping its tip) where pushing it back behind the lips took its root out through
 // the back of the cavity.
 function tongueInside(tongue, cavity, U) {
@@ -695,14 +714,14 @@ function tongueInside(tongue, cavity, U) {
   for (let i = 0; i < p.length / 3; i++) p[i * 3 + 2] = z1 - (z1 - p[i * 3 + 2]) * k
 }
 
-// How wide a row of teeth can be (its arch's scale) to fit the mouth: where its sides would have to go further back
-// than its front teeth (a mouth narrower than the arch: the back teeth come through the cheeks or the lips' lining),
-// the whole arch is made narrower, evenly on both sides. Pushing each tooth back on its own left one side stepped back.
-function teethNarrow(F, m, upper, field) {
+// The arch that suits the mouth: as wide as goes without its sides having to stand further back than its front teeth do
+// (they would come through the cheeks or the lips' lining). A real arch runs well back into the head, so it is made
+// deeper before it is made narrower: a short one had to be so narrow that a smile showed dark gaps beside the teeth.
+// Pushing each tooth back on its own left one side stepped back.
+function fitArch(F, m, field) {
   const margin = PART_MARGIN * field.U
-  let best = null
-  for (const narrow of [1, 0.94, 0.88, 0.82, 0.76, 0.7, 0.64]) {
-    const part = makeTeeth(F, m, upper, upper ? narrow : narrow * LOWER_ARCH)
+  const spread = (upper, fit) => {
+    const part = makeTeeth(F, m, upper, upper ? fit : lowerArch(fit))
     const n = part.points.length / 3
     let front = 0
     let all = 0
@@ -711,14 +730,22 @@ function teethNarrow(F, m, upper, field) {
       all = Math.max(all, d)
       if (Math.abs(part.points[i * 3] - F.cx) < 0.15 * F.mouthW) front = Math.max(front, d)
     }
-    const spread = all - front
-    if (!best || spread < best.spread - 1e-9) best = { narrow, spread }
-    if (spread <= 0.04 * field.U) break
+    return all - front
   }
-  return best.narrow
+  let best = null
+  for (const wide of [1.16, 1.1, 1.05, 1, 0.94, 0.88, 0.82, 0.76, 0.7, 0.64]) {
+    for (const deep of [1, 1.3, 1.6]) {
+      const fit = { wide, deep }
+      const s = Math.max(spread(true, fit), spread(false, fit))
+      if (s <= 0.04 * field.U) return fit
+      if (!best || s < best.s - 1e-9) best = { s, fit }
+    }
+  }
+  return best.fit
 }
 // The lower row sits just inside the upper one.
 const LOWER_ARCH = 0.95
+const lowerArch = (fit) => ({ ...fit, wide: fit.wide * LOWER_ARCH })
 
 // The cavity's walls go with the jaw no more than the skin next to them does, or its sides would come out through
 // the cheeks as the mouth opens. skin: [{ points, index, jaw }] (face space, each vertex's jaw weight).
@@ -774,10 +801,11 @@ export function generateMouthParts(markers, rawMouth, skin = null) {
   const F = mouthFrame(markers, m, skin?.length ? skinMouthOpening(skin, markers) : null, field)
   const out = []
   if (m.parts.cavity) out.push({ part: 'cavity', ...cavityPart(F), colour: m.colours.cavity })
-  // both rows get the same arch (the narrower of what each needs), so they still meet
-  const narrow = field ? Math.min(teethNarrow(F, m, true, field), teethNarrow(F, m, false, field) / LOWER_ARCH) : 1
-  // the user's width on top of the fitted one (fitting it again would only undo a wider setting)
-  const teeth = (upper) => makeTeeth(F, m, upper, (upper ? narrow : narrow * LOWER_ARCH) * m.teethWidth)
+  // both rows get the same arch, so they still meet; the user's width goes on top of the fitted one (fitting it again
+  // would only undo a wider setting)
+  const fitted = field ? fitArch(F, m, field) : ARCH_PLAIN
+  const arch = { ...fitted, wide: fitted.wide * m.teethWidth }
+  const teeth = (upper) => makeTeeth(F, m, upper, upper ? arch : lowerArch(arch))
   if (m.parts.teethUpper) out.push({ part: 'teethUpper', ...teeth(true), colour: m.colours.teeth })
   if (m.parts.teethLower) out.push({ part: 'teethLower', ...teeth(false), colour: m.colours.teeth })
   if (m.parts.tongue) out.push({ part: 'tongue', ...tonguePart(F, m), colour: m.colours.tongue })
@@ -788,6 +816,7 @@ export function generateMouthParts(markers, rawMouth, skin = null) {
     const lower = out.find((p) => p.part === 'teethLower')
     if (cavity && lower) behindRim(lower, cavity, false, field.U, F.cx)
     const tongue = out.find((p) => p.part === 'tongue')
+    if (lower && tongue) tongueBehindTeeth(tongue, lower, F)
     if (cavity && tongue) tongueInside(tongue, cavity, field.U)
     if (cavity && skin.every((s) => s.jaw)) matchSkinJaw(cavity, skin, field.U)
   }

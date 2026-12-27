@@ -412,6 +412,58 @@ describe('Opening the mouth', () => {
     const blind = computeFaceShapes(g.points, markers, { shapes: ['jawOpen'] }).jawOpen
     expect(Math.abs(blind[low * 3 + 1] - blind[up * 3 + 1])).toBeLessThan(1e-6)
   })
+  it('opens as an oval: the corners come part of the way down and in, the middle of the upper lip stays', () => {
+    const g = lipGrid(true)
+    const d = computeFaceShapes(g.points, markers, { shapes: ['jawOpen'], index: g.index }).jawOpen
+    const near = (list, x) => list.reduce((a, b) => (Math.abs(g.points[b * 3] - x) < Math.abs(g.points[a * 3] - x) ? b : a))
+    const drop = (list, x) => -d[near(list, x) * 3 + 1]
+    const full = drop(g.lower, 0)
+    for (const x of [0.4, -0.4]) {
+      let v = 0 // the corner itself, where the lips join
+      while (Math.hypot(g.points[v * 3] - x, g.points[v * 3 + 1] + 0.3) > 1e-3) v++
+      expect(-d[v * 3 + 1] / full).toBeGreaterThan(0.3)
+      expect(-d[v * 3 + 1] / full).toBeLessThan(0.5)
+      expect(d[v * 3] * Math.sign(x)).toBeLessThan(0)
+    }
+    expect(drop(g.upper, 0.2)).toBeLessThan(drop(g.upper, 0.35))
+  })
+  it('keeps a texture seam that ends just inside the corner closed', () => {
+    const g = lipGrid(true) // the last copies are at x = ±0.35
+    const m = { ...markers, mouth_l: [0.36, -0.3, 0.4], mouth_r: [-0.36, -0.3, 0.4] }
+    const shapes = ['jawOpen', 'mouthUpperUpLeft', 'mouthLowerDownLeft', 'mouthFunnel']
+    const d = computeFaceShapes(g.points, m, { shapes, index: g.index })
+    const at = (list, x) => list.find((i) => Math.abs(g.points[i * 3] - x) < 1e-3)
+    for (const s of shapes) {
+      expect(d[s]).toBeTruthy()
+      expect(Math.abs(d[s][at(g.upper, 0.35) * 3 + 1] - d[s][at(g.lower, 0.35) * 3 + 1])).toBeLessThan(0.01)
+    }
+    expect(d.jawOpen[at(g.upper, 0) * 3 + 1] - d.jawOpen[at(g.lower, 0) * 3 + 1]).toBeGreaterThan(0.15)
+  })
+  it('keeps the jaw’s drop in proportion to a small chin', () => {
+    const drop = (chinY) => jawOpenPivot({ ...markers, chin: [0, chinY, 0.35] }).drop
+    const tall = drop(-1.2)
+    expect(drop(-0.62)).toBeLessThan(0.6 * tall)
+    expect(drop(-0.62)).toBeCloseTo(1.3 * 0.32, 5)
+  })
+  it('finds the line between closed lips by its crease, not the wider folds under the nose and above the chin', () => {
+    const bump = (y, at, w, h) => h * Math.exp(-(((y - at) / w) ** 2))
+    const face = (x, y) => {
+      const side = Math.max(0, 1 - (x / 0.42) ** 2)
+      return 0.4 - 0.2 * x * x + bump(y, 0.3, 0.12, 0.4) + bump(y, -0.95, 0.2, 0.15) + side * (bump(y, -0.41, 0.09, 0.1) + bump(y, -0.27, 0.05, 0.1))
+    }
+    const lips = lipCrease(face, { nose: [0, 0.3, 0.8], chin: [0, -0.95, 0.35] }, 1, 0)
+    expect(lips.y).toBeGreaterThan(-0.36)
+    expect(lips.y).toBeLessThan(-0.3)
+    expect(lips.half).toBeGreaterThan(0.25)
+    expect(lips.half).toBeLessThan(0.45)
+    expect(lipCrease(() => 0.4, { nose: [0, 0.3, 0.8], chin: [0, -0.95, 0.35] }, 1, 0)).toBe(null) // a smooth face
+  })
+  it('does not take the rim of a gum or a tongue for the lips', () => {
+    const M = faceMeasures(markers)
+    expect(lipRim(0.3, 0.38, M)).toBe(true)
+    expect(lipRim(-0.4, 0.3, M)).toBe(false) // runs back into the head
+    expect(lipRim(-0.3, -0.1, M)).toBe(false) // well behind the lips
+  })
   it('does not tear a face whose every quad has vertices of its own (hard edges everywhere)', () => {
     const g = lipGrid(true)
     const pts = []
@@ -472,6 +524,39 @@ describe('Opening the mouth', () => {
     })
     expect(worst).toBeLessThan(0.01) // the copies of one point move as one
   })
+  it('keeps a strip of upper lip between a texture seam and the opening on the upper lip', () => {
+    const g = lipGrid(true)
+    const pts = [...g.points]
+    const lowerRow = new Set(g.lower)
+    for (let i = 0; i < pts.length / 3; i++) { // the lips stand a little apart, so the skin has an opening
+      const x = pts[i * 3]
+      if (Math.abs(pts[i * 3 + 1] + 0.3) < 1e-3 && Math.abs(x) < 0.39) pts[i * 3 + 1] += (lowerRow.has(i) ? -0.008 : 0.008)
+    }
+    // on the left half the row above the opening is doubled, from the middle to past the corner; the seam then comes
+    // down to the opening in the middle, so only the corner joins the strip to the rest
+    const index = [...g.index]
+    const copies = new Map()
+    const copy = (v) => {
+      if (!copies.has(v)) {
+        copies.set(v, pts.length / 3)
+        pts.push(pts[v * 3], pts[v * 3 + 1], pts[v * 3 + 2])
+      }
+      return copies.get(v)
+    }
+    const near = (a, b) => Math.abs(a - b) < 1e-3
+    for (let q = 0; q < index.length; q += 6) {
+      const quad = index.slice(q, q + 6)
+      const xs = quad.map((v) => g.points[v * 3])
+      const ys = quad.map((v) => g.points[v * 3 + 1])
+      if (!near(Math.min(...ys), -0.3) || Math.min(...xs) < -1e-3 || Math.max(...xs) > 0.501) continue
+      quad.forEach((v, k) => { if (near(ys[k], -0.25) || near(xs[k], 0)) index[q + k] = copy(v) })
+    }
+    const d = computeFaceShapesMixed(new Float32Array(pts), markers, { shapes: ['jawOpen'], index: new Uint32Array(index) }).jawOpen
+    expect(copies.size).toBeGreaterThan(8)
+    for (const [v, c] of copies) expect(Math.abs(d[v * 3 + 1] - d[c * 3 + 1])).toBeLessThan(0.01)
+    const mid = (list) => list.find((i) => Math.abs(pts[i * 3] - 0.1) < 1e-3)
+    expect(d[mid(g.upper) * 3 + 1] - d[mid(g.lower) * 3 + 1]).toBeGreaterThan(0.15) // and the mouth still opens
+  })
   it('says so when the lips are one joined surface', () => {
     const g = lipGrid(false)
     const info = {}
@@ -494,7 +579,7 @@ describe('Opening the mouth', () => {
   })
 })
 
-import { completeFaceMarkers, innerMouthParts } from '../three/faceRigMath.js'
+import { completeFaceMarkers, innerMouthParts, jawOpenPivot, lipCrease, lipRim, faceMeasures } from '../three/faceRigMath.js'
 import { expressionKeyName } from '../three/faceExpressions.js'
 
 describe('Face Rigger: expressions as shape keys, teeth, wider blinks', () => {

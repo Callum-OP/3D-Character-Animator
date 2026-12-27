@@ -383,23 +383,65 @@ function run(command, args, { timeoutMs, cwd, onData } = {}) {
   })
 }
 
-async function getVersion(blenderPath, runner = run) {
+// Windows exit codes that mean the OS (or security software) stopped the process rather than Blender failing.
+const BLOCKED_EXIT_CODES = new Set([3221225781, 3221225477, 3221225794, 3221226505, 3221225786, -1073741819, -1073741515, -1073740791])
+
+// STATUS_SYSTEM_INTEGRITY_POLICY_VIOLATION: a code-integrity policy (Smart App Control) refused one of its files.
+const POLICY_EXIT_CODES = new Set([3236495362, -1058471934])
+
+// A plain-language message when the launch looks blocked, else null.
+function explainLaunchFailure(r, platform = process.platform) {
+  if (r && POLICY_EXIT_CODES.has(r.code)) {
+    return 'Blender is installed, but Windows blocked one of its files, so it cannot start. This is usually Smart App Control ' +
+      '(Windows Security → App & browser control → Smart App Control settings), which can stop files it does not recognise even in genuine programs. ' +
+      'Restarting the PC or installing the latest Blender from blender.org may clear it.'
+  }
+  const code = r?.spawnError?.code
+  const log = r?.log || ''
+  const denied = code === 'EPERM' || code === 'EACCES' || code === 'UNKNOWN' || /access is denied|operation did not complete successfully because the file contains a virus|blocked by/i.test(log)
+  const killed = r && BLOCKED_EXIT_CODES.has(r.code) && !/autorig/i.test(log)
+  if (!denied && !killed) return null
+  if (platform === 'win32') {
+    return 'Windows or your security software stopped Blender from running. Open Windows Security → Virus & threat protection → Protection history and allow the blocked item, ' +
+      'add Blender and the Animare data folder to the exclusions, or turn off Controlled folder access for them. Then try again.'
+  }
+  return 'The system stopped Blender from running (permission denied). Check that the Blender executable is allowed to run and try again.'
+}
+
+// → { version, problem }: problem says why Blender would not even tell its version (null when it did).
+async function probe(blenderPath, runner = run) {
   const r = await runner(blenderPath, ['--version'], { timeoutMs: 30000 })
-  if (r.spawnError || r.code !== 0) return null
-  return parseVersion(r.log)
+  const version = r.spawnError || r.code !== 0 ? null : parseVersion(r.log)
+  if (version) return { version, problem: null }
+  let problem = explainLaunchFailure(r)
+  if (!problem && r.timedOut) problem = 'Blender took too long to start. Close other large programs and try again.'
+  if (!problem && r.spawnError) problem = `Blender could not be started: ${r.spawnError.message}`
+  if (!problem) problem = r.code === 0 ? 'The program chosen as Blender does not look like Blender. Choose it again in Settings.' : `Blender could not be started (code ${r.code}). Check that it opens on its own.`
+  return { version: null, problem }
+}
+
+async function getVersion(blenderPath, runner = run) {
+  return (await probe(blenderPath, runner)).version
+}
+
+// Why a Blender that was found can't be used → { code, error }. Only one whose version is known is called too old.
+function whyUnusable(st) {
+  if (st.version) return { code: 'too-old', error: `Blender ${st.version} is too old: version 2.80 or newer is needed.` }
+  return { code: 'cannot-start', error: st.problem || 'Blender was found but could not be started. Check that it opens on its own.' }
 }
 
 // What the renderer shows in Settings.
 async function getStatus({ configuredPath, runner = run, ...opts } = {}) {
   const found = findBlender({ configuredPath, ...opts })
   if (!found) return { available: false, path: null, source: null, version: null }
-  const version = await getVersion(found.path, runner)
+  const { version, problem } = await probe(found.path, runner)
   return {
     available: !!version && isVersionSupported(version),
     path: found.path,
     source: found.source,
     version: version ? version.text : null,
     tooOld: !!version && !isVersionSupported(version),
+    problem,
   }
 }
 
@@ -529,7 +571,7 @@ function registerBlenderIpc({ ipcMain, dialog, app, deps = {} }) {
     if (res.canceled || !res.filePaths[0]) return status({ configuredPath: readConfig().path })
     const chosen = res.filePaths[0]
     const detected = await version(chosen)
-    if (!detected) return { ...(await status({ configuredPath: readConfig().path })), error: 'That does not look like Blender.' }
+    if (!detected) return { ...(await status({ configuredPath: readConfig().path })), error: (await status({ configuredPath: chosen })).problem || 'That does not look like Blender.' }
     writeConfig({ ...readConfig(), path: chosen })
     return status({ configuredPath: chosen })
   })
@@ -547,7 +589,7 @@ function registerBlenderIpc({ ipcMain, dialog, app, deps = {} }) {
         return { ok: false, code: 'not-found', error: 'Blender was not found. Install it from blender.org, or choose its location in Settings.' }
       }
       if (!st.available) {
-        return { ok: false, code: 'too-old', error: `Blender ${st.version || ''} is too old: version 2.80 or newer is needed.`.replace('  ', ' ') }
+        return { ok: false, ...whyUnusable(st) }
       }
       return { ok: true, ...(await job(st.path)), blenderVersion: st.version }
     } catch (err) {
@@ -573,6 +615,8 @@ module.exports = {
   candidatePaths,
   findBlender,
   getVersion,
+  explainLaunchFailure,
+  whyUnusable,
   getStatus,
   safeRelativePath,
   convertBlend,

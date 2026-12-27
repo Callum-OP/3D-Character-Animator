@@ -19,6 +19,7 @@ const { registerAutoRigIpc } = require('./autorig.cjs')
 const { registerPoseEngineIpc } = require('./poseEngine.cjs')
 const { writeFileSafely } = require('./safeWrite.cjs')
 const { isOwnOrigin: matchesOwnOrigin, isAllowedPermission } = require('./origin.cjs')
+const { attachTextMenu } = require('./textMenu.cjs')
 
 const DIST = path.join(__dirname, '..', 'dist')
 const DEV_URL = process.env.ELECTRON_START_URL || ''
@@ -345,6 +346,8 @@ function createWindow() {
     console.error('[renderer gone]', details.reason, details.exitCode)
     if (details.reason !== 'clean-exit') recoverRenderer(win)
   })
+
+  attachTextMenu(win, Menu)
 
   wc.on('unresponsive', () => {
     console.warn('[renderer unresponsive] UI thread is blocked; not auto-reloading (could be a long export/decimate) — will recover if it later crashes.')

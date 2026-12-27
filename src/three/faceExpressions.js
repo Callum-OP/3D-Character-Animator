@@ -280,14 +280,15 @@ export const FACE_PRESETS = [
   // the eyes rolled up and aside (an expression that sets where the eyes look itself), with Sad's brows and Disgust's mouth
   { id: 'eye-roll', name: 'Eye roll', category: 'Other', values: { ...gazeValues(0.25, 1), browInnerUp: 0.85, ...both('noseSneer', 0.9), mouthUpperUpLeft: 0.7, mouthUpperUpRight: 0.45, ...both('mouthFrown', 0.3), cheekSquintLeft: 0.35 } },
 
-  // Mouth shapes for talking (visemes).
-  { id: 'v-a', name: 'A (ah)', category: 'Speech', values: { jawOpen: 0.6, ...both('mouthLowerDown', 0.2) }, whole: { aa: 1 } },
-  { id: 'v-e', name: 'E (eh)', category: 'Speech', values: { jawOpen: 0.25, ...both('mouthStretch', 0.55), ...both('mouthSmile', 0.2) }, whole: { ee: 1 } },
-  { id: 'v-i', name: 'I (ee)', category: 'Speech', values: { jawOpen: 0.12, ...both('mouthSmile', 0.45), ...both('mouthStretch', 0.4) }, whole: { ih: 1 } },
-  { id: 'v-o', name: 'O (oh)', category: 'Speech', values: { jawOpen: 0.45, mouthFunnel: 0.75 }, whole: { oh: 1 } },
-  { id: 'v-u', name: 'U (oo)', category: 'Speech', values: { jawOpen: 0.1, mouthPucker: 0.9 }, whole: { ou: 1 } },
-  { id: 'v-mbp', name: 'M B P', category: 'Speech', values: { ...both('mouthPress', 0.6), mouthClose: 0.2 } },
-  { id: 'v-fv', name: 'F V', category: 'Speech', values: { jawOpen: 0.08, mouthRollLower: 0.6, ...both('mouthUpperUp', 0.2) } },
+  // Mouth shapes for talking (visemes). In speech the jaw moves little (about a third of its way for the widest vowel): the
+  // lips do most of it, so each vowel is mainly its lip shape.
+  { id: 'v-a', name: 'A (ah)', category: 'Speech', values: { jawOpen: 0.4, ...both('mouthLowerDown', 0.35), ...both('mouthUpperUp', 0.15) }, whole: { aa: 1 } },
+  { id: 'v-e', name: 'E (eh)', category: 'Speech', values: { jawOpen: 0.2, ...both('mouthStretch', 0.35), ...both('mouthSmile', 0.15), ...both('mouthLowerDown', 0.3), ...both('mouthUpperUp', 0.1) }, whole: { ee: 1 } },
+  { id: 'v-i', name: 'I (ee)', category: 'Speech', values: { jawOpen: 0.08, ...both('mouthSmile', 0.35), ...both('mouthStretch', 0.3), ...both('mouthLowerDown', 0.25), ...both('mouthUpperUp', 0.1) }, whole: { ih: 1 } },
+  { id: 'v-o', name: 'O (oh)', category: 'Speech', values: { jawOpen: 0.3, mouthFunnel: 0.6, mouthPucker: 0.25 }, whole: { oh: 1 } },
+  { id: 'v-u', name: 'U (oo)', category: 'Speech', values: { jawOpen: 0.08, mouthPucker: 0.8, mouthFunnel: 0.25 }, whole: { ou: 1 } },
+  { id: 'v-mbp', name: 'M B P', category: 'Speech', values: { ...both('mouthPress', 0.6), mouthClose: 0.02 } }, // (lip sync sets mouthClose by the jaw)
+  { id: 'v-fv', name: 'F V', category: 'Speech', values: { jawOpen: 0.05, mouthRollLower: 0.6, ...both('mouthUpperUp', 0.2) } },
 ]
 
 // ---- Where the eyes look ---------------------------------------------------------------------------------------
