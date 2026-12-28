@@ -48,7 +48,7 @@ describe('transparency switch', () => {
     expect(skinMesh.material.transparent).toBe(true)
   })
 
-  it.each(['standard', 'unlit', 'toon', 'soft'])('default-off makes alpha materials fully opaque in %s mode', (mode) => {
+  it.each(['standard', 'unlit', 'drawn', 'toon', 'soft'])('default-off makes alpha materials fully opaque in %s mode', (mode) => {
     const { model, skinMesh, hairMesh, bodyMesh } = build()
     applyMaterials(model, { mode, transparencyDefault: false })
     expect(skinMesh.material.transparent).toBe(false)

@@ -5,16 +5,21 @@ import { setMeshVisibleByUuid } from '../three/scene.js'
 import { recordOverrideEdit } from '../three/materialHistory.js'
 import ShadowPanel, { NightPanel } from './ShadowPanel.jsx'
 import { PRESET_SHADOW_STYLE, DEFAULT_SHADOW_STYLE } from '../three/shadowSettings.js'
+import { DRAWN_LIGHT_INTENSITY } from '../three/drawnToon.js'
 
 // Side-panel section: material mode + key-light controls.
-// Unlit shows the raw base colours (no lighting), Cartoon adds stepped anime
+// Unlit shows the raw base colours (no lighting), Toon looks like a flat 2D drawing
+// (one shadow colour and one bright edge, see drawnToon.js), Cartoon adds stepped anime
 // shading, Soft Anime adds a smooth painterly ramp + optional rim glow,
 // Studio is PBR with soft, even fill lighting and Realistic is PBR with natural, filmic
 // contrast. The light sliders only affect everything except Unlit, so they're disabled there.
-const MODES = [
+export const MODES = [
   { value: 'unlit', label: 'Flat colour', hint: 'Exact colours, no lighting' },
+  { value: 'drawn', label: 'Toon', hint: 'Like a 2D drawing: flat colour, one crisp shadow colour, one bright edge' },
   { value: 'toon', label: 'Cartoon', hint: 'Hard-edged anime cel shading' },
   { value: 'soft', label: 'Soft Anime', hint: 'Smooth, gentle anime shading' },
+  { value: 'painted', label: 'Hand-Painted', hint: 'Like a painting: visible brush strokes, cool shadows, warm light' },
+  { value: 'lowpoly', label: 'Low-Poly', hint: 'Big flat facets, like a low-poly game (your model is not changed)' },
   { value: 'standard', label: 'Studio', hint: 'Full 3D PBR lighting with soft, even studio fill' },
   { value: 'realistic', label: 'Realistic', hint: 'Full 3D PBR lighting with natural, filmic contrast' },
 ]
@@ -60,6 +65,26 @@ const LIGHT_PRESETS = [
 // Unlit/Cartoon/Soft styles (it only matters in Realistic) or per-mesh
 // overrides, so switching styles never clobbers a model-specific fix.
 // ---------------------------------------------------------------------------
+const HARD_ANIME = {
+  materialMode: 'toon',
+  colorGrading: 'none',
+  toonSteps: 3,
+  softenEnabled: false,
+  outlineEnabled: true,
+  outlineWidth: 0.0005,
+  rimSoftEnabled: true,
+  rimSoftIntensity: 0.4,
+  rimSoftWidth: 0.6,
+  rimHardEnabled: true,
+  rimHardIntensity: 0.4,
+  rimHardWidth: 0.2,
+  rimSideOnly: true,
+  rimLightColor: '#fff2d8',
+  lightIntensity: 2.2,
+  lightAzimuth: 35,
+  lightElevation: 45,
+}
+
 const BASE_STYLE_PRESETS = [
   {
     label: 'Flat Colour',
@@ -72,6 +97,23 @@ const BASE_STYLE_PRESETS = [
       rimSoftEnabled: false,
       rimHardEnabled: false,
       rimSideOnly: false,
+    },
+  },
+  {
+    label: 'Toon',
+    hint: 'Like a flat 2D drawing: one crisp shadow colour, a bright edge from the upper right and thin ink lines.',
+    config: {
+      materialMode: 'drawn',
+      colorGrading: 'none',
+      softenEnabled: false,
+      outlineEnabled: true,
+      outlineWidth: 0.001,
+      rimSoftEnabled: false,
+      rimHardEnabled: false,
+      rimSideOnly: false,
+      lightIntensity: DRAWN_LIGHT_INTENSITY,
+      lightAzimuth: 78,
+      lightElevation: 48,
     },
   },
   {
@@ -119,24 +161,49 @@ const BASE_STYLE_PRESETS = [
   {
     label: 'Hard Anime',
     hint: 'Clean cel shading with a hard rim line, soft edge glow, directional rim lighting, and a fine outline.',
+    config: HARD_ANIME,
+  },
+  {
+    label: '2D Anime',
+    hint: 'Hard Anime\u2019s light, rim and fine outline over flat Toon shading, like a frame from a 2D anime.',
+    config: { ...HARD_ANIME, materialMode: 'drawn' },
+  },
+  {
+    label: 'Hand-Painted',
+    hint: 'Like a painting: visible brush strokes, cool shadows and warm light, with no ink line.',
     config: {
-      materialMode: 'toon',
+      materialMode: 'painted',
       colorGrading: 'none',
-      toonSteps: 3,
+      paintStrength: 0.6,
+      paintSize: 1,
       softenEnabled: false,
-      outlineEnabled: true,
-      outlineWidth: 0.0005,
+      outlineEnabled: false,
       rimSoftEnabled: true,
-      rimSoftIntensity: 0.4,
-      rimSoftWidth: 0.6,
-      rimHardEnabled: true,
-      rimHardIntensity: 0.4,
-      rimHardWidth: 0.2,
+      rimSoftIntensity: 0.2,
+      rimSoftWidth: 0.5,
+      rimHardEnabled: false,
       rimSideOnly: true,
-      rimLightColor: '#fff2d8',
-      lightIntensity: 2.2,
-      lightAzimuth: 35,
+      rimLightColor: '#ffe3b8',
+      lightIntensity: 2,
+      lightAzimuth: 40,
       lightElevation: 45,
+    },
+  },
+  {
+    label: 'Low-Poly',
+    hint: 'Big flat facets, like a low-poly game. Only the look changes: your model keeps all its detail.',
+    config: {
+      materialMode: 'lowpoly',
+      colorGrading: 'none',
+      lowPolyDetail: 0.5,
+      softenEnabled: false,
+      outlineEnabled: false,
+      rimSoftEnabled: false,
+      rimHardEnabled: false,
+      rimSideOnly: false,
+      lightIntensity: 2,
+      lightAzimuth: 40,
+      lightElevation: 50,
     },
   },
   {
@@ -281,6 +348,9 @@ export default function MaterialPanel() {
   const modelInfo = useStore((s) => s.modelInfo)
   const materialMode = useStore((s) => s.materialMode)
   const toonSteps = useStore((s) => s.toonSteps)
+  const lowPolyDetail = useStore((s) => s.lowPolyDetail)
+  const paintStrength = useStore((s) => s.paintStrength)
+  const paintSize = useStore((s) => s.paintSize)
   const colorGrading = useStore((s) => s.colorGrading)
   const ambientOcclusionStrength = useStore((s) => s.ambientOcclusionStrength)
   const backlightColor = useStore((s) => s.backlightColor)
@@ -319,6 +389,9 @@ export default function MaterialPanel() {
 
   const setMaterialMode = useStore((s) => s.setMaterialMode)
   const setToonSteps = useStore((s) => s.setToonSteps)
+  const setLowPolyDetail = useStore((s) => s.setLowPolyDetail)
+  const setPaintStrength = useStore((s) => s.setPaintStrength)
+  const setPaintSize = useStore((s) => s.setPaintSize)
   const setColorGrading = useStore((s) => s.setColorGrading)
   const setAmbientOcclusionStrength = useStore((s) => s.setAmbientOcclusionStrength)
   const setBacklightColor = useStore((s) => s.setBacklightColor)
@@ -351,8 +424,8 @@ export default function MaterialPanel() {
   const applyStylePreset = useStore((s) => s.applyStylePreset)
 
   const lit = materialMode !== 'unlit' // lights only matter for toon/soft/standard
-  const rimCapable = materialMode === 'toon' || materialMode === 'soft'
   const pbr = materialMode === 'standard' || materialMode === 'realistic'
+  const rimCapable = !pbr && lit
   const meshes = modelInfo?.meshes || []
 
   function applyLightPreset(p) {
@@ -417,6 +490,48 @@ export default function MaterialPanel() {
         </div>
       )}
 
+      {materialMode === 'lowpoly' && (
+        <div className="field">
+          <Slider
+            label="Detail"
+            min={0}
+            max={1}
+            step={0.05}
+            value={lowPolyDetail}
+            onChange={setLowPolyDetail}
+            format={(v) => Math.round(v * 100) + '%'}
+            toInput={(v) => Math.round(v * 100)}
+            fromInput={(v) => v / 100}
+          />
+          <div className="radio-hint">Lower = fewer, bigger facets.</div>
+        </div>
+      )}
+
+      {materialMode === 'painted' && (
+        <div className="field">
+          <Slider
+            label="Brush strokes"
+            min={0}
+            max={1}
+            step={0.05}
+            value={paintStrength}
+            onChange={setPaintStrength}
+            format={(v) => Math.round(v * 100) + '%'}
+            toInput={(v) => Math.round(v * 100)}
+            fromInput={(v) => v / 100}
+          />
+          <Slider
+            label="Brush size"
+            min={0.3}
+            max={3}
+            step={0.1}
+            value={paintSize}
+            onChange={setPaintSize}
+            format={(v) => v.toFixed(1)}
+          />
+        </div>
+      )}
+
       <label className="field standalone-control">
         <span className="field-label">Colour grade</span>
         <select className="select" value={colorGrading} onChange={(e) => setColorGrading(e.target.value)}>
@@ -458,7 +573,7 @@ export default function MaterialPanel() {
 
         <div className={'light-controls' + (rimCapable ? '' : ' disabled')}>
           <div className="field-label" style={{ marginTop: 0 }}>
-            Rim light {rimCapable ? '' : '(only affects Cartoon / Soft Anime)'}
+            Rim light {rimCapable ? '' : '(no effect in Flat colour / Studio / Realistic)'}
           </div>
 
         <label className="toggle-row" style={{ padding: 0 }}>
@@ -571,7 +686,7 @@ export default function MaterialPanel() {
         </div>
         <div className={'light-controls' + (lit ? '' : ' disabled')}>
           <div className="field-label" style={{ marginTop: 4 }}>
-            Light {lit ? '' : '(only affects Cartoon / Soft Anime / Studio / Realistic)'}
+            Light {lit ? '' : '(no effect in Flat colour)'}
           </div>
 
         <label className="toggle-row" style={{ padding: 0, marginBottom: 4 }} title="Turn off the built-in key + ambient light, e.g. to light the scene only with placed lights or the studio environment map">

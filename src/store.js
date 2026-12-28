@@ -21,7 +21,7 @@ const APP_SETTINGS_FIELDS = [
   'performanceResolution', 'performanceEffects', 'autoDecimate', 'importTextureLimit', 'edgeSmoothing', 'qualityPreset', 'advancedLighting',
   'motionPath', 'motionPathCount', 'motionPathGap', 'motionPathOpacity',
   'windEnabled', 'windDirection', 'windStrength', 'windFluctuation',
-  'materialMode', 'toonSteps', 'colorGrading', 'materialLook', 'ambientOcclusionStrength',
+  'materialMode', 'toonSteps', 'lowPolyDetail', 'paintStrength', 'paintSize', 'colorGrading', 'materialLook', 'ambientOcclusionStrength',
   'backlightColor', 'backlightFalloff', 'rimLightColor', 'rimSideOnly',
   'rimSoftEnabled', 'rimSoftIntensity', 'rimSoftWidth', 'rimHardEnabled',
   'rimHardIntensity', 'rimHardWidth', 'rimFollowLight', 'rimFollowLightId',
@@ -561,8 +561,11 @@ export const useStore = create((set) => ({
   // ---- Material mode ----
   // 'unlit' is the default: raw base colour, no lighting — shows the
   // model's flat colours exactly and side-steps FBX lighting artifacts.
-  materialMode: 'unlit', // 'unlit' | 'toon' | 'soft' | 'standard' (shown as Studio) | 'realistic'
+  materialMode: 'unlit', // 'unlit' | 'drawn' (shown as Toon) | 'toon' (shown as Cartoon) | 'soft' | 'painted' | 'lowpoly' | 'standard' (shown as Studio) | 'realistic'
   toonSteps: 3, // number of shadow bands in toon (Cartoon) mode
+  lowPolyDetail: 0.5, // Low-Poly mode: 0 = biggest facets .. 1 = finest (see three/lowPoly.js)
+  paintStrength: 0.6, // Hand-Painted mode: how visible the brush strokes are, 0..1
+  paintSize: 1, // Hand-Painted mode: brush size, 1 = normal
   colorGrading: 'none', // 'none' | 'warm' | 'cool' | 'bleach' | 'cinematic'
   // Look > Material: what the surfaces themselves are made of (textures, colours, finish) —
   // separate from the lighting above, and stackable with it. See three/textureLook.js.
@@ -578,6 +581,9 @@ export const useStore = create((set) => ({
   toneMapping: 'auto',
   setToneMapping: (toneMapping) => set({ toneMapping }),
   setToonSteps: (toonSteps) => set({ toonSteps }),
+  setLowPolyDetail: (lowPolyDetail) => set({ lowPolyDetail }),
+  setPaintStrength: (paintStrength) => set({ paintStrength }),
+  setPaintSize: (paintSize) => set({ paintSize }),
   setColorGrading: (colorGrading) => set({ colorGrading }),
   // Change any of the material controls; once you've touched one by hand it is no longer "the preset".
   setMaterialLook: (patch) =>

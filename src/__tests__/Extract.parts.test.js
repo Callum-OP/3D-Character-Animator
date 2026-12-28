@@ -74,7 +74,7 @@ describe('materialsForExport (what gets written to a file)', () => {
 
   it('is the model\'s own textured material even while the viewport shows toon or unlit', () => {
     const { model, mesh, original, tex } = setup()
-    for (const mode of ['toon', 'soft', 'unlit']) {
+    for (const mode of ['drawn', 'toon', 'soft', 'unlit']) {
       applyMaterials(model, { mode })
       expect(mesh.material).not.toBe(original) // the viewport stand-in
       const out = materialsForExport(model, mesh, undefined)

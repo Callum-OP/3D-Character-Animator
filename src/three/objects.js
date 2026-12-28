@@ -3,6 +3,7 @@ import { easeAt } from './speedCurves.js'
 import { CombinedTransform } from './combinedTransform.js'
 import { disposeObject } from './loadModel.js'
 import { readOutfitTag } from './outfits.js'
+import { isInkMaterial } from './drawnToon.js'
 import { markHistoryAction, pushUndoBatch, registerUndoHistory } from './undoHistory.js'
 import { useStore } from '../store.js'
 import { releaseFollowersOf } from './attach.js'
@@ -241,7 +242,7 @@ export function addObject(parsed, name, format, file, animationKey = null) {
     file: file || null,
     meshes,
     materials: materialModel.materials,
-    style: 'auto', // 'auto' | 'unlit' | 'toon' | 'soft' | 'standard' | 'realistic'
+    style: 'auto', // 'auto' | 'unlit' | 'drawn' | 'toon' | 'soft' | 'painted' | 'lowpoly' | 'standard' | 'realistic'
     // null = follow the Lighting style: outlined whenever it has outlines on (the default). true / false
     // = this prop's own choice (the Ink outline switch in its menu), whatever the style says.
     outline: null,
@@ -985,6 +986,9 @@ function applyObjectStyle(entry, opts) {
     {
       mode,
       toonSteps: use.toonSteps,
+      lowPolyDetail: use.lowPolyDetail,
+      paintStrength: use.paintStrength,
+      paintSize: use.paintSize,
       soften: use.soften,
       colorGrading: use.colorGrading,
       ambientOcclusionStrength: use.ambientOcclusionStrength,
@@ -1018,7 +1022,7 @@ function applyObjectStyle(entry, opts) {
         thickness: partWidth * (1 - soften),
         color: [ink.r, ink.g, ink.b],
         alpha: use.outlineOpacity != null ? use.outlineOpacity : 1,
-        visible,
+        visible: visible && !isInkMaterial(mat),
         keepAlive: false,
       }
     }

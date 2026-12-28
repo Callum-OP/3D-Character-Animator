@@ -146,7 +146,7 @@ function wallModel({ readable = true } = {}) {
 const keep = (separation = 0.5, extra = {}) =>
   resolveTextureLook({ ...presetLook('original'), detail: 'regions', separation, ...extra }, 'object')
 
-describe.each(['unlit', 'toon', 'soft', 'standard', 'realistic'])('Flat — keep shapes — %s lighting', (mode) => {
+describe.each(['unlit', 'drawn', 'toon', 'soft', 'standard', 'realistic'])('Flat — keep shapes — %s lighting', (mode) => {
   it('hands the shader the wall and window colours', () => {
     const { model, mesh } = wallModel()
     applyMaterials(model, { mode, textureLook: keep() })
@@ -225,7 +225,7 @@ const finishLook = (finish, extra = {}) => resolveTextureLook({ ...presetLook('o
 const toonSurf = (mesh) => mesh.material.userData.toonSurfUniforms
 
 describe('Surface finish now shows in the toon-style lighting modes too', () => {
-  it.each(['toon', 'soft'])('glossy draws a highlight in %s lighting', (mode) => {
+  it.each(['drawn', 'toon', 'soft'])('glossy draws a highlight in %s lighting', (mode) => {
     const { model, mesh } = plainModel()
     applyMaterials(model, { mode, textureLook: finishLook('glossy') })
     const u = toonSurf(mesh)

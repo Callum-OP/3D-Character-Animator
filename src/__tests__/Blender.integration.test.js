@@ -75,6 +75,29 @@ describe.skipIf(!blenderPath)('real Blender: .blend → glb', () => {
       expect(near(m.EmissionOrange.emissiveFactor, [1, 0.5, 0], 0.1)).toBe(true)
     }, 120000)
 
+    it('reads the colour of a shader kept in a node group (these used to export black with a white glow)', async () => {
+      const { glb } = await convertBlend({ blenderPath, files: withTextures('art/Textures/'), main: 'legacy.blend' })
+      const j = glbJson(glb)
+      const m = byName(j)
+      for (const name of ['GroupToon', 'GroupSpare', 'GroupStale']) {
+        expect(near(m[name].pbrMetallicRoughness.baseColorFactor, [0.3, 0.2, 0.6, 1])).toBe(true)
+        expect(m[name].emissiveFactor).toBeUndefined()
+      }
+      expect(near(m.GroupPlain.pbrMetallicRoughness.baseColorFactor, [0.7, 0.3, 0.1, 1])).toBe(true) // from the shader inside it
+      expect(m.GroupSpare.pbrMetallicRoughness.roughnessFactor).toBeCloseTo(0.35) // from the matching Principled BSDF beside it
+      expect(m.GroupStale.pbrMetallicRoughness.roughnessFactor).not.toBeCloseTo(0.5) // a leftover default one is ignored
+
+      // the drawing style comes along for the app's Toon lighting
+      const tones = m.GroupToon.extras.animareToon
+      expect(near(tones.shadow, [0.5, 0.4, 0.6], 0.001)).toBe(true)
+      expect(tones.shadowSize).toBeCloseTo(0.1)
+      expect(m.DiffuseRed.extras).toBeUndefined()
+      const mesh = j.meshes[j.nodes.find((n) => n.name === 'Plane_GroupToon').mesh]
+      expect(mesh.primitives).toHaveLength(1) // no black outline shell
+      expect(j.accessors[mesh.primitives[0].attributes.POSITION].count).toBe(4)
+      expect(mesh.primitives[0].attributes).toHaveProperty('_SHADE')
+    }, 120000)
+
     it('finds textures by NAME wherever they are in the folder, whatever path or letter-case the file remembers', async () => {
       const { glb, warnings } = await convertBlend({ blenderPath, files: withTextures('art/Textures/'), main: 'legacy.blend' })
       const j = glbJson(glb)

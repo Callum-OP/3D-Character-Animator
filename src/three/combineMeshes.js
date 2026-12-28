@@ -29,8 +29,8 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 //     not exported, so they are ignored.
 // ---------------------------------------------------------------------------
 
-const KEEP_ATTRIBUTES = ['position', 'normal', 'uv', 'uv1', 'uv2', 'tangent']
-const ATTRIBUTE_SIZE = { uv: 2, uv1: 2, uv2: 2, tangent: 4 }
+const KEEP_ATTRIBUTES = ['position', 'normal', 'uv', 'uv1', 'uv2', 'tangent', '_shade']
+const ATTRIBUTE_SIZE = { uv: 2, uv1: 2, uv2: 2, tangent: 4, _shade: 1 }
 
 const matrixKey = (m) => Array.from(m.elements, (v) => v.toFixed(6)).join(',')
 const sameMatrix = (a, b) => a.elements.every((v, i) => Math.abs(v - b.elements[i]) < 1e-5)

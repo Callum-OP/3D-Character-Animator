@@ -11,6 +11,9 @@ import {
   isSurfaceAdvancedLighting, applyRegionLooks, hasRegions,
 } from './surfaceMaterials.js'
 import { applyTextureLook } from './textureLook.js'
+import { installDrawnToon, restorePaintedShade, setDrawnShadowLift } from './drawnToon.js'
+import { installLowPoly, installPainted, updateStylised } from './stylisedShading.js'
+import { applyLowPoly, drawnScale } from './lowPoly.js'
 
 // ---------------------------------------------------------------------------
 // Material modes + per-mesh shading overrides
@@ -23,6 +26,10 @@ import { applyTextureLook } from './textureLook.js'
 //   unlit    — MeshBasicMaterial: raw base colour, zero lighting (the default).
 //   toon     — MeshToonMaterial: same colour/map, lit through a procedural
 //              stepped gradient ramp for anime-style shadow banding.
+//   drawn    — the Toon style: one flat shadow colour and one bright edge, like a
+//              2D drawing (see drawnToon.js).
+//   painted  — Hand-Painted: soft tones broken up by brush strokes (see stylisedShading.js).
+//   lowpoly  — Low-Poly: flat facets, drawn with simplified shapes (see lowPoly.js).
 //   standard — the original MeshStandardMaterial(s) as loaded (PBR lighting).
 //
 // On top of the mode, two controls tame harsh shading (e.g. a hard shadow line
@@ -424,6 +431,7 @@ function gradeValue(colorGrading) {
 export function recordOriginalMaterials(model) {
   const originals = new Map()
   for (const mesh of model.meshes) {
+    restorePaintedShade(mesh.geometry)
     normalizeTransparency(mesh.material)
     originals.set(mesh, mesh.material)
     recordMaterialSlots(mesh, mesh.material) // names + swatches for the per-material editor
@@ -448,6 +456,9 @@ export function recordOriginalMaterials(model) {
     originals, // mesh -> Material | Material[]  (never mutated)
     unlit: new Map(), // mesh -> generated MeshBasicMaterial(s)
     toon: new Map(), // mesh -> generated MeshToonMaterial(s)
+    drawn: new Map(), // mesh -> generated MeshToonMaterial(s) carrying the Toon style's hook
+    painted: new Map(), // the same, for Hand-Painted
+    lowpoly: new Map(), // the same, for Low-Poly
     alpha, // material -> as-loaded alpha settings (see above)
   }
 }
@@ -545,8 +556,11 @@ export function syncMeshMaterialFlags(meshes) {
  *
  * @param {object} model  parsed model with .meshes + .materials
  * @param {object} opts
- * @param {'unlit'|'toon'|'soft'|'standard'|'realistic'} opts.mode
+ * @param {'unlit'|'toon'|'soft'|'drawn'|'painted'|'lowpoly'|'standard'|'realistic'} opts.mode
  * @param {number} [opts.toonSteps]  shadow band count (Cartoon mode only)
+ * @param {number} [opts.lowPolyDetail]  Low-Poly mode: 0 (biggest facets) .. 1 (finest)
+ * @param {number} [opts.paintStrength]  Hand-Painted mode: how visible the strokes are, 0..1
+ * @param {number} [opts.paintSize]      Hand-Painted mode: brush size, 1 = normal
  * @param {number} [opts.soften]     global shadow lift, 0..1
  * @param {object} [opts.overrides]  { [mesh.uuid]: { outline?, shading?, color?, solid? } }
  *                                    `color` ('#rrggbb') recolours that mesh: it
@@ -567,7 +581,7 @@ export function syncMeshMaterialFlags(meshes) {
 export function applyMaterials(model, opts) {
   if (!model || !model.materials) return
   const {
-    mode, toonSteps = 3, soften = 0, overrides = {}, rimLight,
+    mode, toonSteps = 3, lowPolyDetail = 0.5, paintStrength = 0.6, paintSize = 1, soften = 0, overrides = {}, rimLight,
     ambientOcclusionStrength, backlightColor, backlightFalloff, colorGrading, shadowStrength,
     transparencyDefault = true, // alpha stays as loaded unless a mesh is switched off (overrides[uuid].alpha === false)
     textureLook = null, // Look > Material (see textureLook.js): changes the surfaces themselves, whatever the lighting
@@ -652,10 +666,23 @@ export function applyMaterials(model, opts) {
     // assigned to it differs. 'soft' shading meshes get a floored (gentler)
     // ramp stacked on top of the global soften amount.
     const floor = shading === 'soft' ? Math.max(soften, SOFT_FLOOR) : soften
-    const toonMat = getOrBuild(store.toon, mesh, original, buildToon)
+    const drawn = mode === 'drawn'
+    const flatTones = drawn || mode === 'lowpoly'
+    const stylised = mode === 'painted' || mode === 'lowpoly'
+    const toonMat = drawn
+      ? getOrBuild(store.drawn, mesh, original, buildDrawn)
+      : stylised
+        ? getOrBuild(store[mode], mesh, original, mode === 'painted' ? buildPainted : buildLowPoly)
+        : getOrBuild(store.toon, mesh, original, buildToon)
     applyAlphaState(toonMat, original, store, alphaOn)
     const arr = Array.isArray(toonMat) ? toonMat : [toonMat]
-    if (mode === 'soft') {
+    if (drawn) {
+      assignGradient(toonMat, 2, 0, false) // only placed lights use the ramp in this style
+      setDrawnShadowLift(toonMat, floor)
+    } else if (stylised) {
+      assignGradient(toonMat, null, 0, true) // only placed lights use the ramp here too
+      updateStylised(toonMat, { lift: floor, strength: paintStrength, size: paintSize, scale: mode === 'painted' ? drawnScale(mesh) : 1 })
+    } else if (mode === 'soft') {
       assignGradient(toonMat, null, floor, true)
     } else {
       assignGradient(toonMat, toonSteps, floor, false)
@@ -664,17 +691,19 @@ export function applyMaterials(model, opts) {
       for (const m of arr) updateRimLight(m, rimLight)
     }
     updateStyleControls(toonMat, {
-      ambientOcclusionStrength,
+      // Both are smooth gradients over the surface, which a flat drawing or a flat facet doesn't have.
+      ambientOcclusionStrength: flatTones ? 0 : ambientOcclusionStrength,
       backlightColor,
-      backlightFalloff,
+      backlightFalloff: flatTones ? 0 : backlightFalloff,
       colorGrading: gradeValue(colorGrading),
       shadowStrength,
     })
-    if (applyColorOverride(toonMat, original, ov, { toon: { soft: mode === 'soft' } })) applyAlphaState(toonMat, original, store, alphaOn)
-    applyTextureLook(toonMat, original, mesh, textureLook, ov && ov.slots, { toon: { soft: mode === 'soft' } })
+    if (applyColorOverride(toonMat, original, ov, { toon: { soft: mode === 'soft' || mode === 'painted' } })) applyAlphaState(toonMat, original, store, alphaOn)
+    applyTextureLook(toonMat, original, mesh, textureLook, ov && ov.slots, { toon: { soft: mode === 'soft' || mode === 'painted' } })
     mesh.material = toonMat
   }
   syncMeshMaterialFlags(model.meshes)
+  applyLowPoly(model.meshes, mode === 'lowpoly' ? lowPolyDetail : null)
 }
 
 // Update only the live rim uniforms when a followed scene light moves. The
@@ -702,12 +731,17 @@ export function restoreOriginalMaterials(model) {
   }
 }
 
-// Dispose the generated material shells (unlit + toon). Does NOT touch textures:
+// Dispose the generated material shells (unlit, toon and the styles built on it). Does NOT touch textures:
 // those are shared with the originals and freed when the originals are disposed.
 export function disposeGeneratedMaterials(model) {
   if (!model || !model.materials) return
   disposeCache(model.materials.unlit)
   disposeCache(model.materials.toon)
+  for (const cache of [model.materials.drawn, model.materials.painted, model.materials.lowpoly]) {
+    disposeCache(cache)
+    cache.clear()
+  }
+  applyLowPoly(model.meshes || [], null)
   model.materials.unlit.clear()
   model.materials.toon.clear()
   if (model.materials.reduced) {
@@ -765,8 +799,8 @@ function resolveOriginal(store, mesh, ov) {
   if (!store.reduced) store.reduced = new Map()
   const mat = Array.isArray(original) ? mats : mats[0]
   store.reduced.set(mesh, { max, src: original, mat, owned, textures })
-  // The unlit / toon shells were built from the old materials.
-  for (const cache of [store.unlit, store.toon]) {
+  // The generated shells were built from the old materials.
+  for (const cache of shellCaches(store)) {
     const made = cache.get(mesh)
     if (made) for (const m of Array.isArray(made) ? made : [made]) m.dispose()
     cache.delete(mesh)
@@ -774,11 +808,13 @@ function resolveOriginal(store, mesh, ov) {
   return mat
 }
 
+const shellCaches = (store) => [store.unlit, store.toon, store.drawn, store.painted, store.lowpoly]
+
 function dropReduced(store, mesh) {
   const have = store.reduced && store.reduced.get(mesh)
   if (!have) return
   store.reduced.delete(mesh)
-  for (const cache of [store.unlit, store.toon]) {
+  for (const cache of shellCaches(store)) {
     const made = cache && cache.get(mesh)
     if (made) for (const m of Array.isArray(made) ? made : [made]) m.dispose()
     if (cache) cache.delete(mesh)
@@ -930,6 +966,10 @@ function buildToon(src) {
   m.needsUpdate = true
   return m
 }
+
+const buildDrawn = (src) => installDrawnToon(buildToon(src), src)
+const buildPainted = (src) => installPainted(buildToon(src), src)
+const buildLowPoly = (src) => installLowPoly(buildToon(src), src)
 
 // Copy the colour/alpha properties common to Basic and Toon materials. Textures
 // (map/alphaMap) are shared by reference, never cloned. Note: skinning is applied

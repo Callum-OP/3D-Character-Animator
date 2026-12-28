@@ -108,11 +108,45 @@ METAL_SHADERS = {'BSDF_GLOSSY', 'BSDF_ANISOTROPIC', 'BSDF_REFLECTION'}
 NOTHING_SHADERS = {'BSDF_TRANSPARENT', 'HOLDOUT'}
 
 
+# A node group (someone's own shader, often a toon one) says what its colour is with one of these inputs.
+GROUP_COLOR_INPUTS = ('base color', 'base colour', 'color', 'colour', 'diffuse', 'diffuse color', 'diffuse colour', 'albedo', 'main color', 'main colour', 'texture')
+
+
+def group_color(node, depth):
+    # The surface colour of a node group: its colour input, else whatever shader is inside it.
+    inputs = {s.name.strip().lower(): s for s in reversed(list(node.inputs)) if s.type == 'RGBA'}
+    for name in GROUP_COLOR_INPUTS:
+        s = inputs.get(name)
+        if s is not None:
+            if s.links:
+                return {'socket': s.links[0].from_socket, 'value': None, 'kind': 'diffuse'}
+            return {'socket': None, 'value': tuple(s.default_value), 'kind': 'diffuse'}
+    if not node.node_tree:
+        return None
+    for n in node.node_tree.nodes:
+        if n.type != 'GROUP_OUTPUT':
+            continue
+        for s in n.inputs:
+            if s.type == 'SHADER' and s.links:
+                got = shader_color(s.links[0].from_node, depth + 1)
+                # a socket inside the group cannot be wired to a node outside it
+                if got and got['socket'] is None:
+                    return got
+    return None
+
+
 def shader_color(node, depth=0):
     # -> {'socket': linked output socket or None, 'value': colour tuple, 'kind': 'diffuse'|'metal'|'emission'} or None
     if node is None or depth > 6:
         return None
     t = node.type
+    if t == 'GROUP':
+        return group_color(node, depth)
+    if t == 'BSDF_PRINCIPLED':
+        inp = node.inputs['Base Color']
+        if inp.links:
+            return {'socket': inp.links[0].from_socket, 'value': None, 'kind': 'diffuse'}
+        return {'socket': None, 'value': tuple(inp.default_value), 'kind': 'diffuse'}
     if t in COLOR_SHADERS or t in METAL_SHADERS or t == 'EMISSION':
         inp = node.inputs.get('Color')
         if inp is None:
@@ -135,12 +169,53 @@ def shader_color(node, depth=0):
     return None
 
 
+def matching_principled(nt, info):
+    # Toon materials are often made by wiring a new shader in beside the old Principled BSDF. If that
+    # is still there with the same colour, it is the better one to use: it has the roughness and so on.
+    # (Same colour only: an untouched default grey one says nothing about the material.)
+    for n in nt.nodes:
+        if n.type != 'BSDF_PRINCIPLED' or n.outputs['BSDF'].links:
+            continue
+        inp = n.inputs['Base Color']
+        if info['socket'] is not None:
+            if inp.links and inp.links[0].from_socket == info['socket']:
+                return n
+        elif not inp.links and all(abs(a - b) < 0.004 for a, b in zip(inp.default_value, info['value'])):
+            return n
+    return None
+
+
+def toon_tones(node, info):
+    # What the app's Toon style should use for this material (read by src/three/drawnToon.js), from a
+    # node group whose inputs are called 'Shadow Tint', 'Light Tint' and so on. None if it isn't one.
+    if node.type != 'GROUP':
+        return {'flat': True} if info['kind'] == 'emission' else None
+    inputs = {s.name.strip().lower().replace('colour', 'color'): s for s in node.inputs}
+
+    def value(name):
+        s = inputs.get(name)
+        if s is None or s.links:
+            return None
+        v = s.default_value
+        return round(float(v), 4) if isinstance(v, (int, float)) else [round(float(x), 4) for x in list(v)[:3]]
+
+    shadow = value('shadow tint')
+    if not isinstance(shadow, list):
+        return None
+    tones = {'shadow': shadow, 'light': value('light tint'), 'shadowSize': value('shadow size'), 'lightSize': value('light size')}
+    if (value('use light color') or 0) > 0.5:
+        tones['lightColor'] = value('light color')
+    return {k: v for k, v in tones.items() if v is not None}
+
+
 def convert_shaders():
     # Blender's glTF exporter only understands the Principled BSDF. Older files — and a lot
     # of Cycles scenes — build materials from Diffuse / Glossy / Emission / Mix nodes, which
     # it exports as plain default white (colour AND texture lost). So give each such
     # material an equivalent Principled BSDF, fed by the same colour or texture.
+    # -> {material name: tones for the app's Toon style}
     converted = 0
+    tones = {}
     for mat in bpy.data.materials:
         if not mat.use_nodes or not mat.node_tree:
             continue
@@ -154,6 +229,14 @@ def convert_shaders():
             continue
         info = shader_color(surface.links[0].from_node)
         if not info:
+            continue
+        tone = toon_tones(surface.links[0].from_node, info)
+        if tone:
+            tones[mat.name] = tone
+        spare = matching_principled(nt, info)
+        if spare:
+            nt.links.new(spare.outputs['BSDF'], surface)
+            converted += 1
             continue
         p = nt.nodes.new('ShaderNodeBsdfPrincipled')
         p.location = (out.location.x - 320, out.location.y)
@@ -183,6 +266,40 @@ def convert_shaders():
         converted += 1
     if converted:
         log('converted', converted, 'materials to Principled BSDF so their colours and textures export')
+    return tones
+
+
+def is_drawn_outline(obj, mod):
+    # The usual way to draw outlines in Blender: a Solidify modifier with flipped normals and a
+    # material that hides back faces.
+    if mod.type != 'SOLIDIFY' or not mod.use_flip_normals or not mod.show_viewport:
+        return False
+    slots = obj.material_slots
+    ink = slots[min(mod.material_offset, len(slots) - 1)].material if len(slots) else None
+    return bool(ink and ink.use_backface_culling and mod.material_offset)
+
+
+def prepare_drawn_style():
+    # Outline shells would be exported as a second, black copy of the model around the first. The app
+    # draws its own outlines (which can be switched on and off), so leave the shells out.
+    # A painted shadow is a point attribute called 'Shade'; glTF only takes names starting with '_'.
+    shells, painted = 0, False
+    for obj in bpy.data.objects:
+        if obj.type != 'MESH':
+            continue
+        for mod in obj.modifiers:
+            if is_drawn_outline(obj, mod):
+                mod.show_viewport = False
+                shells += 1
+        shade = obj.data.attributes.get('Shade')
+        if shade and shade.data_type == 'FLOAT' and shade.domain == 'POINT':
+            shade.name = '_SHADE'
+            painted = True
+        elif '_SHADE' in obj.data.attributes:
+            painted = True
+    if shells:
+        log('left out', shells, 'outline shells (the app draws its own outlines)')
+    return painted
 
 
 # ---- Outfits ----
@@ -313,10 +430,10 @@ def include_outfits(visible):
     return tags
 
 
-def write_tags(glb_path, tags):
+def write_tags(glb_path, tags, tones=None):
     # Put the tags in the .glb as node extras. Not the exporter's own "custom properties" option:
     # that would also bring along every unrelated property in the file.
-    if not tags:
+    if not tags and not tones:
         return
     with open(glb_path, 'rb') as f:
         data = f.read()
@@ -325,6 +442,9 @@ def write_tags(glb_path, tags):
     for node in doc.get('nodes', []):
         if 'mesh' in node and node.get('name') in tags:
             node['extras'] = {**node.get('extras', {}), **tags[node['name']]}
+    for mat in doc.get('materials', []):
+        if mat.get('name') in (tones or {}):
+            mat['extras'] = {**mat.get('extras', {}), 'animareToon': tones[mat['name']]}
     text = json.dumps(doc, separators=(',', ':'), ensure_ascii=False).encode('utf-8')
     text += b' ' * (-len(text) % 4)
     rest = data[20 + size:]
@@ -341,7 +461,8 @@ def export(out_path, search_root):
         addon_utils.enable('io_scene_gltf2', default_set=False, persistent=False)
 
     relink_textures(search_root)
-    convert_shaders()
+    tones = convert_shaders()
+    painted_shade = prepare_drawn_style()
 
     exportable = {'MESH', 'ARMATURE'}
     if not any(o.type in exportable for o in bpy.data.objects):
@@ -378,6 +499,8 @@ def export(out_path, search_root):
         'export_yup': True,
         'export_draco_mesh_compression_enable': False,
     }
+    if painted_shade:
+        wanted['export_attributes'] = True
     # Option names differ a little between Blender versions: pass only what this one knows.
     kwargs = {k: v for k, v in wanted.items() if k in supported}
     skipped = [k for k in wanted if k not in supported]
@@ -386,7 +509,7 @@ def export(out_path, search_root):
     result = op(**kwargs)
     if 'FINISHED' not in result:
         raise RuntimeError('glTF export did not finish: ' + str(result))
-    write_tags(out_path, tags)
+    write_tags(out_path, tags, tones)
     log('exported', out_path)
 
 

@@ -56,8 +56,11 @@ import { resetMesh, resetMeshes } from '../three/meshedit.js'
 export const STYLE_OPTIONS = [
   { value: 'auto', label: 'Match scene' },
   { value: 'unlit', label: 'Flat colour' },
+  { value: 'drawn', label: 'Toon' },
   { value: 'toon', label: 'Cartoon' },
   { value: 'soft', label: 'Soft Anime' },
+  { value: 'painted', label: 'Hand-Painted' },
+  { value: 'lowpoly', label: 'Low-Poly' },
   { value: 'standard', label: 'Studio' },
   { value: 'realistic', label: 'Realistic' },
 ]

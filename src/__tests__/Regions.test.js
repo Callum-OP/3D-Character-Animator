@@ -132,7 +132,7 @@ describe('regions in the materials, every style', () => {
     return { mesh, original, model, regions }
   }
 
-  it.each(['unlit', 'toon', 'soft', 'standard', 'realistic'])('%s: the region look reaches the shader, the original stays pristine', (mode) => {
+  it.each(['unlit', 'drawn', 'toon', 'soft', 'standard', 'realistic'])('%s: the region look reaches the shader, the original stays pristine', (mode) => {
     const { mesh, original, model, regions } = setup()
     applyMaterials(model, { mode, overrides: { [mesh.uuid]: { regions } } })
     const mat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material

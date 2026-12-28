@@ -151,7 +151,36 @@ def b_mix(nt, out):
     mix = nt.nodes.new('ShaderNodeMixShader'); tr = nt.nodes.new('ShaderNodeBsdfTransparent')
     nt.links.new(tr.outputs['BSDF'], mix.inputs[1]); nt.links.new(diffuse(nt, (0.1, 0.6, 0.1, 1)).outputs['BSDF'], mix.inputs[2])
     nt.links.new(mix.outputs['Shader'], out.inputs['Surface'])
+# a drawing-style shader made as a node group, wired in beside the Principled BSDF it replaced
+def toon_group():
+    g = bpy.data.node_groups.new('Drawn Look', 'ShaderNodeTree')
+    for name, kind in (('Shadow Tint', 'NodeSocketColor'), ('Light Tint', 'NodeSocketColor'), ('Shadow Size', 'NodeSocketFloat'), ('Color', 'NodeSocketColor')):
+        g.interface.new_socket(name, in_out='INPUT', socket_type=kind)
+    g.interface.new_socket('Shader', in_out='OUTPUT', socket_type='NodeSocketShader')
+    i = g.nodes.new('NodeGroupInput'); o = g.nodes.new('NodeGroupOutput')
+    e = g.nodes.new('ShaderNodeEmission'); mix = g.nodes.new('ShaderNodeMixRGB')
+    g.links.new(i.outputs['Color'], mix.inputs['Color1']); g.links.new(i.outputs['Shadow Tint'], mix.inputs['Color2'])
+    g.links.new(mix.outputs['Color'], e.inputs['Color']); g.links.new(e.outputs['Emission'], o.inputs['Shader'])
+    return g
+def b_group(spare):
+    def build(nt, out):
+        n = nt.nodes.new('ShaderNodeGroup'); n.node_tree = bpy.data.node_groups.get('Drawn Look') or toon_group()
+        n.inputs['Color'].default_value = (0.3, 0.2, 0.6, 1); n.inputs['Shadow Tint'].default_value = (0.5, 0.4, 0.6, 1)
+        n.inputs['Light Tint'].default_value = (1.5, 1.5, 1.5, 1); n.inputs['Shadow Size'].default_value = 0.1
+        nt.links.new(n.outputs['Shader'], out.inputs['Surface'])
+        if spare:
+            p = nt.nodes.new('ShaderNodeBsdfPrincipled'); p.inputs['Roughness'].default_value = 0.35
+            p.inputs['Base Color'].default_value = (0.3, 0.2, 0.6, 1) if spare == 'same' else (0.8, 0.8, 0.8, 1)
+    return build
+def b_plain_group(nt, out):
+    g = bpy.data.node_groups.new('Anything', 'ShaderNodeTree')
+    g.interface.new_socket('Shader', in_out='OUTPUT', socket_type='NodeSocketShader')
+    o = g.nodes.new('NodeGroupOutput'); d = g.nodes.new('ShaderNodeBsdfDiffuse'); d.inputs['Color'].default_value = (0.7, 0.3, 0.1, 1)
+    g.links.new(d.outputs['BSDF'], o.inputs['Shader'])
+    n = nt.nodes.new('ShaderNodeGroup'); n.node_tree = g
+    nt.links.new(n.outputs['Shader'], out.inputs['Surface'])
 specs = [
+    ('GroupToon', b_group(None)), ('GroupSpare', b_group('same')), ('GroupStale', b_group('default')), ('GroupPlain', b_plain_group),
     ('DiffuseRed', b_diffuse), ('GlossyBlue', b_glossy), ('EmissionOrange', b_emission), ('MixGreen', b_mix),
     ('TexMac', textured('//../../../Unity/Assets/Textures/CHECKER.png')),
     ('TexWin', textured('C:\\Users\\me\\Desktop\\art\\checker.png')),
@@ -160,6 +189,11 @@ for i, (name, build) in enumerate(specs):
     bpy.ops.mesh.primitive_plane_add(size=1, location=(i * 1.5, 0, 0))
     o = bpy.context.active_object; o.name = 'Plane_' + name
     o.data.materials.append(make_mat(name, build))
+# an outline shell (flipped Solidify + a material hiding back faces) and a painted shadow
+ink = bpy.data.materials.new('Outline'); ink.use_backface_culling = True
+o = bpy.data.objects['Plane_GroupToon']; o.data.materials.append(ink)
+m = o.modifiers.new('Outline', 'SOLIDIFY'); m.thickness = 0.01; m.use_flip_normals = True; m.material_offset = 1
+o.data.attributes.new('Shade', 'FLOAT', 'POINT')
 bpy.ops.wm.save_as_mainfile(filepath=OUT + 'legacy.blend', relative_remap=False)
 
 # nothing exportable

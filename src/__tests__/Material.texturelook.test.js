@@ -165,7 +165,7 @@ const look = (id, kind = 'object') => resolveTextureLook(presetLook(id), kind)
 const plainFlat = (kind = 'object') => resolveTextureLook({ ...presetLook('original'), detail: 'flat', bumps: 'flatten' }, kind)
 const uni = (mesh) => mesh.material.userData.texLookUniforms
 
-describe.each(['unlit', 'toon', 'soft', 'standard', 'realistic'])('texture look applied — %s lighting', (mode) => {
+describe.each(['unlit', 'drawn', 'toon', 'soft', 'standard', 'realistic'])('texture look applied — %s lighting', (mode) => {
   it('grades the textures on the mesh\'s own material and leaves the loaded one alone', () => {
     const { model, floor, floorMat } = build()
     applyMaterials(model, { mode, textureLook: look('noir') })
@@ -409,7 +409,7 @@ describe('the presets as asked for', () => {
   })
   it('every preset still works in every lighting mode', () => {
     for (const p of TEXTURE_LOOK_PRESETS.filter((x) => x.id !== 'original')) {
-      for (const mode of ['unlit', 'toon', 'soft', 'standard', 'realistic']) {
+      for (const mode of ['unlit', 'drawn', 'toon', 'soft', 'standard', 'realistic']) {
         const { model, floor } = build()
         applyMaterials(model, { mode, textureLook: look(p.id) })
         expect(uni(floor).tlC.value.w).toBe(1)

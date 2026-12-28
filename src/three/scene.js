@@ -21,6 +21,7 @@ import { audioInShot, encodeShotAudio } from './audioExport.js'
 import { liveAudioStream } from './audioPlayback.js'
 import { computeOutputSize, videoBitrate, pickVideoFormat, normalizeVideoFps, MAX_VIDEO_SIDE } from './exportSize.js'
 import { setDecimatorReadyHandler, isDecimated } from './decimate.js'
+import { installLowPolyRendering } from './lowPoly.js'
 import { bakeLookIntoMaterials, lookExportNotes } from './bakeLook.js'
 import { createShadowRefresh, canReuseShadows, cullSignature, planKeyShadow } from './shadowReuse.js'
 import { trimMemory } from './memoryTrim.js'
@@ -496,6 +497,7 @@ export function initScene(container) {
   renderer.outputColorSpace = THREE.SRGBColorSpace
   renderer.shadowMap.enabled = false // enabled only when real shadows are on
   renderer.shadowMap.type = THREE.PCFShadowMap
+  installLowPolyRendering(renderer) // the Low-Poly style draws simplified shapes (see lowPoly.js)
   container.appendChild(renderer.domElement)
   state.renderer = renderer
 
@@ -4634,6 +4636,9 @@ function collectSettings() {
     mode: s.mode, // Object / Pose / Mesh: a project reopens in the mode it was saved in
     materialMode: s.materialMode,
     toonSteps: s.toonSteps,
+    lowPolyDetail: s.lowPolyDetail,
+    paintStrength: s.paintStrength,
+    paintSize: s.paintSize,
     colorGrading: s.colorGrading,
     materialLook: s.materialLook,
     ambientOcclusionStrength: s.ambientOcclusionStrength,
@@ -5088,7 +5093,7 @@ async function applyProjectDataNow(record) {
   }
   const patch = {}
   for (const k of [
-    'materialMode', 'toonSteps', 'colorGrading', 'materialLook',
+    'materialMode', 'toonSteps', 'lowPolyDetail', 'paintStrength', 'paintSize', 'colorGrading', 'materialLook',
     'ambientOcclusionStrength', 'backlightColor', 'backlightFalloff', 'lightLinks',
     'rimLightColor', 'rimSideOnly',
     'rimSoftEnabled', 'rimSoftIntensity', 'rimSoftWidth',
@@ -5985,6 +5990,9 @@ export function applyModelMaterials() {
   applyAllObjectStyles({
     mode: s.materialMode,
     toonSteps: s.toonSteps,
+    lowPolyDetail: s.lowPolyDetail,
+    paintStrength: s.paintStrength,
+    paintSize: s.paintSize,
     soften,
     colorGrading: s.colorGrading,
     textureLook: resolveTextureLook(s.materialLook, 'object'), // Look > Material, for props & scenery
@@ -6001,6 +6009,9 @@ export function applyModelMaterials() {
   const materialOptions = {
     mode: s.materialMode,
     toonSteps: s.toonSteps,
+    lowPolyDetail: s.lowPolyDetail,
+    paintStrength: s.paintStrength,
+    paintSize: s.paintSize,
     soften,
     colorGrading: s.colorGrading,
     textureLook: resolveTextureLook(s.materialLook, 'character'), // Look > Material, for characters

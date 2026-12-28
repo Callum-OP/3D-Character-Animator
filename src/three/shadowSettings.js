@@ -58,9 +58,13 @@ export const DEFAULT_SHADOW_STYLE = 'realistic'
 // Which shadow style each Look preset (STYLE_PRESETS in MaterialPanel.jsx) uses.
 export const PRESET_SHADOW_STYLE = {
   'Flat Colour': 'cel',
+  'Toon': 'cel',
   'Crisp Cel': 'cel',
   'Soft Anime': 'soft',
   'Hard Anime': 'cel',
+  '2D Anime': 'cel',
+  'Hand-Painted': 'soft',
+  'Low-Poly': 'soft',
   'Painterly': 'dreamy',
   'Realistic': 'realistic',
   'Studio': 'soft',

@@ -41,6 +41,8 @@ export const APP_MATERIAL_KEYS = [
   'recolorUniforms',
   'regionUniforms',
   'toonSurfUniforms',
+  'drawnUniforms',
+  'stylisedUniforms',
 ]
 
 // Remove the app's own keys from one material (or an array of them), in place.

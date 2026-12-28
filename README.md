@@ -10,10 +10,12 @@ mocap retargeting, allows mesh-level edits for accessories and clothing, and add
 - **Character import and viewing** — load rigged `.glb`, `.gltf`, and `.fbx`
   characters, inspect the rig, mesh count, bone count, and animation clips, and
   unload models to free GPU memory when switching assets.
-- **Shading and lighting** — choose **Unlit**, **Toon**, or **Standard** shading,
+- **Shading and lighting** — choose **Flat colour**, **Toon** (a flat 2D-drawing look with
+  one crisp shadow colour and a bright edge), **Cartoon**, **Soft Anime**, **Hand-Painted** (visible brush strokes),
+  **Low-Poly** (big flat facets; the model itself is not changed), **Studio** or **Realistic** shading,
   tune key-light direction/intensity/height, apply a screen-space outline,
   soften toon shading, and override materials per mesh. Lighting presets include
-  Front, Side, Rim, and Top, with optional ground shadowing, different preset styles include flat, anime, cel shaded, realistic and noir.
+  Front, Side, Rim, and Top, with optional ground shadowing, different preset styles include flat, anime, 2D anime, cel shaded, hand-painted, low-poly, realistic and noir.
 - **Pose workflow** — select bones from the viewport or the bone tree, rotate or
   manipulate them with gizmos, save/load/reset poses as JSON, switch gizmo space,
   filter deform bones, and undo edits with a consistent pose history. Hand poses

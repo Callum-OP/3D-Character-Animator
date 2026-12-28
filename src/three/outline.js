@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import { OutlineEffect } from 'three/examples/jsm/effects/OutlineEffect.js'
+import { isInkMaterial } from './drawnToon.js'
 
 // ---------------------------------------------------------------------------
 // Inverted-hull outline
@@ -60,7 +61,7 @@ export function applyOutlineParams(model, width, soften = 0, overrides = {}, col
         thickness: partWidth * (1 - soften),
         color: [ink.r, ink.g, ink.b],
         alpha: opacity,
-        visible,
+        visible: visible && !isInkMaterial(mat), // lines modelled into the file don't get lines of their own
         keepAlive: false,
       }
     }

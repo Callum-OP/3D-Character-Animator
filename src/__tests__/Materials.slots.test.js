@@ -8,7 +8,7 @@ import {
 import { useStore } from '../store.js'
 
 const hex = (c) => '#' + c.getHexString()
-const MODES = ['unlit', 'toon', 'soft', 'standard', 'realistic']
+const MODES = ['unlit', 'drawn', 'toon', 'soft', 'standard', 'realistic']
 
 function build() {
   const jacket = new THREE.MeshStandardMaterial({ name: 'Jacket', color: 0xaa0000, roughness: 0.7 })
@@ -202,7 +202,7 @@ describe('store + pure helpers', () => {
   })
 })
 
-describe.each(['toon', 'soft'])('surface settings simulated in %s style', (mode) => {
+describe.each(['drawn', 'toon', 'soft'])('surface settings simulated in %s style', (mode) => {
   const fakeShader = () => ({
     uniforms: {},
     vertexShader: '#include <common>\n#include <project_vertex>',

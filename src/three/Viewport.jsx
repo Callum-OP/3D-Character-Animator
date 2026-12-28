@@ -411,6 +411,9 @@ function Viewport() {
     setRealisticToneMapping(materialMode === 'realistic', materialMode === 'unlit')
   }, [materialMode])
   const toonSteps = useStore((s) => s.toonSteps)
+  const lowPolyDetail = useStore((s) => s.lowPolyDetail)
+  const paintStrength = useStore((s) => s.paintStrength)
+  const paintSize = useStore((s) => s.paintSize)
   const colorGrading = useStore((s) => s.colorGrading)
   const materialLook = useStore((s) => s.materialLook)
   const ambientOcclusionStrength = useStore((s) => s.ambientOcclusionStrength)
@@ -438,6 +441,9 @@ function Viewport() {
   }, [
     materialMode,
     toonSteps,
+    lowPolyDetail,
+    paintStrength,
+    paintSize,
     colorGrading,
     materialLook,
     ambientOcclusionStrength,

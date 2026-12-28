@@ -27,7 +27,7 @@ function build() {
 }
 
 const hex = (c) => '#' + c.getHexString()
-const MODES = ['unlit', 'toon', 'soft', 'standard']
+const MODES = ['unlit', 'drawn', 'toon', 'soft', 'standard']
 
 describe.each(MODES)('mesh colour override — %s mode', (mode) => {
   it('tints just the recoloured mesh, even when its material is shared with another mesh', () => {

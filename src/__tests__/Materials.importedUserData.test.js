@@ -74,7 +74,7 @@ describe('materials carrying stale app state from an exported file', () => {
   })
 
   it('still works in every other mode with polluted userData', () => {
-    for (const mode of ['unlit', 'toon', 'soft', 'standard']) {
+    for (const mode of ['unlit', 'drawn', 'toon', 'soft', 'standard']) {
       const model = makeModel(exportedUserData())
       recordOriginalMaterials(model)
       expect(() => applyMaterials(model, { ...cinematic, mode })).not.toThrow()

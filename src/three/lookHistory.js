@@ -22,7 +22,7 @@ registerUndoHistory('look', () => stacks)
 
 export const LOOK_HISTORY_KEYS = [
   // Lighting tab
-  'materialMode', 'toonSteps', 'colorGrading', 'ambientOcclusionStrength',
+  'materialMode', 'toonSteps', 'lowPolyDetail', 'paintStrength', 'paintSize', 'colorGrading', 'ambientOcclusionStrength',
   'backlightColor', 'backlightFalloff', 'lightLinks',
   'rimLightColor', 'rimSideOnly', 'rimSoftEnabled', 'rimSoftIntensity', 'rimSoftWidth',
   'rimHardEnabled', 'rimHardIntensity', 'rimHardWidth', 'rimFollowLight', 'rimFollowLightId',

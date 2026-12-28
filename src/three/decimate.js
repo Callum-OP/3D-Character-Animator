@@ -228,6 +228,116 @@ export function decimateGeometry(geometry, ratio, { protectEdges = true } = {}) 
   return out
 }
 
+/**
+ * A shorter triangle list for `geometry`, over its existing vertices (the Low-Poly style draws with it, see
+ * lowPoly.js). Only the shape and the texture layout count here: what is wanted is even, chunky facets.
+ * Returns { index, groups }. Needs the simplifier to be ready.
+ */
+export function simplifiedIndex(geometry, triangles) {
+  if (!ready) throw new Error('decimate: the simplifier is not ready yet')
+  const count = vertexCount(geometry)
+  let index
+  let order = null
+  if (geometry.index) index = Uint32Array.from(geometry.index.array)
+  else ({ index, order } = weld(geometry))
+  const pick = (data, size) => (order ? pickFloats(data, size, order) : data)
+  const positions = pick(floatsOf(geometry.attributes.position, count), 3)
+  const uv = geometry.attributes.uv ? pick(floatsOf(geometry.attributes.uv, count), geometry.attributes.uv.itemSize) : null
+  const uvSize = uv ? geometry.attributes.uv.itemSize : 0
+  const ranges = geometry.groups.length ? geometry.groups : [{ start: 0, count: index.length, materialIndex: 0 }]
+  const ratio = (triangles * 3) / index.length
+  const pieces = ranges.map((range) => {
+    const part = index.slice(range.start, Math.min(index.length, range.start + range.count))
+    if (ratio >= 1) return part
+    // Each separate piece (a strand of hair, a cuff, a button) is simplified by itself and always keeps a few
+    // triangles; taken together, the small pieces would be the first to vanish.
+    const islands = separatePieces(part, positions)
+    const weight = islands.map((piece) => Math.sqrt(piece.length * piecesArea(piece, positions)))
+    const whole = weight.reduce((a, b) => a + b, 0) || 1
+    return islands.flatMap((piece, i) => {
+      const target = Math.max(PIECE_MIN * 3, Math.round((part.length * ratio * weight[i]) / whole / 3) * 3)
+      return piece.length <= target ? [piece] : [simplifyPiece(piece, positions, uv, uvSize, target)]
+    }).reduce(joinLists, { list: [], length: 0 })
+  })
+  const out = new (count > 65535 ? Uint32Array : Uint16Array)(pieces.reduce((n, p) => n + p.length, 0))
+  const groups = []
+  let at = 0
+  pieces.forEach((piece, i) => {
+    if (geometry.groups.length) groups.push({ start: at, count: piece.length, materialIndex: ranges[i].materialIndex })
+    for (const list of piece.list || [piece]) for (const v of list) out[at++] = order ? order[v] : v
+  })
+  return { index: out, groups }
+}
+
+const PIECE_MIN = 16 // triangles
+
+function joinLists(all, list) {
+  all.list.push(list)
+  all.length += list.length
+  return all
+}
+
+function piecesArea(index, p) {
+  let sum = 0
+  for (let i = 0; i < index.length; i += 3) {
+    const a = index[i] * 3
+    const b = index[i + 1] * 3
+    const c = index[i + 2] * 3
+    const ux = p[b] - p[a], uy = p[b + 1] - p[a + 1], uz = p[b + 2] - p[a + 2]
+    const vx = p[c] - p[a], vy = p[c + 1] - p[a + 1], vz = p[c + 2] - p[a + 2]
+    sum += Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx) / 2
+  }
+  return sum
+}
+
+// Split a triangle list into the pieces that are not joined to each other. Vertices in the same place count as
+// joined (they are only doubled for a texture seam or a hard edge).
+function separatePieces(index, positions) {
+  const parent = new Map()
+  const root = (v) => {
+    while (parent.get(v) !== v) {
+      parent.set(v, parent.get(parent.get(v)))
+      v = parent.get(v)
+    }
+    return v
+  }
+  const places = new Map()
+  const place = new Map() // vertex -> the first vertex found in the same spot
+  for (const v of index) {
+    if (place.has(v)) continue
+    const key = positions[v * 3] + ',' + positions[v * 3 + 1] + ',' + positions[v * 3 + 2]
+    if (!places.has(key)) {
+      places.set(key, v)
+      parent.set(v, v)
+    }
+    place.set(v, places.get(key))
+  }
+  for (let i = 0; i < index.length; i += 3) {
+    const a = root(place.get(index[i]))
+    parent.set(root(place.get(index[i + 1])), a)
+    parent.set(root(place.get(index[i + 2])), a)
+  }
+  const pieces = new Map()
+  for (let i = 0; i < index.length; i += 3) {
+    const r = root(place.get(index[i]))
+    if (!pieces.has(r)) pieces.set(r, [])
+    pieces.get(r).push(index[i], index[i + 1], index[i + 2])
+  }
+  return [...pieces.values()]
+}
+
+// Simplify one piece, handing the simplifier only that piece's own vertices.
+function simplifyPiece(piece, positions, uv, uvSize, target) {
+  const verts = [...new Set(piece)]
+  const local = new Map(verts.map((v, i) => [v, i]))
+  const index = Uint32Array.from(piece, (v) => local.get(v))
+  const pos = pickFloats(positions, 3, verts)
+  const [reduced] = uv
+    ? MeshoptSimplifier.simplifyWithAttributes(index, pos, 3, pickFloats(uv, uvSize, verts), uvSize, new Array(uvSize).fill(0.3), null, target, 1, [])
+    : MeshoptSimplifier.simplify(index, pos, 3, target, 1, [])
+  return Array.from(reduced, (i) => verts[i])
+}
+
 function pickFloats(data, size, order) {
   const out = new Float32Array(order.length * size)
   for (let n = 0; n < order.length; n++) for (let c = 0; c < size; c++) out[n * size + c] = data[order[n] * size + c]

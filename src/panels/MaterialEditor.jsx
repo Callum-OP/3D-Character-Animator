@@ -22,9 +22,9 @@ import { recordOverrideEdit } from '../three/materialHistory.js'
 
 const NO_SLOTS = []
 const CLEAR_ALL = Object.fromEntries(['color', 'solid', 'replace', 'preset', ...SURFACE_KEYS].map((k) => [k, null]))
-// Studio / Realistic use real PBR; Toon / Soft anime fake the same settings (see
+// Studio / Realistic use real PBR; Toon / Cartoon / Soft Anime fake the same settings (see
 // surfaceMaterials.js). Only Unlit (and a part set to Flat shading) ignores them.
-const SURFACE_MODES = ['standard', 'realistic', 'toon', 'soft']
+const SURFACE_MODES = ['standard', 'realistic', 'drawn', 'toon', 'soft', 'painted', 'lowpoly']
 
 function Slider({ def, value, isSet, onChange, onReset }) {
   return (
@@ -157,7 +157,7 @@ export default function MaterialEditor({ selectedMeshUuids, primaryUuid, resolve
       {needsStudio && (
         <div style={{ margin: '8px 0', padding: 6, borderRadius: 6, background: 'rgba(255,170,0,0.15)', fontSize: 12 }}>
           Surface changes don't show in Unlit mode (it ignores lighting).{' '}
-          <button className="btn secondary" onClick={() => setMaterialMode('toon')}>Switch to Toon</button>{' '}
+          <button className="btn secondary" onClick={() => setMaterialMode('toon')}>Switch to Cartoon</button>{' '}
           <button className="btn secondary" onClick={() => setMaterialMode('standard')}>Switch to Studio</button>
         </div>
       )}

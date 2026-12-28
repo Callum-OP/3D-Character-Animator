@@ -75,7 +75,7 @@ const STEPS = [
     title: 'Style it',
     body: (
       <>
-        In <b>Look</b>, pick Flat colour, Cartoon, Soft Anime or Realistic (or a ready-made style), add an outline,
+        In <b>Look</b>, pick Flat colour, Toon, Cartoon, Soft Anime, Hand-Painted, Low-Poly or Realistic (or a ready-made style), add an outline,
         tweak the light, and hide parts you don't want.
       </>
     ),

@@ -191,7 +191,7 @@ describe('Manga, Pencil hatching and the coloured comic', () => {
     expect(t.mesh.material.userData.toonSurfUniforms).toBeUndefined() // nothing to highlight
   })
   it('works in every lighting mode, flat colour lighting included (it needs no shine)', () => {
-    for (const mode of ['unlit', 'toon', 'soft', 'standard', 'realistic']) {
+    for (const mode of ['unlit', 'drawn', 'toon', 'soft', 'standard', 'realistic']) {
       expect(uniforms(resolve({ finish: 'hatch' }), mode).tlD.value.w).toBe(1)
     }
   })
