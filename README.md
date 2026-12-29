@@ -16,6 +16,8 @@ mocap retargeting, allows mesh-level edits for accessories and clothing, and add
   tune key-light direction/intensity/height, apply a screen-space outline,
   soften toon shading, and override materials per mesh. Lighting presets include
   Front, Side, Rim, and Top, with optional ground shadowing, different preset styles include flat, anime, 2D anime, cel shaded, hand-painted, low-poly, realistic and noir.
+  The **Material** tab changes the surfaces themselves, with matching Toon, 2D Anime, Hand-Painted (brush strokes) and
+  Low-Poly (low-quality textures) presets.
 - **Pose workflow** — select bones from the viewport or the bone tree, rotate or
   manipulate them with gizmos, save/load/reset poses as JSON, switch gizmo space,
   filter deform bones, and undo edits with a consistent pose history. Hand poses

@@ -14,12 +14,13 @@
 //     actually shows of it, worked out on the CPU, so a texture atlas gives each part its own
 //     colour rather than one muddy mix),
 //   • then grades the colour: black & white, noir contrast, sepia, pastel, vivid / muted, and
-//     snaps it to a few colour bands.
+//     snaps it to a few colour bands,
+//   • and paints brush strokes into it, which stick to the surface.
 // Flattening bump maps and the matte / glossy / metallic finish are plain material properties.
 
 export const TEXTURE_LOOK_DEFAULT = {
   preset: 'original',
-  detail: 'full', // full | smooth | simplified | flat | regions
+  detail: 'full', // full | smooth | simplified | flat | regions | shapes
   colour: 'original', // original | bw | noir | sepia | pastel | vivid | muted | clay | manga
   bands: 0, // 0 = off, else the number of colour steps per channel
   pixels: 0, // 0 = off, else texture cells per unit (chunky = low)
@@ -34,6 +35,8 @@ export const TEXTURE_LOOK_DEFAULT = {
   tint: '#ffffff', // a colour to paint the whole look in (keeps the light and dark of the texture)
   tintAmount: 0, // 0..1
   hatchIntensity: 1, // 0..1  how strong the pencil hatching is (only used when Surface finish is Pencil hatching)
+  strokes: 0, // 0..1  brush strokes painted into the surface colour (0 = none)
+  strokeSize: 1, // 0.3..3  brush size, 1 = normal
   scope: 'all', // all | characters | objects
 }
 
@@ -43,6 +46,7 @@ export const DETAIL_OPTIONS = [
   { value: 'simplified', label: 'Simplified', hint: 'Only the big shapes and colours remain — a detailed wood floor becomes soft brown patches', bias: 5 },
   { value: 'flat', label: 'Flat colour', hint: 'Every textured surface becomes one plain colour, its own average — a wood floor becomes a plain brown floor' },
   { value: 'regions', label: 'Flat — keep shapes', hint: 'Flat colours, but clearly different colours inside a texture stay separate — windows on a wall, figures in a painting. Subtle variation (wood grain, dirt) still flattens away. Adjust with Shape sensitivity.', bias: 1.5 },
+  { value: 'shapes', label: 'Flat — keep small shapes', hint: 'The same, but small patches of a clearly different colour stay too, such as the details of a shirt print. Adjust with Shape sensitivity.', bias: 1 },
 ]
 export const COLOUR_OPTIONS = [
   { value: 'original', label: 'Original colours' },
@@ -71,6 +75,7 @@ export const PIXEL_OPTIONS = [
   { value: 16, label: 'Chunky' },
   { value: 32, label: 'Medium' },
   { value: 64, label: 'Fine' },
+  { value: 128, label: 'Very fine' },
 ]
 export const FINISH_OPTIONS = [
   { value: 'original', label: 'Original' },
@@ -112,6 +117,7 @@ const FINISH_TOON_VALUES = {
 //   Original | Flat colour | Cel Paint | Anime
 //   Toon Smoothed | Pixel | Flat Pixel | Retro
 //   Clay | Manga | Noir Ink | Noir
+//   Toon | 2D Anime | Hand-Painted | Low-Poly   (these go with the Lighting styles of the same name)
 export const TEXTURE_LOOK_PRESETS = [
   { id: 'original', label: 'Original', hint: "The model's own textures and colours, untouched.", config: {} },
   { id: 'flat', label: 'Flat colour', hint: 'Every textured surface becomes one plain colour — a wood floor becomes a plain brown floor.', config: { detail: 'flat', bumps: 'flatten' } },
@@ -125,10 +131,21 @@ export const TEXTURE_LOOK_PRESETS = [
   { id: 'manga', label: 'Manga', hint: 'Anime-style flat shapes in clean black ink on clear white paper, with pencil hatching in the dark areas (contrast +80%, brightness +30%).', config: { detail: 'regions', separation: 0, colour: 'manga', bands: 0, pixels: 0, bumps: 'flatten', finish: 'hatch', contrast: 0.8, brightness: 0.3 } },
   { id: 'noirink', label: 'Noir Ink', hint: 'Black & white pushed to a few hard tones, like a graphic-novel panel.', config: { detail: 'smooth', colour: 'noir', bands: 6 } },
   { id: 'noir', label: 'Noir', hint: 'The textures stay, but the colour is only black, white and grey, with deep contrast.', config: { colour: 'noir' } },
+  { id: 'toon', label: 'Toon', hint: 'Plain flat colours in the model\u2019s own shades, with no shine or bumps. Clear shapes, such as a shirt print, stay. Goes with Toon lighting.', config: { detail: 'shapes', separation: 0.6, bumps: 'flatten', finish: 'matte' } },
+  { id: 'anime2d', label: '2D Anime', hint: 'Fewer, cleaner flat colours, brighter and richer, like cel paint. Goes with 2D Anime lighting.', config: { detail: 'shapes', separation: 0.3, bumps: 'flatten', finish: 'matte', saturation: 0.25, brightness: 0.08 } },
+  { id: 'handpainted', label: 'Hand-Painted', hint: 'Fine texture detail blurred away and brush strokes painted over every surface. Goes with Hand-Painted lighting.', config: { detail: 'smooth', bumps: 'flatten', finish: 'matte', strokes: 0.4, saturation: 0.1 } },
+  { id: 'lowpoly', label: 'Low-Poly', hint: 'Low-quality, blocky textures with no shine or bumps, like an early 3D game. Goes with Low-Poly lighting.', config: { pixels: 128, bumps: 'flatten', finish: 'matte' } },
 ]
 
+// The Material presets that go with a Lighting style (offered next to it in the Lighting tab).
+export const MATCHING_LOOKS = {
+  drawn: ['toon', 'anime2d'],
+  painted: ['handpainted'],
+  lowpoly: ['lowpoly'],
+}
+
 // The controls that make up a look (so a preset is "everything default, plus these").
-const CONTROL_KEYS = ['detail', 'colour', 'bands', 'pixels', 'finish', 'bumps', 'contrast', 'brightness', 'saturation', 'tintAmount']
+const CONTROL_KEYS = ['detail', 'colour', 'bands', 'pixels', 'finish', 'bumps', 'contrast', 'brightness', 'saturation', 'tintAmount', 'strokes']
 
 export function presetLook(id, current = TEXTURE_LOOK_DEFAULT) {
   const preset = TEXTURE_LOOK_PRESETS.find((p) => p.id === id) || TEXTURE_LOOK_PRESETS[0]
@@ -177,6 +194,8 @@ export function normalizeMaterialLook(input) {
     saturation: clampN(src.saturation, -1, 1),
     tint: typeof src.tint === 'string' && HEX.test(src.tint) ? src.tint.toLowerCase() : d.tint,
     tintAmount: clampN(src.tintAmount, 0, 1),
+    strokes: clampN(src.strokes, 0, 1),
+    strokeSize: src.strokeSize === undefined ? d.strokeSize : clampN(src.strokeSize, 0.3, 3),
     hatchIntensity: src.hatchIntensity === undefined ? d.hatchIntensity : clampN(src.hatchIntensity, 0, 1),
   }
 }
@@ -194,10 +213,12 @@ export function resolveTextureLook(look, kind) {
     strength: s,
     bias: (detail.bias || 0) * s,
     flat: detail.value === 'flat' ? s : 0,
-    regions: detail.value === 'regions' ? s : 0, // flat colours that keep clearly different colours apart
+    regions: detail.value === 'regions' || detail.value === 'shapes' ? s : 0, // flat colours that keep clearly different colours apart
     // How far apart two colours must be (display-space RGB distance) to stay separate: from
     // "only very obvious changes" (0.40) down to "even fairly subtle ones" (0.12).
     threshold: 0.4 - 0.28 * Math.max(0, Math.min(1, look.separation ?? 0.5)),
+    // The smallest share of the surface a colour needs to stay a shape of its own.
+    minShare: detail.value === 'shapes' ? 0.002 : 0.02,
     bands: look.bands || 0,
     pixels: look.pixels || 0,
     grey: colour === 'bw' || colour === 'noir' ? 1 : 0,
@@ -212,6 +233,8 @@ export function resolveTextureLook(look, kind) {
     manga: colour === 'manga' ? 1 : 0,
     hatchIntensity: clampN(look.hatchIntensity ?? 1, 0, 1),
     hatch: look.finish === 'hatch' ? 1 : 0, // pencil hatching in the dark areas (Surface finish)
+    strokes: clampN(look.strokes, 0, 1) * s,
+    strokeSize: clampN(look.strokeSize ?? 1, 0.3, 3),
     finish: FINISH_VALUES[look.finish] || null,
     finishToon: FINISH_TOON_VALUES[look.finish] || null,
     flatten: look.bumps === 'flatten',

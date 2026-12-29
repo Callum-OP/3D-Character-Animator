@@ -89,7 +89,7 @@ export default function MaterialLookPanel() {
 
       {select('Apply to', 'scope', SCOPE_OPTIONS)}
       {select('Texture detail', 'detail', DETAIL_OPTIONS, 'Flat colour turns each textured surface into one plain colour — its own average.')}
-      {look.detail === 'regions' && (
+      {(look.detail === 'regions' || look.detail === 'shapes') && (
         <label
           className="slider-row"
           title="How different two colours must be to stay separate. Low: only very obvious changes survive (a window on a wall). High: subtler ones do too."
@@ -184,6 +184,50 @@ export default function MaterialLookPanel() {
             toInput={(v) => Math.round(v * 100)}
             fromInput={(v) => v / 100}
             label="Hatching intensity"
+          />
+        </label>
+      )}
+      <label className="slider-row" title="Paint brush strokes into the surface colours. They stick to the surface, so they move with the character. Works with any lighting.">
+        <span className="slider-label">Brush strokes</span>
+        <input
+          type="range"
+          aria-label="Brush strokes"
+          min={0}
+          max={1}
+          step={0.05}
+          value={look.strokes ?? 0}
+          onChange={(e) => setLook({ strokes: Number(e.target.value) })}
+        />
+        <EditableValue
+          value={look.strokes ?? 0}
+          min={0}
+          max={1}
+          onChange={(v) => setLook({ strokes: v })}
+          format={(v) => Math.round(v * 100) + '%'}
+          toInput={(v) => Math.round(v * 100)}
+          fromInput={(v) => v / 100}
+          label="Brush strokes"
+        />
+      </label>
+      {look.strokes > 0 && (
+        <label className="slider-row" title="1 is normal; smaller is finer brushwork">
+          <span className="slider-label">Brush size</span>
+          <input
+            type="range"
+            aria-label="Brush size"
+            min={0.3}
+            max={3}
+            step={0.1}
+            value={look.strokeSize ?? 1}
+            onChange={(e) => setLook({ strokeSize: Number(e.target.value) })}
+          />
+          <EditableValue
+            value={look.strokeSize ?? 1}
+            min={0.3}
+            max={3}
+            onChange={(v) => setLook({ strokeSize: v })}
+            format={(v) => v.toFixed(1)}
+            label="Brush size"
           />
         </label>
       )}

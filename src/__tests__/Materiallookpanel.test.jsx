@@ -98,13 +98,14 @@ describe('the dropdowns stay uncluttered', () => {
     expect(field('Colours').getAttribute('title')).toMatch(/Clean ink on blank paper/)
   })
 
-  it('the presets are laid out in three rows of four', () => {
+  it('the presets are laid out in four rows of four', () => {
     render(<MaterialLookPanel />)
     const names = screen.getAllByRole('button').map((b) => b.textContent).filter((t) => TEXTURE_LOOK_PRESETS.some((p) => p.label === t))
     expect(names).toEqual([
       'Original', 'Flat colour', 'Cel Paint', 'Anime',
       'Toon Smoothed', 'Pixel', 'Flat Pixel', 'Retro',
       'Clay', 'Manga', 'Noir Ink', 'Noir',
+      'Toon', '2D Anime', 'Hand-Painted', 'Low-Poly',
     ])
     for (const gone of ['Simplified', 'Smoothed', 'Vivid']) expect(screen.queryByRole('button', { name: gone })).toBeNull()
   })

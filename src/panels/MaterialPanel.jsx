@@ -1,5 +1,6 @@
 import { partDisplayName } from '../three/partNames.js'
 import { useStore } from '../store.js'
+import { MATCHING_LOOKS, TEXTURE_LOOK_PRESETS } from '../three/textureLookOptions.js'
 import EditableValue from './EditableValue.jsx'
 import { setMeshVisibleByUuid } from '../three/scene.js'
 import { recordOverrideEdit } from '../three/materialHistory.js'
@@ -388,6 +389,8 @@ export default function MaterialPanel() {
   const followedLightName = sceneLights.find((lt) => lt.id === rimFollowLightId)?.name
 
   const setMaterialMode = useStore((s) => s.setMaterialMode)
+  const materialLookPreset = useStore((s) => s.materialLook.preset)
+  const applyMaterialLookPreset = useStore((s) => s.applyMaterialLookPreset)
   const setToonSteps = useStore((s) => s.setToonSteps)
   const setLowPolyDetail = useStore((s) => s.setLowPolyDetail)
   const setPaintStrength = useStore((s) => s.setPaintStrength)
@@ -472,6 +475,30 @@ export default function MaterialPanel() {
           </label>
         ))}
       </div>
+
+      {MATCHING_LOOKS[materialMode] && (
+        <div className="field">
+          <label className="field-label">Matching material</label>
+          <div className="preset-row" style={{ flexWrap: 'wrap' }}>
+            {MATCHING_LOOKS[materialMode].map((id) => {
+              const look = TEXTURE_LOOK_PRESETS.find((p) => p.id === id)
+              const on = materialLookPreset === id
+              return (
+                <button
+                  key={id}
+                  className={'preset-btn' + (on ? ' active' : '')}
+                  title={look.hint}
+                  aria-pressed={on}
+                  onClick={() => applyMaterialLookPreset(on ? 'original' : id)}
+                >
+                  {look.label} material
+                </button>
+              )
+            })}
+          </div>
+          <div className="radio-hint">Also simplifies the surfaces to suit this style. Click again to undo; adjust it in the Material tab.</div>
+        </div>
+      )}
 
       {materialMode === 'toon' && (
         <div className="field">

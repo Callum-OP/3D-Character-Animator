@@ -21,7 +21,7 @@ const LOWPOLY_KEY = 'charanim-lowpoly-v1'
 const PAINTED_KEY = 'charanim-painted-v1'
 
 // World size of one repeat of the stroke tile at stroke size 1. Characters are about 1.7 tall.
-const TILE_WORLD = 0.55
+export const TILE_WORLD = 0.55
 
 const CAST = `
 	// A shadow cast by something else becomes the style's own shadow tone, not a second darkening.
@@ -103,7 +103,7 @@ const PAINTED_MAIN = `
 `
 
 let strokeTexture = null
-function getStrokeTexture() {
+export function getStrokeTexture() {
   if (strokeTexture) return strokeTexture
   const t = new THREE.DataTexture(makeStrokeTile(), STROKE_TILE_SIZE, STROKE_TILE_SIZE, THREE.RGBAFormat)
   t.wrapS = t.wrapT = THREE.RepeatWrapping

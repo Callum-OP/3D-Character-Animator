@@ -15,7 +15,8 @@ import { hasSurface } from './surfaceMaterials.js'
 //   • Smoothed / Simplified (the texture is stored smaller and blurrier) and Pixel (a chunky low-resolution
 //     texture with hard edges),
 //   • Flatten bumps (normal / bump maps removed) and the matte / satin / glossy / metallic finish.
-// What cannot be baked is drawn from the LIT colour on screen: Manga ink and Pencil hatching. (They are
+// What cannot be baked is drawn from the LIT colour on screen: Manga ink and Pencil hatching;
+// nor can Brush strokes, which are laid over the shape rather than the texture. (They are
 // reported so it is never a silent surprise.) The Lighting styles (toon, outlines) are not part of a model either.
 //
 // The model's own materials and textures are never touched: baked materials are copies on the export copy.
@@ -29,6 +30,7 @@ export function lookExportNotes(look) {
   const notes = []
   if (look && look.colour === 'manga') notes.push('Manga ink')
   if (look && look.finish === 'hatch') notes.push('pencil hatching')
+  if (look && look.strokes > 0) notes.push('brush strokes')
   return notes
 }
 
@@ -223,7 +225,7 @@ function bakeOne(material, { mesh, slot, source, slotLook, look, cache }) {
       }
     }
     if (look.regions > 0) {
-      const palette = getPalette(mesh, slot, source, look.threshold)
+      const palette = getPalette(mesh, slot, source, look.threshold, look.minShare)
       if (palette && palette.length) plan.palette = palette.slice(0, 8)
     }
   }

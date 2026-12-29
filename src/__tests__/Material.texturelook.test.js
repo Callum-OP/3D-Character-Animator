@@ -23,7 +23,7 @@ describe('texture look: controls and presets', () => {
       ids.add(p.id)
       for (const [k, v] of Object.entries(p.config)) {
         if (k === 'strength') expect(v).toBeGreaterThan(0)
-        else if (['separation', 'contrast', 'brightness', 'saturation'].includes(k)) expect(Math.abs(v)).toBeLessThanOrEqual(1)
+        else if (['separation', 'contrast', 'brightness', 'saturation', 'strokes'].includes(k)) expect(Math.abs(v)).toBeLessThanOrEqual(1)
         else if (k === 'separation') expect(v).toBeGreaterThanOrEqual(0)
         else expect(allowed[k].map((o) => o.value)).toContain(v)
       }
@@ -351,12 +351,13 @@ describe('the material editor keeps priority', () => {
 
 describe('the presets as asked for', () => {
   const ids = TEXTURE_LOOK_PRESETS.map((p) => p.id)
-  it('lays out three rows of four', () => {
+  it('lays out four rows of four', () => {
     expect(ids.slice(0, 4)).toEqual(['original', 'flat', 'cel', 'anime']) // flat | cel | anime, left to right
     expect(ids.slice(4, 8)).toEqual(['toonsmooth', 'pixel', 'flatpixel', 'retro']) // Toon Smoothed left of the three pixel ones
     expect(ids.slice(8, 12)).toEqual(['clay', 'manga', 'noirink', 'noir']) // Clay left of Manga, both noir last
-    expect(ids).toHaveLength(12)
-    expect(new Set(ids).size).toBe(12)
+    expect(ids.slice(12, 16)).toEqual(['toon', 'anime2d', 'handpainted', 'lowpoly'])
+    expect(ids).toHaveLength(16)
+    expect(new Set(ids).size).toBe(16)
   })
   it('Sepia and Pastel presets are gone; Pixel (chunky) and Manga replace them', () => {
     expect(ids).not.toContain('sepia')

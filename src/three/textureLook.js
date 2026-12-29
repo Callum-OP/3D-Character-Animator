@@ -1,5 +1,7 @@
 import * as THREE from 'three'
 import { hasSurface, isStyledCopy, applyToonSurface } from './surfaceMaterials.js'
+import { getStrokeTexture, TILE_WORLD } from './stylisedShading.js'
+import { drawnScale } from './lowPoly.js'
 
 export * from './textureLookOptions.js'
 
@@ -16,7 +18,8 @@ export * from './textureLookOptions.js'
 //     actually shows of it, worked out on the CPU, so a texture atlas gives each part its own
 //     colour rather than one muddy mix),
 //   • then grades the colour: black & white, noir contrast, sepia, pastel, vivid / muted, and
-//     snaps it to a few colour bands.
+//     snaps it to a few colour bands,
+//   • and paints brush strokes into it, which stick to the surface.
 // Flattening bump maps and the matte / glossy / metallic finish are plain material properties.
 
 // ---------------------------------------------------------------------------
@@ -72,6 +75,7 @@ vec3 tlInk( vec3 lit, float manga, float hatch ) {
   return lit * ( 1.0 - darkness );
 }
 `
+const GRADE = '  if ( tlC.w > 0.5 ) diffuseColor.rgb = mix( diffuseColor.rgb, tlGrade( diffuseColor.rgb ), tlC.y );\n'
 const MAP_FRAGMENT = `
 #ifdef USE_MAP
   vec2 tlUv = vMapUv;
@@ -104,13 +108,51 @@ const MAP_FRAGMENT = `
 #endif
 `
 
+// Brush strokes: the same stroke picture as Hand-Painted lighting (stylisedShading.js), laid over the shape
+// as modelled, so the strokes move with the surface and need no UVs. It takes a texture slot, which a
+// richly textured PBR material may be short of, so it is compiled in only while strokes are switched on.
+const STROKE_VERTEX_PARS = `
+varying vec3 vTlPos;
+varying vec3 vTlNormal;
+uniform vec2 tlStroke;
+`
+const STROKE_VERTEX_MAIN = `
+vTlPos = position * tlStroke.y;
+vTlNormal = normal;
+`
+const STROKE_PARS = `
+varying vec3 vTlPos;
+varying vec3 vTlNormal;
+uniform vec2 tlStroke; // strength, tiles per model unit
+uniform sampler2D tlStrokeMap;
+vec3 tlDab = vec3( 0.0 ); // this stroke: how light, how warm, its bristle marks (each -0.5 .. 0.5)
+vec3 tlStrokeSample() {
+  vec3 w = pow( abs( vTlNormal ) + 0.0001, vec3( 6.0 ) );
+  w /= w.x + w.y + w.z;
+  return texture2D( tlStrokeMap, vTlPos.zy ).rgb * w.x + texture2D( tlStrokeMap, vTlPos.xz ).rgb * w.y + texture2D( tlStrokeMap, vTlPos.xy ).rgb * w.z - 0.5;
+}
+`
+// The texture's own edges are dabbed too: each stroke looks it up a little to one side.
+const STROKE_MAP_FRAGMENT = `
+tlDab = tlStrokeSample() * tlStroke.x;
+#ifdef USE_MAP
+  vec2 tlDabUv = vMapUv + tlDab.xy * 0.008;
+`
+const STROKE_COLOUR = `
+  {
+    diffuseColor.rgb *= max( 1.0 + tlDab.x * 0.55 + tlDab.z * 0.4, 0.0 );
+    diffuseColor.rgb *= 1.0 + tlDab.y * vec3( 0.22, 0.0, -0.22 );
+    diffuseColor.rgb += max( tlDab.x + tlDab.z, 0.0 ) * 0.015; // so strokes still read on black
+  }
+`
+
 function hasHook(mat) {
   return typeof mat.customProgramCacheKey === 'function' && String(mat.customProgramCacheKey()).includes(KEY)
 }
 
 function ensureUniforms(mat) {
   const u = mat.userData
-  if (hasHook(mat) && u.texLookUniforms && u.texLookUniforms.tlE && u.texLookUniforms.tlA.value.isVector4) return u.texLookUniforms
+  if (hasHook(mat) && u.texLookUniforms && u.texLookUniforms.tlStroke && u.texLookUniforms.tlStroke.value.isVector2 && u.texLookUniforms.tlA.value.isVector4) return u.texLookUniforms
   // A clone keeps userData but not the hook, so (re)build both together.
   const uniforms = {
     tlA: { value: new THREE.Vector4(0, 0, 0, 1) },
@@ -121,11 +163,14 @@ function ensureUniforms(mat) {
     tlTint: { value: new THREE.Vector3(1, 1, 1) },
     tlPal: { value: Array.from({ length: 8 }, () => new THREE.Vector3()) },
     tlFlat: { value: new THREE.Color(1, 1, 1) },
+    tlStroke: { value: new THREE.Vector2(0, 1) },
+    tlStrokeMap: { value: null },
   }
   u.texLookUniforms = uniforms
   const prevCompile = mat.onBeforeCompile
   const prevKey = mat.customProgramCacheKey
-  mat.customProgramCacheKey = () => String(prevKey.call(mat)) + '|' + KEY
+  const strokesOn = () => uniforms.tlStrokeMap.value !== null
+  mat.customProgramCacheKey = () => String(prevKey.call(mat)) + '|' + KEY + (strokesOn() ? '-strokes' : '')
   mat.onBeforeCompile = (shader, renderer) => {
     prevCompile.call(mat, shader, renderer)
     Object.assign(shader.uniforms, uniforms)
@@ -133,9 +178,18 @@ function ensureUniforms(mat) {
       .replace('#include <common>', '#include <common>\n' + GLSL)
       .replace('#include <map_fragment>', MAP_FRAGMENT)
       // after colour_fragment, so Colour replace / region looks (which work there) see the raw colours first
-      .replace('#include <alphamap_fragment>', '#include <alphamap_fragment>\n  if ( tlC.w > 0.5 ) diffuseColor.rgb = mix( diffuseColor.rgb, tlGrade( diffuseColor.rgb ), tlC.y );')
+      .replace('#include <alphamap_fragment>', '#include <alphamap_fragment>\n' + GRADE)
       // manga / pencil hatching work on the finished, lit colour
       .replace('#include <tonemapping_fragment>', 'if ( tlC.w > 0.5 && ( tlD.x > 0.5 || tlD.w > 0.5 ) ) gl_FragColor.rgb = mix( gl_FragColor.rgb, tlInk( gl_FragColor.rgb, tlD.x, tlD.w ), tlC.y );\n  #include <tonemapping_fragment>')
+    if (strokesOn()) {
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', '#include <common>\n' + STROKE_VERTEX_PARS)
+        .replace('#include <project_vertex>', '#include <project_vertex>\n' + STROKE_VERTEX_MAIN)
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', '#include <common>\n' + STROKE_PARS)
+        .replace(MAP_FRAGMENT, MAP_FRAGMENT.replaceAll('vMapUv', 'tlDabUv').replace('#ifdef USE_MAP', STROKE_MAP_FRAGMENT))
+        .replace(GRADE, GRADE + STROKE_COLOUR)
+    }
   }
   mat.needsUpdate = true
   return uniforms
@@ -420,18 +474,18 @@ export function getFlatColor(mesh, slot, source) {
 const paletteCache = new WeakMap() // mesh -> Map(slot -> { map, version, geometry, threshold, palette })
 // The clearly different colours of what one material slot of a mesh shows of its texture (display-space
 // [r, g, b] list), or null if they can't be worked out.
-export function getPalette(mesh, slot, source, threshold) {
+export function getPalette(mesh, slot, source, threshold, minShare = 0.02) {
   const texture = source && source.map
   if (!texture || !mesh || !mesh.geometry) return null
   let perMesh = paletteCache.get(mesh)
   if (!perMesh) paletteCache.set(mesh, (perMesh = new Map()))
-  const key = Math.round(threshold * 100)
+  const key = Math.round(threshold * 100) + ':' + minShare
   const have = perMesh.get(slot)
   if (have && have.map === texture && have.version === texture.version && have.geometry === mesh.geometry && have.key === key) return have.palette
   const pixels = readTexturePixels(texture)
   const multi = Array.isArray(mesh.material) || mesh.geometry.groups.length > 1
   const samples = pixels ? sampleTextureColours(mesh.geometry, slot, texture, pixels, multi) : null
-  const palette = samples ? extractPalette(samples, { threshold }) : null
+  const palette = samples ? extractPalette(samples, { threshold, minShare }) : null
   perMesh.set(slot, { map: texture, version: texture.version, geometry: mesh.geometry, key, palette })
   return palette
 }
@@ -462,6 +516,16 @@ function restoreFinish(target, source, slotLook) {
   }
 }
 
+// Brush strokes on or off. Only the switch itself recompiles; strength and size are live.
+function setStrokes(target, mesh, uni, strength, size) {
+  const map = strength > 0 ? getStrokeTexture() : null
+  if (uni.tlStrokeMap.value !== map) {
+    uni.tlStrokeMap.value = map
+    target.needsUpdate = true
+  }
+  if (map) uni.tlStroke.value.set(strength, drawnScale(mesh) / (TILE_WORLD * size))
+}
+
 function neutralise(target, source, slotLook) {
   const uni = target.userData && target.userData.texLookUniforms
   if (uni && hasHook(target)) {
@@ -470,6 +534,7 @@ function neutralise(target, source, slotLook) {
     uni.tlC.value.set(1, 1, 0, 0)
     uni.tlD.value.set(0, 0, 0, 0)
     uni.tlE.value.set(0, 0, 0, 0)
+    setStrokes(target, null, uni, 0, 1)
   }
   restoreRelief(target, source, slotLook)
   restoreFinish(target, source, slotLook)
@@ -505,11 +570,12 @@ export function applyTextureLook(targets, sources, mesh, look, slotLooks = null,
     uni.tlB.value.set(look.grey, look.sepia, look.pastel, flat)
     uni.tlC.value.set(look.saturation, look.strength, look.clay, 1)
     uni.tlE.value.set(look.brightness, look.tintAmount, look.hatchIntensity ?? 1, 0)
+    setStrokes(target, mesh, uni, look.strokes || 0, look.strokeSize || 1)
     uni.tlTint.value.set(look.tint[0], look.tint[1], look.tint[2])
     // keep shapes: the clearly different colours of the texture, as a small palette
     let paletteSize = 0
     if (look.regions > 0 && target.map) {
-      const palette = getPalette(mesh, i, source, look.threshold)
+      const palette = getPalette(mesh, i, source, look.threshold, look.minShare)
       if (palette && palette.length) {
         palette.slice(0, 8).forEach((c, k) => uni.tlPal.value[k].set(c[0], c[1], c[2]))
         paletteSize = Math.min(8, palette.length)
