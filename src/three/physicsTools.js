@@ -3,11 +3,11 @@ import { useStore } from '../store.js'
 import { getObjectRootById, getObjectMeshesById, setObjectTransform } from './objects.js'
 import {
   addObjectFile, addParticleEffect, applyModelMaterials, getCharacterModels, getGroundY, getPartExportLook, getSceneMoment, refreshSoftCloth, getViewportCameraData,
-  recordObjectsAdded, removeObjectById, setObjectDebrisById, setObjectStyleById,
+  recordObjectsAdded, removeObjectById, removeObjectsTogether, setObjectDebrisById, setObjectStyleById,
 } from './scene.js'
 import { recordDiscreteKeyframeEdit } from './keyframeHistory.js'
 import { pauseAll, playAll, scrubAll } from './globalTransport.js'
-import { isBlastHidden } from './debris.js'
+import { isBlastHidden, piecesOf } from './debris.js'
 import { makeBody, seededRandom, simulateRigidBodies, thinKeys } from './rigidBodies.js'
 import { chunkGeometries, collectSoup, flatTriangles, fractureSoup } from './fracture.js'
 import { sliceSoup } from './slicing.js'
@@ -179,7 +179,7 @@ function takeApart(id, { own = false, limp = false } = {}) {
   pauseAll()
   const time = getSceneMoment()
   const root = getObjectRootById(item.id)
-  if (isBlastHidden(root)) return { error: 'It is already in pieces at this point. Move the playhead to before that.' }
+  if (isBlastHidden(root)) return { error: 'It is already in pieces at this point. Move the playhead to before that, or put it back together first.' }
   root.updateWorldMatrix(true, true)
   const body = limp && item.isCharacter && getCharacterModels().find((c) => c.id === item.id)?.model
   const model = body?.bones?.length > 1 ? body : null
@@ -247,6 +247,18 @@ async function addBuilt(item, name, foot, build) {
   return meta
 }
 
+// Make a broken item whole again: its pieces go, with the fire of the blast. One undo step. Returns whether there were any.
+export function putTogether(id, by = null) {
+  const { sceneObjects } = useStore.getState()
+  const pieces = piecesOf(sceneObjects, id, by)
+  if (!pieces.length) return false
+  const broken = [sceneObjects.find((o) => o.id === id), ...pieces]
+  const fires = sceneObjects.filter((o) => o.particles?.preset === 'explosion' && o.particles.quiet &&
+    pieces.some((p) => Math.abs(p.debris.start - o.particles.start) < 1e-3) && broken.some((b) => o.name === `${b.name} explosion`))
+  removeObjectsTogether([...pieces, ...fires].map((o) => o.id))
+  return true
+}
+
 const selectionNow = () => (({ selectedObjectId, selectedObjectIds, selectedBoneName, selectedBoneNames, selectedMeshUuid, mode }) =>
   ({ selectedObjectId, selectedObjectIds, selectedBoneName, selectedBoneNames, selectedMeshUuid, mode }))(useStore.getState())
 
@@ -267,7 +279,7 @@ function blast(bodies, { box, size, reach }, power, scale, random) {
 
 // Let the bodies go, and put the result in the scene: the pieces take the item's place from this moment on.
 //   limp   from limpBodies(): the pieces' bodies are jointed, and `bodies` is all of them
-async function setLoose({ item, time, soup, chains }, { name, chunks, bodies, seams, limp = null, effects, seed }) {
+async function setLoose({ item, time, soup, chains }, { name, chunks, bodies, seams, limp = null, effects, seed, by }) {
   const shape = measure(soup)
   const mine = new Set([getObjectRootById(item.id)])
   const world = trianglesOf(visibleParts().filter((p) => !isUnder(p.mesh, mine)).map((p) => p.mesh))
@@ -292,7 +304,7 @@ async function setLoose({ item, time, soup, chains }, { name, chunks, bodies, se
   }
   const tidy = (v) => Math.round(v * 1e4) / 1e4
   setObjectDebrisById(meta.id, {
-    start: time, fps: run.fps, end,
+    start: time, fps: run.fps, end, by,
     tracks: soft ? soft.tracks.map(({ p, q }) => ({ p: p.map(tidy), q: q.map(tidy) })) : run.tracks.map(({ p, q }, i) => {
       const back = new THREE.Quaternion(...bodies[i].quaternion).invert() // a body's box may have started turned; its piece did not
       const turns = []
@@ -351,7 +363,7 @@ export async function explodeItem(id, { pieces = 20, strength = 5, effects = tru
   try {
     const limp = got.model && limpBodies(soup, chunks, got.model, got.chains, { random })
     if (limp) setInMotion(limp, bodies, shape, worldScale())
-    meta = await setLoose(got, { name: `${item.name} pieces`, chunks, bodies: limp ? limp.bodies : bodies, limp, effects, seed })
+    meta = await setLoose(got, { name: `${item.name} pieces`, chunks, bodies: limp ? limp.bodies : bodies, limp, effects, seed, by: 'explode' })
   } catch (err) {
     return { ok: false, message: `Could not break it up: ${err?.message || err}` }
   }
@@ -469,7 +481,7 @@ export async function sliceItem(id, slices, { mode = 'fall', push = 0.35, streng
       const cutAt = (piece, tag) => [...limp.groups[piece].own.values()].filter((b) => limp.bodies[b].tags.has(tag))
       seams = seams.flatMap(({ a, b, k, n, at }) => cutAt(a, `${k}+`).flatMap((x) => cutAt(b, `${k}-`).map((y) => ({ a: x, b: y, n, at }))))
     }
-    meta = await setLoose(got, { name: `${item.name} slices`, chunks, bodies: limp ? limp.bodies : bodies, seams, limp, effects: boom && effects, seed })
+    meta = await setLoose(got, { name: `${item.name} slices`, chunks, bodies: limp ? limp.bodies : bodies, seams, limp, effects: boom && effects, seed, by: 'slice' })
   } catch (err) {
     return { ok: false, message: `Could not slice it: ${err?.message || err}` }
   }

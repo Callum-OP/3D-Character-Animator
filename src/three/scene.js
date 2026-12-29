@@ -2805,6 +2805,23 @@ export function recordObjectsAdded(ids, { instead = null } = {}) {
   })
 }
 
+// Take several objects out of the scene as one undo step.
+export function removeObjectsTogether(ids) {
+  const batches = ids.map((id) => pushPresenceBatch('delete', id)).filter((b) => removePresence(b))
+  if (!batches.length) return
+  pushUndoBatch('object', {
+    entries: [],
+    kind: 'delete',
+    run(direction) {
+      if (direction === 'undo') for (const b of [...batches].reverse()) restorePresence(b)
+      else for (const b of batches) removePresence(b)
+      requestRender()
+    },
+    discard() { batches.forEach((b) => b.discard()) },
+  })
+  requestRender()
+}
+
 // What a part really looks like, for writing it into a file: its materials with every edit, and its geometry when
 // painted regions have to be split off. { material, geometry? }
 export function getPartExportLook(mesh) {

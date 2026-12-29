@@ -3865,7 +3865,8 @@ body {
 .autorig-item:hover { background: rgba(127, 127, 127, 0.15); }
 .autorig-item.active { background: color-mix(in srgb, var(--accent) 22%, transparent); }
 .autorig-dot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
-.autorig-check { display: flex; align-items: center; gap: 6px; font-size: calc(13px * var(--ui-text, 1)); }
+.autorig-check { display: flex; align-items: center; gap: 6px; font-size: calc(13px * var(--ui-text, 1)); min-width: 0; max-width: 100%; }
+.autorig-check select { flex: 0 1 auto; min-width: 0; max-width: 100%; text-overflow: ellipsis; } /* a long option must not widen the column */
 .autorig-note { font-size: calc(13px * var(--ui-text, 1)); opacity: 0.85; }
 .autorig-problems, .autorig-error, .autorig-done { white-space: pre-wrap; font: inherit; font-size: calc(13px * var(--ui-text, 1)); margin: 8px 0 0; padding: 8px 10px; border-radius: 6px; }
 .autorig-problems { background: rgba(255, 159, 28, 0.16); }

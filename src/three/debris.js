@@ -5,7 +5,7 @@ import * as THREE from 'three'
 //
 // An exploded thing leaves ONE new scene object: a model whose parts are the chunks (nodes named chunk_0, chunk_1...),
 // with `debris` saying when it goes off, how every chunk flies (baked, see rigidBodies.js) and what it replaces:
-//   { start, fps, tracks: [{ p, q }], hides: { objects: [animationKey], characters: [id] }, end }
+//   { start, fps, tracks: [{ p, q }], hides: { objects: [animationKey], characters: [id] }, end, by: 'slice' | 'explode' }
 // Nothing is deleted or keyed: before `start` the original shows, after it the chunks do. Take the object away (or undo)
 // and the original is simply whole again.
 //
@@ -26,6 +26,7 @@ export function normalizeDebris(raw) {
     start, fps, tracks: raw.tracks,
     hides: { objects: [...(raw.hides?.objects || [])], characters: [...(raw.hides?.characters || [])] },
     end: Math.max(Number(raw.end) || 0, start + frames / fps),
+    ...(raw.by === 'slice' || raw.by === 'explode' ? { by: raw.by } : {}), // unknown in older projects
   }
 }
 
@@ -33,6 +34,24 @@ export function normalizeDebris(raw) {
 export function remapDebris(debris, characterIds, objectKeys) {
   const map = (list, table) => list.map((id) => table.get(id)).filter((id) => id != null)
   return { ...debris, hides: { objects: map(debris.hides.objects, objectKeys), characters: map(debris.hides.characters, characterIds) } }
+}
+
+// The pieces an item was broken into, and the pieces those were broken into in turn.
+//   by   only what a 'slice' or an 'explode' made (pieces from older projects do not say, and count as either)
+export function piecesOf(sceneObjects, id, by = null) {
+  const found = []
+  const look = (item, kind) => {
+    for (const o of sceneObjects) {
+      if (!o.debris || found.includes(o) || (kind && o.debris.by && o.debris.by !== kind)) continue
+      const { objects, characters } = o.debris.hides
+      if (!(item.isCharacter ? characters.includes(item.id) : objects.includes(item.animationKey))) continue
+      found.push(o)
+      look(o, null)
+    }
+  }
+  const item = sceneObjects.find((o) => o.id === id)
+  if (item) look(item, by)
+  return found
 }
 
 // Gone off? At exactly `start` the original is still whole.

@@ -1,17 +1,18 @@
 import { describe, it, expect, beforeEach } from 'vitest'
-import { render, screen, fireEvent } from '@testing-library/react'
+import { act, render, screen, fireEvent } from '@testing-library/react'
 import * as THREE from 'three'
 import { useStore } from '../store.js'
 import {
   addObject, copyObject, getAllRootsForExport, getDebrisEntries, getObjectAnimationDuration, getObjectRootById,
-  getObjectsForSave, initObjects, pasteObject, setObjectDebris,
+  getObjectsForSave, initObjects, pasteObject, setObjectDebris, undo as undoObjects,
 } from '../three/objects.js'
 import { getAllTimelineDuration, removeObjectById } from '../three/scene.js'
 import { undo as undoKeys } from '../three/keyframeHistory.js'
 import { isBlastHidden, normalizeDebris, remapDebris, updateDebris } from '../three/debris.js'
-import { ragdollObjects } from '../three/physicsTools.js'
+import { putTogether, ragdollObjects } from '../three/physicsTools.js'
 import { evaluateParticles, normalizeParticles, STRIDE } from '../three/particleMath.js'
-import { ExplodeSection, ObjectRagdoll } from '../panels/PhysicsSection.jsx'
+import { addReadySlice, getSlices } from '../three/sliceTool.js'
+import { ExplodeSection, ObjectRagdoll, SliceSection } from '../panels/PhysicsSection.jsx'
 import AnimationPanel from '../panels/AnimationPanel.jsx'
 
 let scene
@@ -125,6 +126,33 @@ describe('the pieces of an explosion', () => {
     removeObjectById(id, false)
     show(2)
     expect(original.children[0].layers.mask).toBe(1)
+  })
+
+  it('Clear slices also takes away the pieces of a slice, and one undo brings them back', () => {
+    const { original, id, key } = pair()
+    const item = useStore.getState().sceneObjects.find((o) => o.animationKey === key)
+    addReadySlice(item.id, 'level') // while it is still whole
+    const mark = (by) => useStore.setState((s) => ({ sceneObjects: s.sceneObjects.map((o) => (o.id === id ? { ...o, debris: { ...o.debris, by } } : o)) }))
+    show(2)
+    expect(isBlastHidden(original)).toBe(true)
+    mark('explode')
+    expect(putTogether(item.id, 'slice')).toBe(false)
+    mark('slice')
+    render(<SliceSection id={item.id} />)
+    expect(screen.getByRole('button', { name: /Put back together/ })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Clear slices' }))
+    expect(getSlices(item.id)).toHaveLength(0)
+    expect(getObjectRootById(id)).toBeFalsy()
+    show(2)
+    expect(isBlastHidden(original)).toBe(false)
+    expect(original.children[0].layers.mask).toBe(1)
+    expect(screen.queryByRole('button', { name: /Put back together/ })).toBeNull()
+    act(() => { undoObjects() })
+    show(2)
+    expect(isBlastHidden(original)).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: /Put back together/ }))
+    show(2)
+    expect(isBlastHidden(original)).toBe(false)
   })
 
   it('counts towards the length, is saved and copied, and follows new ids', () => {

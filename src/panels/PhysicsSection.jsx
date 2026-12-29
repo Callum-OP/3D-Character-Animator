@@ -1,6 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { useStore } from '../store.js'
-import { EXPLODE_LIMITS, PUSH_DIRECTIONS, explodeItem, ragdollObjects, sliceItem } from '../three/physicsTools.js'
+import { EXPLODE_LIMITS, PUSH_DIRECTIONS, explodeItem, putTogether, ragdollObjects, sliceItem } from '../three/physicsTools.js'
+import { piecesOf } from '../three/debris.js'
 import {
   MAX_SLICES, addReadySlice, clearSlices, getDrawingOn, getSlices, moveSlice, removeSlice, showSlices, sliceShare, startDrawing, stopDrawing, subscribeSlices, worldSlices,
 } from '../three/sliceTool.js'
@@ -80,6 +81,20 @@ function LimpToggle({ id, value, onChange }) {
   )
 }
 
+// Shown while the item is in pieces somewhere on the timeline.
+const useInPieces = (id, by) => useStore((s) => piecesOf(s.sceneObjects, id, by).length > 0)
+function PutTogether({ id, by, tool, disabled }) {
+  if (!useInPieces(id, by)) return null
+  return (
+    <button
+      className="btn secondary" disabled={disabled} title="Remove the pieces and their fall, so it is whole again. Ctrl+Z brings the pieces back"
+      onClick={() => { if (putTogether(id, by)) say(tool, id, 'Back in one piece.') }}
+    >
+      🩹 Put back together
+    </button>
+  )
+}
+
 // Explosion for a character or an object. It sits right under the ragdoll in both places.
 export function ExplodeSection({ id }) {
   const [pieces, setPieces] = useSetting('pieces')
@@ -115,6 +130,7 @@ export function ExplodeSection({ id }) {
       <button className="btn secondary" disabled={busy || id == null} onClick={onExplode} title="Blow it into chunks at the playhead. They fly, fall and bump into things">
         💥 Explode
       </button>
+      <PutTogether id={id} by="explode" tool="explode" disabled={busy} />
       {message && <div className="pose-msg" role="status">{message}</div>}
     </div>
   )
@@ -138,6 +154,7 @@ export function SliceSection({ id, onSeparate }) {
   const [limp, setLimp] = useSetting('limp')
   const message = useSaid('slice', id)
   const [busy, setBusy] = useState(false)
+  const sliced = useInPieces(id, 'slice')
   const full = slices.length >= MAX_SLICES
 
   // The slices show in the view while these controls are open.
@@ -145,6 +162,12 @@ export function SliceSection({ id, onSeparate }) {
     showSlices(id)
     return () => { stopDrawing(); showSlices(null) }
   }, [id])
+
+  // Clearing also takes back a slice already made, or its fall would go on playing over every clip.
+  function onClear() {
+    clearSlices(id)
+    say('slice', id, putTogether(id, 'slice') ? 'Slices cleared, and it is back in one piece.' : '')
+  }
 
   async function onSlice() {
     stopDrawing()
@@ -191,7 +214,7 @@ export function SliceSection({ id, onSeparate }) {
               <button className="kf-del" disabled={busy} aria-label={`Remove slice ${i + 1}`} title="Remove this slice" onClick={() => removeSlice(id, s.id)}>×</button>
             </div>
           ))}
-          {slices.length > 1 && <button className="btn secondary" disabled={busy} onClick={() => clearSlices(id)}>Clear slices</button>}
+          {(slices.length > 1 || sliced) && <button className="btn secondary" disabled={busy} title={sliced ? 'Remove the slices and put it back together' : 'Remove all the slices'} onClick={onClear}>Clear slices</button>}
         </div>
       )}
       <div className="field-label">Then</div>
@@ -215,6 +238,7 @@ export function SliceSection({ id, onSeparate }) {
       <button className="btn secondary" disabled={busy || id == null || !slices.length} onClick={onSlice} title={slices.length ? 'Slice it at the playhead' : 'Add a slice first'}>
         🔪 Slice
       </button>
+      <PutTogether id={id} by="slice" tool="slice" disabled={busy} />
       {message && <div className="pose-msg" role="status">{message}</div>}
     </div>
   )
