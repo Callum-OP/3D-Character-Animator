@@ -7,6 +7,7 @@ import { setFacePickHandler } from '../three/meshedit.js'
 import { growRegion, toRanges, fromRanges, fillConnected } from '../three/regions.js'
 import { getOriginalMaterials } from '../three/surfaceMaterials.js'
 import { makeSoftZone, newZoneId, setSoftOverlay, getSoftEntry, resetSoftCloth, SOFT_PRESETS, SOFT_MODES } from '../three/softcloth.js'
+import { isGameZone } from '../three/gameCloth.js'
 import EditableValue from './EditableValue.jsx'
 import CopyFromMesh from './CopyFromMesh.jsx'
 
@@ -321,7 +322,7 @@ export default function SoftClothEditor({ mesh, meshes, clothOn = false }) {
   }, [picksByUuid, fillsByUuid, growMode, tolerance, radius, targetKey, editingZone])
 
   const zoneEntries = targets.flatMap((target) =>
-    (zonesByUuid[target.uuid] || []).map((zone) => ({ target, zone, key: `${target.uuid}:${zone.id}` })),
+    (zonesByUuid[target.uuid] || []).filter((zone) => !isGameZone(zone)).map((zone) => ({ target, zone, key: `${target.uuid}:${zone.id}` })),
   )
   useEffect(() => {
     for (const target of targets) {

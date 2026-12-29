@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import { CollisionProxy } from './collisionProxy.js'
 import { applyWind } from './wind.js'
+import { dropGameCloth, isGameZone, resetGameCloth, stepGameCloth, syncGameCloth } from './gameCloth.js'
 
 // ---------------------------------------------------------------------------
 // Soft cloth and Swing: a cheap alternative to the full cloth simulation
@@ -138,6 +139,7 @@ export function initSoftCloth(refs = {}) {
 
 export function disposeSoftCloth() {
   for (const mesh of [...sc.entries.keys()]) disposeEntry(mesh)
+  syncGameCloth([], [])
   sc.couplings = []
   sc.meshes = []
   sc.colliderCache.clear()
@@ -366,10 +368,6 @@ function buildEntry(mesh) {
   } else {
     entry.bindInvLin.set([1, 0, 0, 0, 1, 0, 0, 0, 1])
   }
-  entry.sites = buildSites(rest, nVerts)
-  entry.graph = buildSiteGraph(entry.index, nVerts, entry.sites.siteOf, entry.sites.count)
-  entry.siteD = new Float32Array(entry.sites.count * 3)
-
   // rest in skin space (bindMatrix * v): skinning blends bone matrices, which act on that
   entry.bv = new Float32Array(nVerts * 3)
   if (skinned) {
@@ -387,6 +385,17 @@ function buildEntry(mesh) {
     entry.bv.set(rest)
   }
   prepareFrame(entry)
+  entry.unit = unitFor(entry)
+  return entry
+}
+
+// What Soft cloth and Swing zones need on top (Game cloth does without it, which matters on dense hair).
+function ensureSites(entry) {
+  if (entry.sites) return
+  entry.sites = buildSites(entry.rest, entry.nVerts)
+  entry.graph = buildSiteGraph(entry.index, entry.nVerts, entry.sites.siteOf, entry.sites.count)
+  entry.siteD = new Float32Array(entry.sites.count * 3)
+  prepareFrame(entry)
   // world position of every site at the pose it is built in
   const T0 = new Float32Array(entry.sites.count * 3)
   const p = new THREE.Vector3()
@@ -397,8 +406,6 @@ function buildEntry(mesh) {
     T0[3 * s + 2] = p.z
   }
   entry.T0 = T0
-  entry.unit = unitFor(entry)
-  return entry
 }
 
 // World units per metre, so gravity looks right whether the model is in metres or centimetres.
@@ -423,12 +430,19 @@ function unitFor(entry) {
 
 // Everything that is the same for every vertex this frame: the bone matrices and the two
 // matrices that carry a world-space offset back into the mesh's own space.
-function prepareFrame(entry) {
+// `done`: what this frame has already brought up to date. A dressed character is a dozen parts on one skeleton.
+function prepareFrame(entry, done = null) {
   const mesh = entry.mesh
-  entry.root.updateMatrixWorld(true)
-  mesh.updateWorldMatrix(true, false)
+  if (!done?.has(entry.root)) {
+    entry.root.updateMatrixWorld(true)
+    mesh.updateWorldMatrix(true, false)
+    done?.add(entry.root)
+  }
   if (entry.skinned) {
-    mesh.skeleton.update()
+    if (!done?.has(mesh.skeleton)) {
+      mesh.skeleton.update()
+      done?.add(mesh.skeleton)
+    }
     entry.bm = mesh.skeleton.boneMatrices
     _m.copy(mesh.matrixWorld).multiply(mesh.bindMatrixInverse)
     entry.mw.set(_m.elements)
@@ -1625,6 +1639,7 @@ function restoreRest(entry) {
 }
 
 function rebuildUnion(entry) {
+  if (!entry.sites) return
   const sites = new Uint8Array(entry.sites.count)
   for (const zr of entry.zones.values()) {
     for (const s of zr.aff) sites[s] = 1
@@ -1644,6 +1659,7 @@ function setEntryZones(entry, zones) {
       changed = true
     }
   }
+  if (zones.length) ensureSites(entry)
   for (const cfg of zones) {
     const have = entry.zones.get(cfg.id)
     if (have && have.structure === zoneStructure(cfg)) {
@@ -1756,7 +1772,7 @@ function meanEdge(entry) {
 }
 
 function rebuildAttach() {
-  const entries = [...sc.entries.values()]
+  const entries = [...sc.entries.values()].filter((entry) => entry.sites)
   for (const entry of entries) {
     entry.zoneOrder = [...entry.zones.values()]
     prepareFrame(entry)
@@ -1840,7 +1856,7 @@ function rebuildAttach() {
   // entries with dependent effects go last in the frame
   sc.entries = new Map(
     [...sc.entries].sort(
-      (a, b) => Number(a[1].zoneOrder.some((z) => z.attach.length)) - Number(b[1].zoneOrder.some((z) => z.attach.length)),
+      (a, b) => Number(!!a[1].zoneOrder?.some((z) => z.attach.length)) - Number(!!b[1].zoneOrder?.some((z) => z.attach.length)),
     ),
   )
 }
@@ -1951,6 +1967,7 @@ export function syncSoftCloth(groups) {
     sc.meshes = nextMeshes
     sc.colliderCache.clear()
   }
+  const game = [] // the Game cloth zones, run by gameCloth.js
   let structural = false // anything that changes what is attached to what (a slider drag does not)
   for (const { meshes, overrides, enabled } of groups) {
     for (const mesh of meshes || []) {
@@ -1973,7 +1990,8 @@ export function syncSoftCloth(groups) {
         structural = true
       }
       keep.add(mesh)
-      if (setEntryZones(entry, zones)) structural = true
+      if (setEntryZones(entry, zones.filter((z) => !isGameZone(z)))) structural = true
+      for (const cfg of zones) if (isGameZone(cfg)) game.push({ entry, cfg })
     }
   }
   for (const mesh of [...sc.entries.keys()]) {
@@ -1984,6 +2002,13 @@ export function syncSoftCloth(groups) {
   }
   if (structural) rebuildAttach()
   rebuildCouplings()
+  syncGameCloth(game, nextMeshes)
+  // a part whose Game cloth was just taken off goes back to its clean pose
+  const inGame = new Set(game.map((g) => g.entry))
+  for (const entry of sc.entries.values()) {
+    if (entry.inGame && !inGame.has(entry) && entry.live) restoreRest(entry)
+    entry.inGame = inGame.has(entry)
+  }
   sc.requestRender()
 }
 
@@ -1994,6 +2019,7 @@ export function restoreSoftRest() {
     if (entry.live) restoreRest(entry)
     for (const zr of entry.zones.values()) zr.ready = false
   }
+  resetGameCloth()
 }
 
 // Same as restoreSoftRest, but only for the given meshes (one character's), so stopping one
@@ -2004,12 +2030,14 @@ export function restoreSoftRestForMeshes(meshes) {
     if (!entry) continue
     if (entry.live) restoreRest(entry)
     for (const zr of entry.zones.values()) zr.ready = false
+    if (entry.inGame) resetGameCloth(mesh)
   }
 }
 
 export function clearSoftClothForMeshes(meshes) {
   const removed = new Set(meshes || [])
   for (const mesh of removed) disposeEntry(mesh)
+  dropGameCloth(removed)
   sc.meshes = sc.meshes.filter((mesh) => !removed.has(mesh))
   sc.colliderCache.clear()
   rebuildAttach()
@@ -2037,6 +2065,7 @@ export function resetSoftCloth(mesh = null, zoneId = null) {
       zr.ready = false
     }
   }
+  resetGameCloth(mesh)
 }
 
 // Advance every effect by `dt` seconds, while playing.
@@ -2150,9 +2179,10 @@ export function stepSoftCloth(dt) {
   sc.frame++
   const clamped = Math.min(Math.max(dt || 0, 0), MAX_DT)
   const active = []
+  const done = new Set()
   for (const entry of sc.entries.values()) {
     if (!entry.unionVerts.length) continue
-    prepareFrame(entry)
+    prepareFrame(entry, done)
     entry.siteD.fill(0)
     active.push(entry)
   }
@@ -2236,9 +2266,20 @@ export function stepSoftCloth(dt) {
   applyCouplings()
   for (const entry of sc.entries.values()) {
     if (!entry.unionVerts.length) continue
+    if (entry.inGame) entry.attr.array.set(entry.rest)
     writeOffsets(entry)
     entry.live = true
   }
+  // Game cloth goes on top, so a part can have a swinging zip pull as well
+  stepGameCloth(dt, (entry, write) => {
+    if (!entry.unionVerts.length) {
+      prepareFrame(entry, done)
+      if (write) entry.attr.array.set(entry.rest)
+    }
+    if (!write) return
+    entry.attr.needsUpdate = true
+    entry.live = true
+  })
   sc.requestRender()
 }
 
@@ -2253,6 +2294,7 @@ export function settleSoftCloth() {
     }
     for (const zr of entry.zones.values()) zr.ready = false
   }
+  resetGameCloth()
   if (any) sc.requestRender()
 }
 

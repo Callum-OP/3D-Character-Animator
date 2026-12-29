@@ -30,6 +30,16 @@ import * as THREE from 'three'
 // exactly what the body alone produces.
 // ---------------------------------------------------------------------------
 
+//
+// Game cloth (gameCloth.js) uses the same road for its swinging guides. Their matrices sit at the END of the bone
+// texture, and one attribute carries up to four of them:
+//
+//   gameGuide = guide slot counted from the end + 2, plus its weight as the fraction (0 = unused)
+//
+// Each slot holds what the guide ADDS to a vertex in bind space (zero when nothing swings).
+export const GAME_GUIDE_ATTR = 'gameGuide'
+export const packGuide = (slot, weight) => slot + 2 + Math.max(0, Math.min(1, weight)) * 0.999
+
 export const RIG_INDEX_ATTR = 'rigIndex'
 export const RIG_WEIGHT_ATTR = 'rigWeight'
 export const RIG_INDEX_BASE = 2
@@ -39,6 +49,11 @@ const PARS = `
 #ifdef USE_SKINNING
 	attribute vec4 rigIndex;
 	attribute vec4 rigWeight;
+	attribute vec4 gameGuide;
+	mat4 gameGuideMatrix( const in float guide ) {
+		int size = textureSize( boneTexture, 0 ).x;
+		return ( fract( guide ) / 0.999 ) * getBoneMatrix( float( size * size / 4 + 1 ) - floor( guide ) );
+	}
 #endif
 `
 
@@ -61,6 +76,13 @@ const BASE = `
 			rigTotal += rigWeight.w;
 		}
 		rigDelta = rigSum + ( 1.0 - rigTotal ) * mat4( 1.0 );
+	}
+	if ( gameGuide.x > 1.5 ) {
+		mat4 gameDelta = mat4( 1.0 ) + gameGuideMatrix( gameGuide.x );
+		if ( gameGuide.y > 1.5 ) gameDelta += gameGuideMatrix( gameGuide.y );
+		if ( gameGuide.z > 1.5 ) gameDelta += gameGuideMatrix( gameGuide.z );
+		if ( gameGuide.w > 1.5 ) gameDelta += gameGuideMatrix( gameGuide.w );
+		rigDelta = rigDelta * gameDelta;
 	}
 #endif
 `

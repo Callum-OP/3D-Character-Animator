@@ -58,6 +58,9 @@ import LightFromPart from './LightFromPart.jsx'
 import { withGlowRegion } from '../three/glowRegions.js'
 import { meshHasAlpha, refreshSoftCloth } from '../three/scene.js'
 import SoftClothEditor from './SoftClothEditor.jsx'
+import GameClothEditor from './GameClothEditor.jsx'
+import { dressCharacter, undressCharacter } from '../three/gameClothActions.js'
+import { isGameZone } from '../three/gameCloth.js'
 import { recordOverrideEdit, setPartLook, renamePart } from '../three/materialHistory.js'
 import { partDisplayName } from '../three/partNames.js'
 
@@ -107,7 +110,8 @@ export default function MeshPanel() {
   const [morphEntries, setMorphEntries] = useState([])
   const [morphValues, setMorphValues] = useState({})
   const [clothVersion, setClothVersion] = useState(0)
-  const [clothMode, setClothMode] = useState('soft') // 'soft' (cheap soft cloth / swing) or 'full' (the simulation)
+  const [pickedClothMode, setClothMode] = useState(null) // 'game', 'soft' (soft cloth / swing) or 'full' (the simulation); null = what suits the part
+  const [dressMsg, setDressMsg] = useState('')
   const [pinTool, setPinToolState] = useState('add')
   const [brushSize, setBrushSizeState] = useState(3)
   const [fabricPreset, setFabricPreset] = useState('cotton')
@@ -191,6 +195,28 @@ export default function MeshPanel() {
   const clothOn = selectedMesh ? isClothEnabled(selectedMesh.uuid) : false
   const clothEditorOn = multi ? selectedClothMeshes.some((mesh) => isClothEnabled(mesh.uuid)) : clothOn
   const softZoneCount = useStore((s) => (selectedMesh ? (s.meshOverrides[selectedMesh.uuid]?.softZones || []).filter((z) => z.enabled !== false).length : 0))
+
+  // A part that already has soft effects, or the full simulation, opens on those.
+  const selectedZones = selectedClothMeshes.flatMap((mesh) => meshOverrides[mesh.uuid]?.softZones || [])
+  const wantedClothMode = pickedClothMode || (clothOn ? 'full' : selectedZones.length && !selectedZones.some(isGameZone) ? 'soft' : 'game')
+  const clothMode = wantedClothMode === 'full' && (multi || isPropPart) ? 'game' : wantedClothMode
+  const hasGameCloth = meshes.some((mesh) => (meshOverrides[mesh.uuid]?.softZones || []).some(isGameZone))
+
+  function onDress() {
+    const { found, added } = dressCharacter(currentModel)
+    setDressMsg(
+      added
+        ? `Added physics to ${added} item${added === 1 ? '' : 's'}. Play an animation to see it; select a part to adjust it.`
+        : found
+          ? 'Every piece of clothing and hair already has it.'
+          : 'No parts are named like clothing or hair. Select a part and add Game cloth under Mesh Physics.',
+    )
+  }
+
+  function onUndress() {
+    undressCharacter(currentModel)
+    setDressMsg('')
+  }
 
   function onToggleSoftCloth(enabled) {
     setSoftClothEnabled(enabled)
@@ -408,6 +434,21 @@ export default function MeshPanel() {
           )}
 
           <OutfitPicker parts={meshes} />
+          {currentModel && meshes.length > 0 && (
+            <>
+              <FxButtons wide>
+                <button className="btn secondary" onClick={onDress} title="Finds the hoodie, shirt, jacket, shorts, hair and so on by name, and gives each the Game cloth preset that suits it">
+                  Add cloth &amp; hair physics
+                </button>
+                {hasGameCloth && (
+                  <button className="btn secondary" onClick={onUndress} title="Take Game cloth off every part of this character">
+                    Remove
+                  </button>
+                )}
+              </FxButtons>
+              {dressMsg && <FxHelp>{dressMsg}</FxHelp>}
+            </>
+          )}
           <div className="mesh-part-lists">
             {meshes.length > 0 && (
               <div className="obj-list">
@@ -712,8 +753,15 @@ export default function MeshPanel() {
                 : multi
                   ? `soft motion across ${selectedClothMeshes.length} parts`
                   : 'soft motion, or drape a cape…'}>
-          {!multi && !isPropPart && (
-            <div className="fx-buttons" role="group" aria-label="Cloth type">
+          <div className="fx-buttons" role="group" aria-label="Cloth type">
+              <button
+                className={`btn ${clothMode === 'game' ? '' : 'secondary'}`}
+                aria-pressed={clothMode === 'game'}
+                onClick={() => setClothMode('game')}
+                title="Clothes and hair the way games do them: presets for hoodies, shirts, jackets, shorts, hair and more"
+              >
+                Game cloth
+              </button>
               <button
                 className={`btn ${clothMode === 'soft' ? '' : 'secondary'}`}
                 aria-pressed={clothMode === 'soft'}
@@ -722,31 +770,33 @@ export default function MeshPanel() {
               >
                 Soft cloth &amp; swing
               </button>
-              <button
+              {!multi && !isPropPart && <button
                 className={`btn ${clothMode === 'full' ? '' : 'secondary'}`}
                 aria-pressed={clothMode === 'full'}
                 onClick={() => setClothMode('full')}
                 title="The full cloth simulation: drapes and collides with the body (capes, skirts, sashes). Heavier."
               >
                 Full simulation
-              </button>
-            </div>
-          )}
+              </button>}
+          </div>
           {!isPropPart && (
             <div className="fx-effects fx-toggle soft-cloth-master">
               <FxCheck
                 checked={softClothEnabled}
                 onChange={onToggleSoftCloth}
-                title="Pause or resume every Soft cloth and Swing effect on this character. Full cloth simulation and prop effects are unaffected."
+                title="Pause or resume every Game cloth, Soft cloth and Swing effect on this character. Full cloth simulation and prop effects are unaffected."
               >
-                Enable soft cloth &amp; swing physics
+                Enable cloth &amp; hair physics
               </FxCheck>
               {!softClothEnabled && (
-                <FxHelp>Soft cloth and swing are paused for this character. Your effect settings are kept; full cloth simulation is unaffected.</FxHelp>
+                <FxHelp>Game cloth, soft cloth and swing are paused for this character. Your effect settings are kept; full cloth simulation is unaffected.</FxHelp>
               )}
             </div>
           )}
-          {(multi || clothMode === 'soft' || isPropPart) && (
+          {clothMode === 'game' && (
+            <GameClothEditor meshes={selectedClothMeshes.length ? selectedClothMeshes : [selectedMesh]} siblings={isPropPart ? null : currentModel?.meshes} clothOn={clothEditorOn} />
+          )}
+          {clothMode === 'soft' && (
             <SoftClothEditor mesh={selectedMesh} meshes={selectedClothMeshes} clothOn={clothEditorOn} />
           )}
           {clothMode === 'full' && !isPropPart && !multi && (

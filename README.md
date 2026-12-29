@@ -144,6 +144,13 @@ mocap retargeting, allows mesh-level edits for accessories and clothing, and add
   with the unmoving faces of the same mesh,
   and a reset/restore workflow. Dangle-bone physics adds lightweight
   jiggle and secondary motion for hair, accessories, and loose parts.
+- **Game cloth and hair** — clothes and hair that move the way they do in a game: a few swinging points carry each garment and
+  keep it off the body, and the graphics card moves the mesh, so dense models stay quick. In Mesh mode, **Add cloth & hair physics**
+  finds the clothing and hair by the names of the parts and gives each a fitting preset (hidden outfits too); or select parts and
+  use **Mesh Physics → Game cloth**. Presets: T-shirt, shirt under a jacket, hoodie, jacket, long coat, shorts, trousers, skirt,
+  cape, scarf, short hair, long hair, and ponytail / tail / ears, each with sliders for looseness, springiness, drag, gravity and
+  how it is held. Parts of one garment (split by material, or its cords and pockets) move as one. It runs while playing and in recorded
+  videos; paused or scrubbed frames and 3D exports have the clean pose. See `src/three/gameCloth.js`.
 - **Add bones to hair, hoods and capes** — in Mesh mode, pick faces across one or more compatible skinned parts, choose how many bones and chains, and the bones and skin weights are built for you. New rigs attach to the original skeleton by default; attaching one added rig to another is an explicit opt-in. Duplicate a rig with its physics, then edit its face selection and settings. The newest rig controls overlapping faces. Deleting never removes dependent rigs automatically. Rigs are saved with projects and scene layouts, restored before saved poses, included in glTF/GLB exports, and undoable.
 - **Blend clothing with body** — in either Pose view, blend the original body skinning with the added-bone skinning so clothing can follow body bends while its added bones can still swing during animation. This is an approximate blend, limited to the four strongest retained influences, not a cloth simulation. It applies to rigs created with Add bones, whose original weights are available; existing imported dangle bones are not changed. Turning it off restores the added-bone weights. The setting is saved per character with projects and scene layouts.
 - **Object ragdoll** — select a 3D object (or several) and press **Ragdoll** in Animate → **Ragdoll, slice and explode**: it falls over from where it

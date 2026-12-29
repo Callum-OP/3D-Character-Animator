@@ -189,7 +189,7 @@ function takeApart(id, { own = false, limp = false } = {}) {
   const mine = model ? settingsOf(item.id) : {}
   if (model) {
     rigSoup(soup, model, {
-      zonesOf: (mesh) => (mine.softClothEnabled === false ? [] : (mine.meshOverrides?.[mesh.uuid]?.softZones || []).filter((z) => z && z.enabled !== false)),
+      zonesOf: (mesh) => (mine.softClothEnabled === false ? [] : (mine.meshOverrides?.[mesh.uuid]?.softZones || []).filter((z) => z && z.enabled !== false && z.mode !== 'game')),
     })
   }
   return { item, time, soup, model, chains: mine.dangleEnabled === false ? [] : mine.dangleChains || [] }
