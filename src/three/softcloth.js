@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import { CollisionProxy } from './collisionProxy.js'
 import { applyWind } from './wind.js'
-import { dropGameCloth, isGameZone, resetGameCloth, stepGameCloth, syncGameCloth } from './gameCloth.js'
+import { dropGameCloth, isGameZone, resetGameCloth, stepGameCloth, syncGameCloth, zoneInOutfit } from './gameCloth.js'
 
 // ---------------------------------------------------------------------------
 // Soft cloth and Swing: a cheap alternative to the full cloth simulation
@@ -1958,7 +1958,8 @@ function applyCouplings() {
 // ---------------------------------------------------------------------------
 
 // Make the running effects match the saved zones. `groups` = [{ meshes, overrides, enabled }] for every
-// character and prop (overrides = that map of per-part settings; its `softZones` is what matters).
+// character and prop (overrides = that map of per-part settings; its `softZones` is what matters). `outfits` (optional):
+// mesh uuid → { names, worn } for the parts of a model with outfits, so Game cloth uses the settings of the one worn.
 // Meshes no longer in any group (or with no zones left) are put back to normal.
 export function syncSoftCloth(groups) {
   const keep = new Set()
@@ -1969,11 +1970,15 @@ export function syncSoftCloth(groups) {
   }
   const game = [] // the Game cloth zones, run by gameCloth.js
   let structural = false // anything that changes what is attached to what (a slider drag does not)
-  for (const { meshes, overrides, enabled } of groups) {
+  const outfitsByMesh = new Map()
+  for (const { meshes, overrides, enabled, outfits } of groups) {
+    for (const [uuid, outfit] of outfits || []) outfitsByMesh.set(uuid, outfit)
     for (const mesh of meshes || []) {
       const zones = enabled === false
         ? []
-        : ((overrides && overrides[mesh.uuid] && overrides[mesh.uuid].softZones) || []).filter((z) => z && z.enabled !== false)
+        : ((overrides && overrides[mesh.uuid] && overrides[mesh.uuid].softZones) || [])
+          .map((z) => (isGameZone(z) ? zoneInOutfit(z, outfits?.get(mesh.uuid)?.worn) : z))
+          .filter((z) => z && z.enabled !== false)
       let entry = sc.entries.get(mesh)
       if (!zones.length) continue
       if (entry && entry.geo !== mesh.geometry) {
@@ -2002,7 +2007,7 @@ export function syncSoftCloth(groups) {
   }
   if (structural) rebuildAttach()
   rebuildCouplings()
-  syncGameCloth(game, nextMeshes)
+  syncGameCloth(game, nextMeshes, outfitsByMesh)
   // a part whose Game cloth was just taken off goes back to its clean pose
   const inGame = new Set(game.map((g) => g.entry))
   for (const entry of sc.entries.values()) {

@@ -321,6 +321,30 @@ describe('Face Rigger on meshes', () => {
     for (const id of FACE_MARKER_IDS) expect(found.markers[id].every(Number.isFinite)).toBe(true)
   })
 
+  it('takes along eyes and a mouth that a poor rig bound to another bone', () => {
+    const model = skinnedModel()
+    const face = model.meshes[0]
+    const add = (name, y) => {
+      const geo = new THREE.SphereGeometry(0.05, 8, 6)
+      const n = geo.attributes.position.count
+      const box = new THREE.Box3().setFromObject(model.root)
+      geo.translate(0, box.min.y + (box.max.y - box.min.y) * y - face.position.y, 0)
+      geo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(new Uint16Array(n * 4).fill(1), 4)) // the hip
+      geo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(Float32Array.from({ length: n * 4 }, (_, i) => (i % 4 ? 0 : 1)), 4))
+      const mesh = new THREE.SkinnedMesh(geo, new THREE.MeshStandardMaterial())
+      mesh.name = name
+      mesh.position.copy(face.position)
+      model.root.add(mesh)
+      model.root.updateMatrixWorld(true)
+      mesh.bind(face.skeleton)
+      return mesh
+    }
+    model.meshes.push(add('Brows', 0.95), add('MouthPlate', 0.1))
+    const rows = faceMeshCandidates(model)
+    expect(rows[1].likely).toBe(true)
+    expect(rows[2].likely).toBe(false) // the same name far below the head is something else
+  })
+
   it('normals: a flat sheet faces +Z', () => {
     const g = sheetGeometry()
     const nrm = vertexNormals(g.attributes.position.array, g.index.array)

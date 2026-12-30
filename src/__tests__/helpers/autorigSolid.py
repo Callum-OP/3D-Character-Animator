@@ -5,6 +5,7 @@ import sys
 
 import bpy
 import numpy as np
+from mathutils import Matrix, Vector
 
 sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location('autorig', sys.argv[sys.argv.index('--') + 1])
@@ -113,4 +114,33 @@ assert (W2[low & (side > 0), 2] < 1e-6).all() and (W2[low & (side < 0), 1] < 1e-
 assert np.allclose(W2.sum(axis=1), 1)
 # a skirt (one tube all the way down) has no legs to split
 assert rig.leg_split(co[left[0]:left[1]] * [2, 1, 1], np.array([e for e in edges if max(e) < left[1]]), arm, 1.8) is None
+
+# --- long hair hangs from the head all the way down; headphones in several pieces follow one bone; clothes are left alone
+bpy.ops.wm.read_factory_settings(use_empty=True)
+bpy.ops.object.armature_add()
+frame = bpy.context.active_object
+bpy.ops.object.mode_set(mode='EDIT')
+frame.data.edit_bones.remove(frame.data.edit_bones[0])
+for name, lo, hi in (('Spine2', 1.2, 1.4), ('Neck', 1.4, 1.5), ('Head', 1.5, 1.75)):
+    b = frame.data.edit_bones.new(name)
+    b.head, b.tail = (0, 0, lo), (0, 0, hi)
+bpy.ops.object.mode_set(mode='OBJECT')
+
+
+def piece(name, r, at, length=None):
+    o = tube(name, r, length) if length else ball(name, r)
+    o.data.transform(Matrix.Translation(at))    # like the pipeline, which applies every transform first
+    return {'obj': o, 'rigid': False, 'reason': 'body'}
+
+
+parts = [piece('Body', 0.2, (0, 0, 1.2)), piece('HairStrands', 0.05, (0, 0.1, 1.35), 0.7), piece('Headphones_1', 0.04, (0.08, 0, 1.42)),
+         piece('Headphones_2', 0.04, (-0.08, 0, 1.42)), piece('Shirt', 0.25, (0, 0, 1.2)), piece('KneeCap', 0.05, (0.1, 0, 0.5)), piece('BodyHair', 0.05, (0, 0, 0.9))]
+marks = {'head': Vector((0, 0, 1.5)), 'upper_chest': Vector((0, 0, 1.3))}
+count = rig.bind_hair_and_worn(parts, marks, frame)
+assert count == 3, count
+bound = {p['obj'].name: p.get('bind') for p in parts}
+assert bound['HairStrands'] == 'Head' and parts[1]['rigid'], bound
+assert bound['Headphones_1'] == bound['Headphones_2'] == 'Neck', bound
+assert not any(bound[k] for k in ('Body', 'Shirt', 'KneeCap', 'BodyHair')), bound
+assert rig.bind_hair_and_worn([piece('Hair', 0.1, (0, 0, 1.6))], marks, frame) == 0, 'a wig alone is rigged like anything else'
 print('ok')

@@ -57,6 +57,21 @@ export function listOutfits(parts, meshOverrides) {
   return list
 }
 
+// The one outfit a model has on, or null (none, or several at once).
+export function wornOutfit(parts, meshOverrides) {
+  const worn = listOutfits(parts, meshOverrides).filter((o) => o.worn)
+  return worn.length === 1 ? worn[0].name : null
+}
+
+// What the cloth needs to know about one model's outfits: uuid → { names, worn }, for a model that has any.
+// names: the outfits a part is in (null: it is in none, so it stays on with all of them).
+export function outfitsOfMeshes(meshes, meshOverrides) {
+  const parts = (meshes || []).map((mesh) => ({ uuid: mesh.uuid, ...readOutfitTag(mesh) }))
+  if (!parts.some((part) => part.outfits)) return new Map()
+  const worn = wornOutfit(parts, meshOverrides || {})
+  return new Map(parts.map((part) => [part.uuid, { names: part.outfits || null, worn }]))
+}
+
 // Put on one outfit and take off the others (name null: take them all off). One undo step.
 export function wearOutfit(parts, name) {
   const { meshOverrides, setMeshesVisibility } = useStore.getState()

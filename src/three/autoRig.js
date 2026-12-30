@@ -105,6 +105,29 @@ export function collectWorldPositions(root, THREE) {
   return new Float32Array(out)
 }
 
+// Hair and things worn on the head or round the neck, by the name of the part.
+const HEADWEAR = /\b(hair|hairs|fringe|bangs|pony ?tails?|pig ?tails?|braids?|head ?phones?|head ?sets?|ear ?phones?|hats?|caps?|beanies?|helmets?|hoods?|scar(f|fs|ves))\b/
+export function isHeadwearName(name) {
+  return HEADWEAR.test(String(name || '').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[^A-Za-z]+/g, ' ').toLowerCase())
+}
+
+// One byte per vertex of collectWorldPositions: 1 for hair and headwear. null when there is none.
+export function headwearMask(root) {
+  const runs = []
+  let total = 0
+  root.traverse((o) => {
+    if (!o.isMesh || o.visible === false) return
+    const attr = o.geometry?.getAttribute?.('position')
+    if (!attr) return
+    if (isHeadwearName(o.name)) runs.push([total, total + attr.count])
+    total += attr.count
+  })
+  if (!runs.length) return null
+  const mask = new Uint8Array(total)
+  for (const [from, to] of runs) mask.fill(1, from, to)
+  return mask
+}
+
 // The triangles of the same meshes, as indices into collectWorldPositions' vertices.
 export function collectWorldTriangles(root) {
   const out = []

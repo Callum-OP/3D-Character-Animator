@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import * as THREE from 'three'
-import { GAME_PRESETS, getGarments, makeGameZone, planGameCloth } from '../three/gameCloth.js'
+import { GAME_PRESETS, getGarments, makeGameZone, planGameCloth, zoneInOutfit } from '../three/gameCloth.js'
 import { disposeSoftCloth, makeSoftZone, settleSoftCloth, stepSoftCloth, syncSoftCloth } from '../three/softcloth.js'
 import { installRigDeltaShader } from '../three/rigDeltaShader.js'
 
@@ -159,7 +159,87 @@ describe('Game cloth motion', () => {
   })
 })
 
+describe('Hair made of separate locks', () => {
+  // a cap on the skull and five locks hanging down behind the back, side by side, in one mesh
+  function hair(who) {
+    const strips = Array.from({ length: 5 }, (_, i) => new THREE.PlaneGeometry(0.02, 0.6, 2, 24).translate((i - 2) * 0.03, 1.38, -0.105))
+    const merged = { position: [], index: [], lock: [] }
+    strips.forEach((g, i) => {
+      const base = merged.position.length / 3
+      merged.position.push(...g.getAttribute('position').array)
+      merged.index.push(...Array.from(g.index.array, (v) => v + base))
+      for (let v = 0; v < g.getAttribute('position').count; v++) merged.lock.push(i)
+    })
+    const mesh = who.tube('Hair', 'mixamorigHead', 0.1, 1.7, 1.1)
+    const n = merged.lock.length
+    const geo = new THREE.BufferGeometry().setIndex(merged.index).setAttribute('position', new THREE.Float32BufferAttribute(merged.position, 3))
+    const head = mesh.geometry.getAttribute('skinIndex').getX(0)
+    geo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(Uint16Array.from({ length: n * 4 }, (_, i) => (i % 4 ? 0 : head)), 4))
+    geo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(Float32Array.from({ length: n * 4 }, (_, i) => (i % 4 ? 0 : 1)), 4))
+    mesh.geometry = geo
+    return { mesh, lockOf: merged.lock }
+  }
+  const zoneOf = (patch) => ({ ...makeGameZone('longHair', 'h', 'z'), ...patch })
+
+  it('gives every lock guides of its own, held at its root, and no vertex follows another lock', () => {
+    const { mesh, lockOf } = hair(who)
+    run(who, { [mesh.uuid]: zoneOf({}) }, 1)
+    const g = getGarments()[0]
+    expect(new Set(g.lock).size).toBe(5)
+    for (const k of new Set(g.lock)) expect(g.lock.some((l, i) => l === k && g.held[i])).toBe(true)
+    for (let i = 0; i < g.G; i++) if (g.parent[i] >= 0) expect(g.lock[g.parent[i]]).toBe(g.lock[i])
+    const part = g.parts[0]
+    const seen = new Map()
+    for (let n = 0, e = 0; n < part.verts.length; n++) {
+      for (let k = 0; k < part.count[n]; k++, e++) {
+        const lock = g.lock[part.gi[e] / 12]
+        const strip = lockOf[part.verts[n]]
+        if (!seen.has(strip)) seen.set(strip, lock)
+        expect(lock).toBe(seen.get(strip))
+      }
+    }
+    expect(new Set(seen.values()).size).toBe(5)
+  })
+  it('lets the locks drift apart, stays within its looseness, and comes to rest', () => {
+    const { mesh } = hair(who)
+    const zone = { [mesh.uuid]: zoneOf({}) }
+    run(who, zone, 40, shake(who))
+    const g = getGarments()[0]
+    const swing = new Map()
+    for (let i = 0; i < g.G; i++) if (g.lim[i] > 0.9) swing.set(g.lock[i], Math.max(swing.get(g.lock[i]) ?? -Infinity, g.p[3 * i] - g.T[3 * i]))
+    expect(Math.max(...swing.values()) - Math.min(...swing.values())).toBeGreaterThan(0.005)
+    expect(drift(g)).toBeLessThan(0.17 * g.scale + 5e-3) // the body may push one a little further
+    run(who, zone, 400)
+    expect(drift(g)).toBeLessThan(2e-3)
+  })
+  it('leaves hair from before this setting, and hair in one piece, as it was', () => {
+    const { mesh } = hair(who)
+    const { locks, ...old } = zoneOf({})
+    expect(locks).toBeGreaterThan(0)
+    run(who, { [mesh.uuid]: old }, 1)
+    expect(new Set(getGarments()[0].lock).size).toBe(1)
+    expect(getGarments()[0].vary).toBe(null)
+    disposeSoftCloth()
+    who = person()
+    const whole = who.tube('Hair', 'mixamorigHead', 0.1, 1.7, 1.1)
+    run(who, { [whole.uuid]: zoneOf({}) }, 1)
+    expect(getGarments()[0].vary).toBe(null)
+    expect(GAME_PRESETS.shortHair.values.locks ?? 0).toBe(0)
+  })
+})
+
 describe('Game cloth garments made of several parts', () => {
+  it('keeps a jacket off the shirt under it, not only off the skin', () => {
+    const jacket = who.tube('Jacket', 'mixamorigSpine', 0.16, 1.4, 0.95)
+    const shirt = who.tube('Tshirt', 'mixamorigSpine', 0.14, 1.4, 0.95)
+    const zones = { [jacket.uuid]: makeGameZone('jacket', 'j', 'a') }
+    const room = () => { const g = getGarments().find((x) => x.cfg.preset === 'jacket'); return Math.max(...Array.from({ length: g.G }, (_, i) => g.wall[4 * i + 3])) }
+    run(who, zones, 1)
+    const alone = room()
+    run(who, { ...zones, [shirt.uuid]: makeGameZone('under', 's', 'b') }, 1)
+    expect(getGarments()).toHaveLength(2)
+    expect(room()).toBeLessThan(alone * 0.6)
+  })
   it('moves touching parts together, so no seam opens', () => {
     const upper = who.tube('Hoodie_1', 'mixamorigSpine', 0.15, 1.4, 1.1)
     const lower = who.tube('Hoodie_2', 'mixamorigSpine', 0.15, 1.1, 0.8)
@@ -195,6 +275,80 @@ describe('Game cloth garments made of several parts', () => {
     expect(getGarments()).toHaveLength(2)
     syncSoftCloth([{ meshes: other.meshes, overrides: zones(second) }])
     expect(getGarments().map((g) => g.parts[0].entry.mesh)).toEqual([second])
+  })
+})
+
+describe('Game cloth over a waistband', () => {
+  it('a loose shirt stays off the shorts it hangs over, so they do not come through it', () => {
+    const shirt = who.tube('Tshirt', 'mixamorigSpine', 0.15, 1.4, 0.9)
+    const shorts = who.tube('Shorts', 'mixamorigHips', 0.14, 1.4 - 8 / 24, 0.9 - 8 / 24) // its rows line up with the shirt's
+    const zones = { [shirt.uuid]: { softZones: [makeGameZone('tshirt', 's', 'a')] }, [shorts.uuid]: { softZones: [makeGameZone('shorts', 'p', 'b')] } }
+    const inward = (overrides) => {
+      disposeSoftCloth()
+      syncSoftCloth([{ meshes: who.meshes, overrides }])
+      stepSoftCloth(1 / 60) // works out where each guide is
+      const g = getGarments().find((x) => x.cfg.preset === 'tshirt')
+      return Array.from({ length: g.G }, (_, i) => [g.T[3 * i + 1], g.wall[4 * i + 3]])
+    }
+    const most = (list, low) => Math.max(...list.filter(([y]) => (low ? y < 1 : y > 1.2)).map(([, w]) => w))
+    const without = inward({ [shirt.uuid]: zones[shirt.uuid] })
+    const over = inward(zones)
+    expect(most(over, true)).toBeLessThan(most(without, true) * 0.6)
+    expect(most(over, false)).toBeCloseTo(most(without, false)) // the chest is as free as before
+  })
+})
+
+describe('Game cloth with several outfits', () => {
+  const dressed = (tags) => {
+    const meshes = Object.entries(tags).map(([name, outfits]) => Object.assign(new THREE.Mesh(new THREE.BoxGeometry()), { name, userData: outfits ? { animareOutfits: outfits } : {} }))
+    const plan = planGameCloth(meshes, { visible: () => false, outfitsOf: (m) => m.userData.animareOutfits || null })
+    return Object.fromEntries(plan.map((p) => [p.mesh.name, p]))
+  }
+  it('goes by what each outfit has in it, not by what is showing', () => {
+    const got = dressed({ Jacket: ['School'], Shirt: ['School'], Tee: ['Sport'], Shorts: ['School', 'Sport'], Hair: null })
+    expect(got.Shirt.preset).toBe('under')
+    expect(got.Tee.preset).toBe('tshirt')
+    expect(got.Shirt.group).not.toBe(got.Tee.group)
+    expect(got.Shorts.group).toBe('auto:shorts') // worn with both: one garment
+    expect(got.Shirt.outfits).toBeUndefined()
+  })
+  it('a shirt worn under a jacket in one outfit and alone in another gets both', () => {
+    const got = dressed({ Jacket: ['School'], Shirt: ['School', 'Sport'] })
+    expect(got.Shirt).toMatchObject({ preset: 'tshirt', outfits: { School: 'under' } })
+    expect(dressed({ Jacket: ['School'], Shirt: null, Shorts: ['Sport'] }).Shirt.outfits).toEqual({ School: 'under' })
+  })
+  it('uses the settings of the outfit that is worn', () => {
+    const zone = { ...makeGameZone('tshirt', 'g', 'z'), outfits: { School: { range: 0.01, enabled: true }, Beach: { enabled: false } } }
+    expect(zoneInOutfit(zone, 'School').range).toBe(0.01)
+    expect(zoneInOutfit(zone, 'School').drag).toBe(zone.drag)
+    expect(zoneInOutfit(zone, 'Sport')).toBe(zone)
+    expect(zoneInOutfit(zone, null)).toBe(zone)
+    const cloth = who.tube('Tshirt', 'mixamorigSpine', 0.15, 1.4, 0.8)
+    const wear = (worn) => syncSoftCloth([{ meshes: who.meshes, overrides: { [cloth.uuid]: { softZones: [zone] } }, outfits: new Map(who.meshes.map((m) => [m.uuid, { names: null, worn }])) }])
+    wear('Sport')
+    const before = getGarments()[0]
+    expect(before.cfg.range).toBe(zone.range)
+    wear('School')
+    expect(getGarments()[0].cfg.range).toBe(0.01)
+    expect(getGarments()[0]).toBe(before) // the motion goes on
+    wear('Beach')
+    expect(getGarments()).toHaveLength(0)
+  })
+  it('clothes of one outfit ignore the shirt and the body of the other', () => {
+    const jacket = who.tube('Jacket', 'mixamorigSpine', 0.16, 1.4, 0.95)
+    const under = who.tube('Tshirt', 'mixamorigSpine', 0.14, 1.4, 0.95)
+    const slim = who.tube('Body_Slim', 'mixamorigSpine', 0.06, 1.42, 0.98)
+    const overrides = { [jacket.uuid]: { softZones: [makeGameZone('jacket', 'j', 'a')] }, [under.uuid]: { softZones: [makeGameZone('under', 's', 'b')] } }
+    const room = (other) => {
+      disposeSoftCloth()
+      const tag = { [jacket.uuid]: ['School'], [under.uuid]: other, [who.meshes[0].uuid]: ['School'], [slim.uuid]: ['Sport'] }
+      syncSoftCloth([{ meshes: who.meshes, overrides, outfits: new Map(who.meshes.map((m) => [m.uuid, { names: tag[m.uuid] || null, worn: 'School' }])) }])
+      const g = getGarments().find((x) => x.cfg.preset === 'jacket')
+      return Math.max(...Array.from({ length: g.G }, (_, i) => g.wall[4 * i + 3]))
+    }
+    const alone = room(['Sport'])
+    expect(room(['School'])).toBeLessThan(alone * 0.6)
+    expect(alone).toBeLessThan(0.1) // measured from the body in the jacket (5 cm away), not the slim one
   })
 })
 

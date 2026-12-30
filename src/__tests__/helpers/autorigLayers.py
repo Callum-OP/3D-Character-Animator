@@ -97,4 +97,29 @@ skin = Wc[:33].copy(); cloth = Wc[:33].copy(); cloth[:, 1:] = cloth[:, 1:][:, ::
 sk_out = rig.crotch_profile(skin, upper, Arm, nm, H, 0.0, apex, 0.0064)[0]
 cl_out = rig.crotch_profile(cloth, upper, Arm, nm, H, 0.0, apex, 0.0064)[0]
 assert np.allclose(sk_out[mid - 3:mid + 4, 1:], cl_out[mid - 3:mid + 4, 1:] * (sk_out[mid - 3:mid + 4, 1:].sum(1) / cl_out[mid - 3:mid + 4, 1:].sum(1))[:, None]), 'same position, same handover'
+
+# --- arm_reach: the arms keep the sleeves and the armpit, and lose the belly
+an = ['Spine1', 'LeftShoulder', 'LeftArm', 'LeftForeArm', 'LeftHand', 'RightShoulder', 'RightArm', 'RightForeArm', 'RightHand']
+class Arms:
+    matrix_world = Ident()
+    class data:
+        bones = {'LeftArm': Bone(0.16, 1.4), 'RightArm': Bone(-0.16, 1.4)}
+spots = np.array([[0.05, 0, 1.0], [0.14, 0, 1.36], [0.4, 0, 1.1], [0.02, 0, 1.0]])   # belly, armpit, a wide sleeve, belly
+Wa = np.zeros((4, 9))
+Wa[:, 0], Wa[:, 2] = 0.85, 0.15
+Wa[2] = np.eye(9)[2]
+Wa[3] = np.eye(9)[2]      # belly held by nothing but the arm
+Da = np.full((4, 9), 9.0)
+Da[:, 2] = [0.40, 0.04, 0.30, 0.42]  # how far the arm bone is
+assert rig.arm_reach(Wa, Da, spots, Arms, an, 1.7, 0.0) == 2
+assert Wa[0, 2] < 1e-6 and abs(Wa[1, 2] - 0.15) < 1e-9 and Wa[2, 2] == 1.0, 'only the belly loses the arm'
+assert abs(Wa[3, 0] - 1.0) < 1e-6 and Wa[3, 2] < 1e-6, 'and never ends up without any weight'
+
+# --- names of parts
+assert rig.part_words('HairStrands.001') == 'hair strands'
+for word in ('hair strands', 'pony tail', 'fringe'):
+    assert rig.HAIR_NAME.search(word), word
+for word in ('chair', 'shirt', 'body', 'hoodie'):
+    assert not rig.HAIR_NAME.search(word) and not rig.WORN_NAME.search(word), word
+assert rig.WORN_NAME.search(rig.part_words('Headphones_3'))
 print('ok')

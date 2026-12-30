@@ -19,7 +19,7 @@ Stages (accuracy first, every stage reports numbers instead of "looks fine"):
   8. self-check: posed volume / stretch tests, written to the report
   9. export GLB
 """
-import bpy, bmesh, json, math, sys, os
+import bpy, bmesh, json, math, re, sys, os
 import numpy as np
 from mathutils import Vector, Matrix
 from mathutils.bvhtree import BVHTree
@@ -96,7 +96,7 @@ REQUIRED = ['pelvis', 'spine', 'chest', 'upper_chest', 'neck', 'head', 'head_top
 DEFAULTS = {
     'proxy_voxels': 150,        # voxels along the character's height (retries go coarser)
     'solid_proxy': 'auto',      # solve on the outside of the filled body, not on every layer of clothing: 'auto' | 'on' | False
-    'solid_from': 0.16,         # 'auto': when more than this share of the vertices lies under other layers
+    'solid_from': 0.03,         # 'auto': when more than this share of the vertices lies under other layers
     'smooth_iterations': 2,
     'smooth_strength': 0.5,
     'max_influences': 4,
@@ -122,7 +122,7 @@ DEFAULTS = {
     'hip_soften': True,         # smooth neighbouring body and clothing weights around the hip joints
     'hip_rebalance': True,      # keep the upper pelvis from following the thighs
     'crotch_profile': True,     # one smooth left/right thigh handover across the crotch, same for every layer
-    'crotch_width': 0.0064,     # length of the far-thigh tail of that handover, fraction of the height
+    'crotch_width': 0.014,      # length of the far-thigh tail of that handover, fraction of the height
     'limb_cap': True,           # limb bones cannot claim the body next to them
     'cap_lo': 1.7,
     'cap_hi': 2.7,
@@ -130,7 +130,9 @@ DEFAULTS = {
     'layer_blend': True,        # stacked layers (skin / shirt / jacket) share weights so the inner one cannot poke through
     'layer_cell': 0.012,        # layer thickness it bridges, fraction of the height
     'layer_strength': 0.9,
+    'hem_blend': 0.002,         # the two faces of a hem or a thin edge move together: cell size, fraction of the height
     'hand_isolate': True,       # no arm weight past the wrist (thumb / fingertip tearing)
+    'hair_to_head': True,       # hair, by name, belongs to the head all the way down, and worn accessories keep their shape
     'run_self_check': True,
     'force_envelope': False,    # skip the heat solver (tests / emergency)
 }
@@ -372,6 +374,45 @@ def classify(objs, height, opt):
         big = max(info, key=lambda i: i['verts'])
         big['rigid'], big['reason'] = False, None
     return info
+
+
+HAIR_NAME = re.compile(r'\b(hair|hairs|fringe|bangs|pony ?tails?|pig ?tails?|braids?)\b')
+WORN_NAME = re.compile(r'\b(head ?phones?|head ?sets?|ear ?phones?|glasses|sun ?glasses|goggles|hats?|caps?|beanies?|helmets?|crowns?|tiaras?|ear ?rings?|horns?)\b')
+
+
+def part_words(name):
+    """'HairStrands.001' -> 'hair strands'"""
+    return re.sub(r'[^A-Za-z]+', ' ', re.sub(r'([a-z])([A-Z])', r'\1 \2', name or '')).lower().strip()
+
+
+def bind_hair_and_worn(info, L, arm):
+    """Hair hangs from the head. Weighted like clothing, long hair is shared out between the spine and the arms it lies
+    against and is torn apart whenever they move, so a mesh that is hair by name follows the head all the way down
+    (swinging it is the job of hair physics). Hard things worn up there (headphones, glasses, a hat) are one solid object:
+    all of their pieces follow the one bone nearest to the whole. Marks the entries of `info` as rigid with the bone to
+    use. -> number of pieces"""
+    groups = {}
+    for i in info:
+        words = part_words(ORIGIN.get(i['obj'].name, i['obj'].name))
+        hair = bool(HAIR_NAME.search(words))
+        if hair or WORN_NAME.search(words):
+            groups.setdefault((hair, words), []).append(i)
+    if not groups or sum(len(g) for g in groups.values()) == len(info):
+        return 0
+    marked = 0
+    upper = ['Spine2', 'Neck', 'Head']
+    for (hair, _), pieces in groups.items():
+        co = np.concatenate([world_vertices(i['obj']) for i in pieces])
+        lo, hi = co.min(axis=0), co.max(axis=0)
+        # a name can mislead (a knee cap, body hair): it has to be up at the head
+        if (hi[2] if hair else 0.5 * (lo[2] + hi[2])) < (L['head'].z if hair else L['upper_chest'].z):
+            continue
+        bone = 'Head' if hair else upper[nearest_bone(arm, upper, Vector(0.5 * (lo + hi)))[0]]
+        for i in pieces:
+            i['rigid'], i['bind'] = True, bone
+            i['reason'] = 'hair (follows the head)' if hair else 'worn accessory (keeps its shape)'
+            marked += 1
+    return marked
 
 
 # ----------------------------------------------------------------------------------------------
@@ -1689,6 +1730,7 @@ def side_coherence(Wobj, co, arm, names, height, axis_x=0.0):
     if cut.any():
         removed += int((W[np.ix_(np.where(cut)[0], leg_idx)] > 0).sum())
         W[np.ix_(np.where(cut)[0], leg_idx)] *= fade[cut][:, None]
+    removed += arm_reach(W, D, co, arm, names, height, axis_x)
     thigh_ids = [names.index('%sUpLeg' % side) for side in ('Left', 'Right')]
     hip_heads = [arm.matrix_world @ arm.data.bones['%sUpLeg' % side].head_local for side in ('Left', 'Right')]
     width = max(min(abs(hip_heads[0].x - hip_heads[1].x) * 0.1, 0.012 * height), 1e-6)
@@ -1711,6 +1753,30 @@ def side_coherence(Wobj, co, arm, names, height, axis_x=0.0):
     if empty.any():
         W[empty] = envelope_weights(co[empty], arm, names, height)
     return W / np.maximum(W.sum(axis=1, keepdims=True), 1e-9), removed
+
+
+def arm_reach(W, D, co, arm, names, height, axis_x):
+    """The arms cannot influence the waist. Under a wide top, bone heat leaves the arm bones 10-15 per cent of the belly and
+    the waistband, which then twitch with every swing of the arms. On the torso (nearer the middle than the shoulder joint)
+    an arm holds what lies within a hand's width of it, and nothing twice as far away. Sleeves, however wide, and arms
+    hanging at the sides are further out or close to their own bones, and keep theirs. Edits W in place. -> values removed"""
+    removed = 0
+    spine = names.index('Spine1')
+    for side in ('Left', 'Right'):
+        idx = [names.index(side + b) for b in LIMB_PARTS['arm']]
+        joint = abs((arm.matrix_world @ arm.data.bones['%sArm' % side].head_local).x - axis_x)
+        inside = np.clip((1.15 * joint - np.abs(co[:, 0] - axis_x)) / max(0.15 * joint, 1e-9), 0.0, 1.0)
+        far = np.clip((D[:, idx].min(axis=1) / height - 0.075) / 0.065, 0.0, 1.0)
+        keep = 1.0 - inside * far * far * (3.0 - 2.0 * far)
+        rows = np.flatnonzero((keep < 0.999) & (W[:, idx].sum(axis=1) > 0))
+        if not len(rows):
+            continue
+        removed += int((W[np.ix_(rows, idx)] > 0).sum())
+        had = W[np.ix_(rows, idx)].sum(axis=1)
+        W[np.ix_(rows, idx)] *= keep[rows, None]
+        alone = W[rows].sum(axis=1) < 0.05 * had        # it had nothing but the arm: the back and chest take it
+        W[rows[alone], spine] += had[alone]
+    return removed
 
 
 CAP_PARTS = ('Shoulder', 'Arm', 'ForeArm', 'Hand', 'UpLeg', 'Leg', 'Foot', 'ToeBase')
@@ -2127,11 +2193,12 @@ def main():
     log('components:', len(comps), 'height:', round(height, 4))
 
     info = classify(comps, height, opt)
-    body = [i['obj'] for i in info if not i['rigid']]
-    rigid = [i for i in info if i['rigid']]
 
     progress(0.14, 'Building the skeleton')
     arm = build_armature(L)
+    head_parts = bind_hair_and_worn(info, L, arm) if opt['hair_to_head'] else 0
+    body = [i['obj'] for i in info if not i['rigid']]
+    rigid = [i for i in info if i['rigid']]
     names = [b.name for b in arm.data.bones]
 
     # rest-state snapshot for the self-check, taken before any rig exists on the meshes
@@ -2157,6 +2224,7 @@ def main():
         'components': [{'name': i['obj'].name, 'verts': i['verts'], 'rigid': i['rigid'], 'reason': i['reason']} for i in info],
         'proxy': {'voxels': voxels, 'verts': len(proxy.data.vertices), 'solver_unweighted': empty, 'patched': patched, 'method': method},
         'bones': len(names),
+        'hair_and_worn_pieces': head_parts,
         'warnings': [],
     }
     if any(i.get('fragments_note') for i in info):
@@ -2226,6 +2294,9 @@ def main():
                               opt['layer_cell'] * height, opt['layer_strength'])
         staged = [(o, Wb, co) for (o, _, co), Wb in zip(staged, blended)]
         layer_meshes = len(staged)
+    if opt['hem_blend'] and staged:
+        near = cross_mesh_blend([x[1] for x in staged], [x[2] for x in staged], height, opt['hem_blend'], 1.0, crotch_z, cx)
+        staged = [(o, Wb, co) for (o, _, co), Wb in zip(staged, near)]
     # the blends above may have let a little weight cross the middle line again: the side rule has the last word
     if opt['side_coherence']:
         fixed = []
@@ -2304,7 +2375,7 @@ def main():
     for i in rigid:
         o = i['obj']
         co = world_vertices(o)
-        bi, d = nearest_bone(arm, base_names, Vector(co.mean(axis=0)))
+        bi = base_names.index(i['bind']) if i.get('bind') else nearest_bone(arm, base_names, Vector(co.mean(axis=0)))[0]
         W = np.zeros((len(co), len(names)), dtype=np.float32)
         W[:, names.index(base_names[bi])] = 1.0
         if layouts and base_names[bi].endswith('Hand'):

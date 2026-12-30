@@ -59,3 +59,48 @@ describe('Game cloth editor', () => {
     expect(zones(hoodie).map((z) => z.mode)).toEqual(['game', 'soft'])
   })
 })
+
+describe('Game cloth settings per outfit', () => {
+  const wear = (name) => useStore.setState((s) => ({ meshOverrides: Object.fromEntries([shirt, jacket, tee, hair].map((m) => [m.uuid, { ...s.meshOverrides[m.uuid], visible: !m.userData.animareOutfits || m.userData.animareOutfits.includes(name) }])) }))
+  let shirt, jacket, tee, hair, meshes
+  beforeEach(() => {
+    const tagged = (name, outfits) => Object.assign(part(name), { userData: { animareOutfits: outfits } })
+    jacket = tagged('Jacket', ['School'])
+    shirt = tagged('Shirt', ['School'])
+    tee = tagged('Tee', ['Sport'])
+    hair = part('Hair')
+    meshes = [jacket, shirt, tee, hair]
+    wear('School')
+    dressCharacter({ meshes })
+  })
+  it('sets up every outfit at once, whichever is worn', () => {
+    expect(zones(shirt)[0].preset).toBe('under')
+    expect(zones(tee)[0].preset).toBe('tshirt')
+  })
+  it('gives hair its own settings in one outfit and leaves the others alone', () => {
+    const { rerender } = render(<GameClothEditor meshes={[hair]} siblings={meshes} />)
+    const before = zones(hair)[0].stiffness
+    fireEvent.click(screen.getByLabelText('Own settings in School'))
+    fireEvent.change(screen.getByRole('slider', { name: 'Springiness' }), { target: { value: '0.95' } })
+    expect(zones(hair)[0].stiffness).toBe(before)
+    expect(zones(hair)[0].outfits.School.stiffness).toBe(0.95)
+    expect(screen.getByRole('slider', { name: 'Springiness' }).value).toBe('0.95')
+    wear('Sport')
+    rerender(<GameClothEditor meshes={[hair]} siblings={[...meshes]} />)
+    expect(screen.getByLabelText('Own settings in Sport').checked).toBe(false)
+    expect(Number(screen.getByRole('slider', { name: 'Springiness' }).value)).toBeCloseTo(before)
+    wear('School')
+    rerender(<GameClothEditor meshes={[hair]} siblings={[...meshes]} />)
+    fireEvent.click(screen.getByLabelText('Own settings in School'))
+    expect(zones(hair)[0].outfits).toBeUndefined()
+    performUndo(useStore.getState())
+    expect(zones(hair)[0].outfits.School.stiffness).toBe(0.95)
+  })
+  it('does not offer it for clothes that are only in one outfit, or for a model with one', () => {
+    const { unmount } = render(<GameClothEditor meshes={[jacket]} siblings={meshes} />)
+    expect(screen.queryByLabelText(/Own settings/)).toBe(null)
+    unmount()
+    render(<GameClothEditor meshes={[hair]} siblings={[jacket, shirt, hair]} />)
+    expect(screen.queryByLabelText(/Own settings/)).toBe(null)
+  })
+})

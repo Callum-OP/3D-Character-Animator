@@ -3,7 +3,7 @@ import { clone as cloneSkeleton } from 'three/examples/jsm/utils/SkeletonUtils.j
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
 import { loadModel, disposeObject, classifyBones } from './loadModel.js'
-import { initialMeshOverrides } from './outfits.js'
+import { initialMeshOverrides, outfitsOfMeshes } from './outfits.js'
 import {
   installShadowDarkening,
   setShadowDarkness,
@@ -312,6 +312,7 @@ import {
   resumeObjectAnimation,
   scrubObjectAnimation,
   getAllPropMeshes,
+  getObjectMeshesInfo,
   getObjectMotionPathMoment,
   withObjectPoses,
 } from './objects.js'
@@ -839,6 +840,8 @@ export function initScene(container) {
 
   // --- Dangle bones (gravity/physics on selected bones — hair, accessories) ---
   initDangle({ requestRender: () => requestRender() })
+  stopWatchingOutfits?.()
+  stopWatchingOutfits = useStore.subscribe(watchOutfits)
   initPartRig({ scene: state.scene, requestRender: () => requestRender(), onBonesChanged: refreshRigBones })
   initMeshSymmetry({
     requestRender: () => requestRender(),
@@ -5974,6 +5977,23 @@ export function getMeshUuidsForObject(object) {
 
 // Make the soft cloth / swing effects match the saved zones of every character and prop.
 // Cheap enough to call on every slider tick (it only rebuilds a zone when its shape changed).
+// Changing outfit (also by undo) changes which cloth settings count. Watches the parts' visibility for that.
+let stopWatchingOutfits = null
+let wornBefore = ''
+function watchOutfits(s, before) {
+  if (s.meshOverrides === before.meshOverrides && s.characters === before.characters) return
+  const worn = []
+  for (const [id, model] of state.characters) {
+    const overrides = (id === s.activeCharacterId ? s : s.characters[id])?.meshOverrides
+    const first = outfitsOfMeshes(model.meshes, overrides).values().next().value
+    if (first) worn.push([id, first.worn])
+  }
+  const now = JSON.stringify(worn)
+  if (now === wornBefore) return
+  wornBefore = now
+  refreshSoftCloth()
+}
+
 export function refreshSoftCloth() {
   const s = useStore.getState()
   const groups = []
@@ -5983,9 +6003,13 @@ export function refreshSoftCloth() {
       meshes: model.meshes,
       overrides: character?.meshOverrides || {},
       enabled: character?.softClothEnabled !== false,
+      outfits: outfitsOfMeshes(model.meshes, character?.meshOverrides),
     })
   }
-  groups.push({ meshes: getAllPropMeshes(), overrides: s.meshOverrides })
+  const props = getAllPropMeshes()
+  const byUuid = new Map(props.map((mesh) => [mesh.uuid, mesh]))
+  const outfits = new Map(getObjectMeshesInfo().flatMap((prop) => [...outfitsOfMeshes(prop.parts.map((p) => byUuid.get(p.uuid)).filter(Boolean), s.meshOverrides)]))
+  groups.push({ meshes: props, overrides: s.meshOverrides, outfits })
   syncSoftCloth(groups)
 }
 

@@ -27,7 +27,10 @@ export async function bakeRigSource(root, { name = 'model' } = {}) {
   const preview = new THREE.Group()
   const grey = new THREE.MeshStandardMaterial({ color: 0xb8b8c4, transparent: true, opacity: 0.8, side: THREE.DoubleSide })
   baked.traverse((o) => {
-    if (o.isMesh) preview.add(new THREE.Mesh(o.geometry.clone(), grey))
+    if (!o.isMesh) return
+    const part = new THREE.Mesh(o.geometry.clone(), grey)
+    part.name = o.name || o.parent?.name || '' // the marker detection tells hair from skin by name
+    preview.add(part)
   })
   preview.updateMatrixWorld(true)
   const box = new THREE.Box3().setFromObject(preview)

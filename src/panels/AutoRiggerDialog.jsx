@@ -8,7 +8,7 @@ import { getRigSources } from '../three/objects.js'
 import { detectLandmarks } from '../three/autoRigDetect.js'
 import { LANDMARKS, guessLandmarks, toPayload, validateLandmarks, moveLandmark, enforceMirror, createHistory } from '../three/autoRigMath.js'
 import {
-  summariseRigReport, autoRigBridge, estimateRigSeconds, etaSeconds, formatDuration, countVertices, loadSpeedFactor, saveSpeedFactor, collectWorldPositions, collectWorldTriangles,
+  summariseRigReport, autoRigBridge, estimateRigSeconds, etaSeconds, formatDuration, countVertices, loadSpeedFactor, saveSpeedFactor, collectWorldPositions, collectWorldTriangles, headwearMask,
 } from '../three/autoRig.js'
 import { useFloatingPanel } from './useFloatingPanel.js'
 import { FloatingFrame, PanelLayoutTools } from './PanelLayout.jsx'
@@ -292,7 +292,7 @@ function Dialog({ onClose }) {
     let notes = []
     let axis = (box.min[0] + box.max[0]) / 2
     try {
-      const det = detectLandmarks(collectWorldPositions(root, THREE), collectWorldTriangles(root))
+      const det = detectLandmarks(collectWorldPositions(root, THREE), collectWorldTriangles(root), { headwear: headwearMask(root) })
       start = det.landmarks
       notes = det.notes
       if (Number.isFinite(det.centreX)) axis = det.centreX

@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import { useStore } from '../store.js'
-import { GAME_PRESETS, gameZoneValues, isGameZone, planGameCloth } from '../three/gameCloth.js'
-import { addGameCloth, removeGarment, updateGarment } from '../three/gameClothActions.js'
+import { GAME_PRESETS, gameZoneValues, isGameZone, planGameCloth, zoneInOutfit } from '../three/gameCloth.js'
+import { addGameCloth, removeGarment, setOutfitSettings, updateGarment } from '../three/gameClothActions.js'
+import { listOutfits, readOutfitTag, wornOutfit } from '../three/outfits.js'
 import { resetSoftCloth } from '../three/softcloth.js'
 import { partDisplayName } from '../three/partNames.js'
 import EditableValue from './EditableValue.jsx'
@@ -18,6 +19,7 @@ const FEEL = [
   { key: 'gravity', label: 'Gravity', max: 2, format: pct, hint: 'How much it hangs when the body leans. Standing upright it always keeps its modelled shape.' },
   { key: 'carry', label: 'Carried along', max: 1, format: pct, hint: 'How much it moves with the body. Low = trails behind a running character, high = stays with it.' },
   { key: 'together', label: 'One piece', max: 1, format: pct, hint: 'How much neighbouring cloth moves together. High = one sheet, low = separate locks.' },
+  { key: 'locks', label: 'Separate locks', max: 1, format: pct, hint: 'Hair modelled as separate locks: each swings by itself. 0 = the hair moves as one mass.', when: (z) => z.hold === 'scalp' },
 ]
 const FIT = [
   { key: 'holdTop', label: 'Held at the top', max: 0.9, format: pct, hint: 'How much of the garment, from its top, stays fixed to the body (a collar, a waistband).', when: (z) => z.hold === 'close' || z.hold === 'top' },
@@ -57,6 +59,14 @@ export default function GameClothEditor({ meshes, siblings, clothOn = false }) {
   }, [key])
 
   const all = siblings?.length ? siblings : meshes
+  // a part worn with more than one outfit can have settings of its own for the one that is on
+  const tagged = all.map((mesh) => ({ uuid: mesh.uuid, ...readOutfitTag(mesh) }))
+  const outfitCount = listOutfits(tagged, overrides).length
+  const worn = outfitCount > 1 ? wornOutfit(tagged, overrides) : null
+  const isShared = (parts) => worn != null && parts.some((mesh) => {
+    const names = tagged.find((t) => t.uuid === mesh.uuid)?.outfits
+    return !names || (names.length > 1 && names.includes(worn))
+  })
   const zoneOf = (mesh) => (overrides[mesh.uuid]?.softZones || []).find(isGameZone)
   const garments = new Map()
   for (const mesh of meshes) {
@@ -74,8 +84,10 @@ export default function GameClothEditor({ meshes, siblings, clothOn = false }) {
 
       {garments.size > 0 && (
         <FxSection title="On these parts" count={garments.size} label="Game cloth on these parts">
-          {[...garments].map(([group, { zone, parts }]) => {
-            const change = (patch, discrete = false) => updateGarment(all, group, patch, discrete)
+          {[...garments].map(([group, { zone: saved, parts }]) => {
+            const shared = isShared(parts)
+            const zone = zoneInOutfit(saved, shared ? worn : null)
+            const change = (patch, discrete = false) => updateGarment(all, group, patch, discrete, shared ? worn : null)
             return (
               <FxItem key={group} title={GAME_PRESETS[zone.preset]?.label || zone.name} pills={[`${parts.length} part${parts.length === 1 ? '' : 's'}`]} disabled={zone.enabled === false} defaultOpen={garments.size === 1}>
                 <FxItemActions left={<FxCheck checked={zone.enabled !== false} onChange={(on) => change({ enabled: on }, true)}>On</FxCheck>}>
@@ -83,6 +95,11 @@ export default function GameClothEditor({ meshes, siblings, clothOn = false }) {
                   <button className="btn secondary danger" onClick={() => removeGarment(all, group)} aria-label="Remove game cloth" title="Remove it from every part of this garment">×</button>
                 </FxItemActions>
                 <div className="fx-fields">
+                  {shared && (
+                    <FxCheck checked={!!saved.outfits?.[worn]} onChange={(on) => setOutfitSettings(all, group, worn, on)} title="On: the settings below only count while this outfit is worn. Off: they are the same in every outfit.">
+                      Own settings in {worn}
+                    </FxCheck>
+                  )}
                   <FxField label="Preset" title={GAME_PRESETS[zone.preset]?.hint}>
                     <select value={zone.preset} onChange={(e) => change({ ...gameZoneValues(e.target.value), preset: e.target.value, name: GAME_PRESETS[e.target.value].label }, true)}>
                       <PresetOptions />

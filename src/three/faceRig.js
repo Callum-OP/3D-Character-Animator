@@ -267,6 +267,11 @@ export function faceMeshCandidates(model) {
     const role = meshRole(mesh)
     const material = materialNames(mesh).join(', ')
     const extra = FACE_EXTRAS.test(name) || FACE_EXTRAS.test(material) || role !== 'face'
+    // eyes, brows or a mouth that a poor rig bound to the neck: they still are where the head is
+    if (extra && !headVerts && verts && head && mesh.isSkinnedMesh) {
+      const box = new THREE.Box3().setFromBufferAttribute(pos).applyMatrix4(mesh.matrixWorld)
+      if ((box.min.y + box.max.y) / 2 >= topY) headVerts = verts
+    }
     const generated = !!mesh.__faceRiggerMouth // the Face Rigger's own mouth: never a choice
     return { index, name, material, verts, headVerts, excluded: generated || NOT_FACE.test(name), hairish: materialNames(mesh).length === 1 && NOT_FACE_MATERIAL.test(material), extra, eye: role === 'eye' || role === 'fixed', role, generated }
   })

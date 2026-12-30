@@ -173,7 +173,9 @@ function crotchFromSurface(pos, tris, cx, minY, H) {
 }
 
 // tris (optional): the triangles, as indices into the vertices of `pos`.
-export function detectLandmarks(pos, tris = null) {
+// headwear (optional): one byte per vertex, 1 for hair and things worn on the head or round the neck (autoRig.js,
+// headwearMask). Long hair and headphones hide how narrow the neck is, so the neck is looked for without them.
+export function detectLandmarks(pos, tris = null, { headwear = null } = {}) {
   const n = pos.length / 3
   const notes = []
   const box = boxOf(pos)
@@ -200,10 +202,10 @@ export function detectLandmarks(pos, tris = null) {
 
   // ---- neck: narrowest central width between 0.80H and 0.93H ----
   let neckY = null
-  {
+  const findNeck = (own) => {
     let best = Infinity
     for (let f = 0.8; f <= 0.93; f += 0.004) {
-      const s = stats(pos, sl.range(yAt(f) - 0.004 * H, yAt(f) + 0.004 * H), (x) => Math.abs(x - cx) < 0.1 * H)
+      const s = stats(pos, own(sl.range(yAt(f) - 0.004 * H, yAt(f) + 0.004 * H)), (x) => Math.abs(x - cx) < 0.1 * H)
       if (s.n < 20) continue
       const w = s.maxX - s.minX
       if (w < best) {
@@ -211,10 +213,14 @@ export function detectLandmarks(pos, tris = null) {
         neckY = yAt(f)
       }
     }
-    if (neckY != null) detected.push('neck')
   }
+  const everything = (idx) => idx
+  let ownNeck = headwear ? (idx) => idx.filter((i) => !headwear[i]) : everything
+  findNeck(ownNeck)
+  if (neckY == null && headwear) findNeck((ownNeck = everything)) // nothing but hair up there: better than no neck
+  if (neckY != null) detected.push('neck')
   const neckBase = neckY != null ? neckY - 0.025 * H : guess.neck[1]
-  const neckSlice = stats(pos, sl.range(neckBase - 0.01 * H, neckBase + 0.01 * H), (x) => central(x))
+  const neckSlice = stats(pos, ownNeck(sl.range(neckBase - 0.01 * H, neckBase + 0.01 * H)), (x) => central(x))
   // Offset the spine forward from the cross-section centroid, which includes the back of the neck and chest.
   const neckZ = (neckSlice.n ? neckSlice.cz : guess.neck[2]) + 0.012 * H
   L.neck = [cx, neckBase, neckZ]
@@ -320,9 +326,12 @@ export function detectLandmarks(pos, tris = null) {
       const q = stats(pos, sl.range(yAt(0.7) - 0.01 * H, yAt(0.7) + 0.01 * H), (x) => Math.abs(x - cx) < 0.2 * H)
       return q.n ? (q.maxX - q.minX) / 2 : 0.08 * H
     })()
-    // (a baggy top makes the torso look far wider than the body in it: with the arms held out, the joint is never more
-    // than about a fifth of the way to the fingertips)
-    const shoulderX = cx + sgn * Math.min(torsoHalf * 1.12, tpose ? 0.22 * Math.abs(tipP[0] - cx) : Infinity)
+    // With the arms held out, the reach says where the joint is far better than the torso does: a jacket makes the torso
+    // look much wider than the body in it, a thin waist much narrower, but the joint stays at about 19% of the way to the
+    // fingertips. The torso only nudges that.
+    const reach = Math.abs(tipP[0] - cx)
+    const wide = Math.min(0.26, Math.max(0.12, (torsoHalf * 1.12) / reach))
+    const shoulderX = cx + sgn * (tpose ? reach * (0.186 + 0.2 * (wide - 0.186)) : torsoHalf * 1.12)
     // T-pose: the joint sits in the upper part of the arm (the deltoid is above it, the armpit well below), so with the
     // arm lowered it comes down close to the body
     const upperArm = tpose ? stats(pos, sl.range(tipP[1] - 0.1 * H, tipP[1] + 0.1 * H), (x) => Math.abs(x - (shoulderX + sgn * 0.04 * H)) < 0.01 * H) : { n: 0 }

@@ -22,6 +22,14 @@ import { GAME_GUIDE_ATTR, isRigDeltaShaderInstalled, packGuide } from './rigDelt
 // number of guides and not on how dense the mesh is. Unskinned parts are moved by a loop instead. Parts with the same `group` share their guides (a hoodie split by material, with
 // its cords and pockets), so they move as one and no seam can open.
 //
+// LOCKS: hair modelled as separate locks can swing lock by lock (`locks` above 0). Each lock then has guides of its own,
+// one after the other from the scalp to its tip, and its vertices follow no others. Otherwise the guides are shared by
+// whatever hair is near them, and long hair moves as one mass.
+//
+// OUTFITS: a character can come with several outfits, worn one at a time (outfits.js). Clothes of different outfits never
+// share guides, touch or measure each other. A part worn with more than one (hair, the same shorts) can have its own
+// settings for an outfit: they are kept in the zone, `outfits: { name: settings }`, over the ones for all outfits.
+//
 // It is stored as a zone of mode 'game' beside the Soft cloth and Swing zones, and softcloth.js runs it.
 // The modelled shape is the resting shape: gravity only acts as far as the pose turns the cloth away from
 // how it was modelled, so nothing sags when the character simply stands.
@@ -32,6 +40,9 @@ const MAX_STEPS = 5
 const GRAVITY = 10
 const INFLUENCES = 4
 const MAX_GUIDES = 160
+const MAX_LOCKS = 48 // with guides of their own, longest first; smaller pieces share
+const MAX_LOCK_GUIDES = 400
+const LOCK_SPACING = 0.06 // metres between the guides along a lock, at least
 const REGIONS = 6 // torso, head, left arm, right arm, left leg, right leg
 const TORSO = 0
 const HEAD = 1
@@ -40,7 +51,7 @@ const REGION_SPREAD = 0.25 // metres: how far apart in the guide search two limb
 const V = (label, kind, hint, values) => ({ label, kind, hint, values })
 const BASE = {
   amount: 1, stiffness: 0.55, drag: 0.4, gravity: 1, carry: 0.7, range: 0.05, together: 0.4, turn: 0.6,
-  hold: 'close', holdTop: 0.22, blend: 0.2, ends: 0, hem: 0, give: 0.3, spacing: 0.07,
+  hold: 'close', holdTop: 0.22, blend: 0.2, ends: 0, hem: 0, give: 0.3, spacing: 0.07, locks: 0,
 }
 // range, blend and spacing are in metres on a person of normal height.
 export const GAME_PRESETS = {
@@ -55,7 +66,7 @@ export const GAME_PRESETS = {
   cape: V('Cape / cloak', 'clothes', 'Hangs from the shoulders and streams out behind', { hold: 'top', holdTop: 0.08, stiffness: 0.3, drag: 0.22, range: 0.7, blend: 0.45, carry: 0.4, turn: 1, together: 0.3, spacing: 0.1, give: 0.8 }),
   scarf: V('Scarf / strap', 'clothes', 'Loose ends that swing', { hold: 'top', holdTop: 0.12, stiffness: 0.28, drag: 0.22, range: 0.3, blend: 0.2, turn: 1, spacing: 0.05 }),
   shortHair: V('Short hair', 'body', 'Springy tips over a still scalp', { hold: 'scalp', stiffness: 0.62, drag: 0.22, range: 0.022, blend: 0.07, gravity: 0.6, give: 0.15, spacing: 0.028, turn: 0.7, together: 0.35 }),
-  longHair: V('Long hair', 'body', 'Locks that swing, trail and fall over the shoulders', { hold: 'scalp', stiffness: 0.42, drag: 0.35, range: 0.17, blend: 0.3, carry: 0.85, give: 0.6, spacing: 0.04, turn: 1, together: 0.25 }),
+  longHair: V('Long hair', 'body', 'Locks that swing, trail and fall over the shoulders', { hold: 'scalp', stiffness: 0.42, drag: 0.35, range: 0.17, blend: 0.3, carry: 0.85, give: 0.6, spacing: 0.04, turn: 1, together: 0.25, locks: 0.7 }),
   tail: V('Ponytail / tail / ears', 'body', 'Held where it joins the body, free at the tip', { hold: 'near', stiffness: 0.32, drag: 0.18, range: 0.35, blend: 0.18, carry: 0.55, spacing: 0.04, turn: 1, together: 0.2 }),
 }
 
@@ -70,13 +81,28 @@ export function makeGameZone(presetId, group, id, area = { kind: 'all' }) {
   return { id, name: GAME_PRESETS[preset].label, mode: 'game', enabled: true, area, preset, group, ...gameZoneValues(preset) }
 }
 
+// The settings that count while `outfit` is worn (null: those for all outfits).
+export function zoneInOutfit(zone, outfit) {
+  const own = outfit != null && zone?.outfits?.[outfit]
+  return own ? { ...zone, ...own } : zone
+}
+
+// Settings of its own for one outfit, from a preset.
+export const outfitSettings = (preset) => ({ preset, name: GAME_PRESETS[preset].label, enabled: true, ...gameZoneValues(preset) })
+
+// Can two parts be worn together? names: the outfits each is in, null for a part that is always on.
+const together = (a, b) => !a || !b || a.some((name) => b.includes(name))
+
 // What the guides are built from; everything else is read live, so a slider never restarts the motion.
-const structureOf = (z) => JSON.stringify([z.area, z.hold, z.holdTop, z.blend, z.ends, z.hem, z.give, z.spacing])
+const structureOf = (z) => JSON.stringify([z.area, z.hold, z.holdTop, z.blend, z.ends, z.hem, z.give, z.spacing, z.locks > 0])
 
 // --- which preset suits which part ---------------------------------------------------------------------
 
 const words = (name) => String(name || '').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[^A-Za-z]+/g, ' ').toLowerCase().trim()
 const NOT_CLOTH = /\b(body|skin|head|face|eye|eyes|eyeballs?|iris|pupils?|brows?|eyebrows?|eyelash(es)?|lash(es)?|teeth|tongue|mouth|shoes?|boots?|soles?|socks?|gloves?|headphones?|glasses|helmet|armou?r|trunks|underwear|bra|hair ?(band|clip|pin|tie)s?)\b/
+const OVER_SHIRT = new Set(['hoodie', 'jacket', 'coat'])
+// what each garment is kept off, besides the skin
+const LAYER_UNDER = { hoodie: ['under'], jacket: ['under'], coat: ['under'], tshirt: ['shorts', 'trousers', 'skirt'] }
 const KINDS = [
   ['tail', /\b(pony ?tails?|pig ?tails?|tails?|braids?)\b/],
   ['hair', /\b(hair|hairs|fringe|bangs|locks|strands)\b/],
@@ -105,20 +131,32 @@ function partKind(mesh, label) {
 }
 
 // Every part of a character that is clothing or hair → [{ mesh, preset, group }]. Parts of one garment share a
-// group. `visible(mesh)` decides whether a shirt has a jacket over it.
-export function planGameCloth(meshes, { labelOf = () => '', visible = () => true } = {}) {
+// group. `visible(mesh)` decides whether a shirt has a jacket over it; with outfits (`outfitsOf(mesh)`: the names of those
+// a part is in, null for none) it is what each outfit has in it, worn or not. A shirt that is under a jacket in one outfit
+// and on its own in another also gets `outfits`: { name: the preset it needs there }.
+export function planGameCloth(meshes, { labelOf = () => '', visible = () => true, outfitsOf = () => null } = {}) {
   const found = []
+  const all = [...new Set((meshes || []).flatMap((mesh) => outfitsOf(mesh) || []))]
   for (const mesh of meshes || []) {
     const { kind, text } = partKind(mesh, labelOf(mesh))
-    if (kind) found.push({ mesh, kind, loose: /\bloose\b/.test(text) })
+    if (kind) found.push({ mesh, kind, loose: /\bloose\b/.test(text), names: outfitsOf(mesh) || null })
   }
-  const outer = found.some((f) => ['hoodie', 'jacket', 'coat'].includes(f.kind) && visible(f.mesh))
-  return found.map(({ mesh, kind, loose }) => {
+  const outers = found.filter((f) => OVER_SHIRT.has(f.kind))
+  const covered = (outfit) => outers.some((f) => (outfit == null ? visible(f.mesh) : !f.names || f.names.includes(outfit)))
+  return found.map(({ mesh, kind, loose, names }) => {
     let preset = kind
     if (kind === 'hair') preset = hairReach(mesh) > 0.16 ? 'longHair' : 'shortHair'
     // a second, looser shirt is the one worn on its own
-    if (kind === 'tshirt' && outer && !loose) preset = 'under'
-    return { mesh, preset, group: `auto:${kind}${loose ? ':loose' : ''}` }
+    let outfits
+    if (kind === 'tshirt' && !loose) {
+      const worn = all.length ? names || all : [null]
+      const under = worn.filter(covered)
+      if (under.length === worn.length) preset = 'under'
+      else if (under.length) outfits = Object.fromEntries(under.map((name) => [name, 'under']))
+    }
+    // the same garment in two outfits is one; two different ones that happen to have the same name are not
+    const own = names && names.length < all.length ? `@${[...names].sort().join('+')}` : ''
+    return { mesh, preset, group: `auto:${kind}${loose ? ':loose' : ''}${own}`, ...(outfits && { outfits }) }
   })
 }
 
@@ -211,10 +249,10 @@ function nearOnSegment(p, a, b, out) {
 
 // Skin vertices (for how close a garment sits) and from them how thick each limb is.
 const SKIN = /\b(body|skin|head|face|scalp)\b/
-function measureSkin(body, meshes, garmentMeshes) {
+const isSkin = (m, garmentMeshes) => !garmentMeshes.has(m) && m.isSkinnedMesh && [m.name, m.parent?.name].some((n) => SKIN.test(words(n)))
+function measureSkin(body, named) {
   const points = []
   const normals = []
-  const named = meshes.filter((m) => !garmentMeshes.has(m) && m.isSkinnedMesh && [m.name, m.parent?.name].some((n) => SKIN.test(words(n))))
   const dist = body.segments.map(() => [])
   for (const mesh of named) {
     const at = mesh.geometry.getAttribute('position')
@@ -283,7 +321,57 @@ function verticesOf(entry, area) {
   return { list, edge }
 }
 
-function buildGarment(parts, body) {
+// The separate locks of a hair mesh: pieces that are not joined to each other (vertices at the same place count as
+// joined). -> { of: lock of each vertex in `total`, count }, lock 0 being all pieces too short to swing by themselves, or
+// null when the hair is not made of locks.
+function findLocks(parts, total, unit) {
+  const pieces = [] // { size, members }
+  let start = 0
+  for (let p = 0; p < parts.length; p++) {
+    const { entry } = parts[p]
+    const { bv, index, nVerts } = entry
+    const root = new Int32Array(nVerts)
+    const seen = new Map()
+    const cell = 1e-5 * unit
+    for (let v = 0; v < nVerts; v++) {
+      const key = `${Math.round(bv[3 * v] / cell)},${Math.round(bv[3 * v + 1] / cell)},${Math.round(bv[3 * v + 2] / cell)}`
+      const same = seen.get(key)
+      root[v] = same ?? v
+      if (same == null) seen.set(key, v)
+    }
+    const find = (v) => {
+      while (root[v] !== v) v = root[v] = root[root[v]]
+      return v
+    }
+    const corners = index ? index.count : nVerts
+    for (let c = 0; c + 2 < corners; c += 3) {
+      const a = find(index ? index.getX(c) : c)
+      root[find(index ? index.getX(c + 1) : c + 1)] = a
+      root[find(index ? index.getX(c + 2) : c + 2)] = a
+    }
+    const byRoot = new Map()
+    for (; start < total.length && total[start][0] === p; start++) {
+      const v = total[start][1]
+      const r = find(v)
+      let piece = byRoot.get(r)
+      if (!piece) { byRoot.set(r, (piece = { lo: [Infinity, Infinity, Infinity], hi: [-Infinity, -Infinity, -Infinity], members: [] })); pieces.push(piece) }
+      piece.members.push(start)
+      for (let k = 0; k < 3; k++) {
+        piece.lo[k] = Math.min(piece.lo[k], bv[3 * v + k])
+        piece.hi[k] = Math.max(piece.hi[k], bv[3 * v + k])
+      }
+    }
+  }
+  for (const piece of pieces) piece.size = Math.hypot(...piece.hi.map((h, k) => h - piece.lo[k])) / unit
+  const long = pieces.filter((piece) => piece.size > 2 * LOCK_SPACING).sort((a, b) => b.size - a.size).slice(0, MAX_LOCKS)
+  if (long.length < 3) return null
+  const of = new Int32Array(total.length)
+  long.forEach((piece, i) => { for (const m of piece.members) of[m] = i + 1 })
+  return { of, count: long.length }
+}
+
+// `worn`: { points, normals } of the clothes worn under this garment, which it has to stay outside of as well.
+function buildGarment(parts, body, worn = null) {
   const cfg = parts[0].cfg
   const first = parts[0].entry
   let up = body.up
@@ -332,26 +420,36 @@ function buildGarment(parts, body) {
   }
 
   // guides: spread evenly, each new one where the garment is furthest from any so far
-  const stride = Math.max(1, Math.floor(n / 5000))
-  const pool = []
-  for (let i = 0; i < n; i += stride) pool.push(i)
-  const far = new Float32Array(pool.length).fill(Infinity)
+  const locks = cfg.locks > 0 && cfg.hold === 'scalp' ? findLocks(parts, total, unit) : null
   const guides = []
+  const lock = [] // of each guide
   const spacing2 = Math.max(0.01, cfg.spacing ?? 0.07) ** 2
   const height = (i) => X[i * DIM] * up.x + X[i * DIM + 1] * up.y + X[i * DIM + 2] * up.z
-  let next = pool.reduce((best, i) => (height(i) > height(best) ? i : best), pool[0])
-  while (guides.length < MAX_GUIDES) {
-    guides.push(next)
-    let worst = -1
-    let at = -1
-    for (let s = 0; s < pool.length; s++) {
-      const d = d2(pool[s], next)
-      if (d < far[s]) far[s] = d
-      if (far[s] > worst) { worst = far[s]; at = s }
+  const spread = (members, apart2, most, name) => {
+    const stride = Math.max(1, Math.floor(members.length / 5000))
+    const pool = members.filter((_, i) => i % stride === 0)
+    const far = new Float32Array(pool.length).fill(Infinity)
+    let next = pool.reduce((best, i) => (height(i) > height(best) ? i : best), pool[0])
+    for (let count = 0; count < most; count++) {
+      guides.push(next)
+      lock.push(name)
+      let worst = -1
+      let at = -1
+      for (let s = 0; s < pool.length; s++) {
+        const d = d2(pool[s], next)
+        if (d < far[s]) far[s] = d
+        if (far[s] > worst) { worst = far[s]; at = s }
+      }
+      if (worst < apart2) break
+      next = pool[at]
     }
-    if (worst < spacing2) break
-    next = pool[at]
   }
+  if (locks) {
+    const members = Array.from({ length: locks.count + 1 }, () => [])
+    for (let i = 0; i < n; i++) members[locks.of[i]].push(i)
+    const each = Math.floor(MAX_LOCK_GUIDES / (locks.count + 1))
+    members.forEach((list, k) => { if (list.length) spread(list, Math.max(spacing2, LOCK_SPACING ** 2), each, k) })
+  } else spread(Array.from({ length: n }, (_, i) => i), spacing2, MAX_GUIDES, 0)
   const G = guides.length
   const P = guides.map((i) => new THREE.Vector3(X[i * DIM], X[i * DIM + 1], X[i * DIM + 2]))
   const H = guides.map(height)
@@ -364,6 +462,7 @@ function buildGarment(parts, body) {
   // how far from the skin each guide sits
   const skin = body.skin || new Float32Array(0)
   const wall = new Float32Array(G * 4) // which way is out of the skin next to each, and how far in it may go
+  const room = new Float32Array(G) // how much of that is free, with a shirt in between
   const gap = P.map((p, g) => {
     let best = Infinity
     let at = -1
@@ -373,6 +472,24 @@ function buildGarment(parts, body) {
     }
     if (at < 0) return 0
     const d = Math.sqrt(best)
+    room[g] = d
+    // the shirt in between, where there is one: its nearest point on the way from the skin to here
+    if (worn) {
+      let near = best
+      let on = -1
+      for (let s = 0; s < worn.points.length; s += 3) {
+        const e = (worn.points[s] / unit - p.x) ** 2 + (worn.points[s + 1] / unit - p.y) ** 2 + (worn.points[s + 2] / unit - p.z) ** 2
+        if (e < near) { near = e; on = s }
+      }
+      if (on >= 0) {
+        room[g] = Math.sqrt(near)
+        if (room[g] < 0.08) {
+          for (let k = 0; k < 3; k++) wall[4 * g + k] = worn.normals[on + k]
+          wall[4 * g + 3] = room[g] * (cfg.give ?? 0.3)
+          return d
+        }
+      }
+    }
     if (d < 0.08) {
       for (let k = 0; k < 3; k++) wall[4 * g + k] = body.skinNormals[at + k]
       wall[4 * g + 3] = d * (cfg.give ?? 0.3)
@@ -405,6 +522,12 @@ function buildGarment(parts, body) {
       for (let i = 0; i < n; i += 1) if (total[i][2] && d2(i, guides[g]) < spacing2 * 0.3) { held[g] = 1; break }
     }
   }
+  // every lock grows from the head at its highest point
+  if (locks) {
+    const roots = new Map()
+    for (let g = 0; g < G; g++) if (lock[g] && !(H[g] <= H[roots.get(lock[g])])) roots.set(lock[g], g)
+    for (const g of roots.values()) held[g] = 1
+  }
   if (!held.includes(1)) held[H.indexOf(top)] = 1
 
   // what hangs from what: the way back to a held guide in short hops
@@ -420,7 +543,7 @@ function buildGarment(parts, body) {
     done[g] = 1
     order.push(g)
     for (let i = 0; i < G; i++) {
-      if (done[i]) continue
+      if (done[i] || (lock[i] && lock[i] !== lock[g])) continue // a lock hangs from itself only
       const hop = d2(guides[g], guides[i])
       if (cost[g] + hop < cost[i]) {
         cost[i] = cost[g] + hop
@@ -461,7 +584,8 @@ function buildGarment(parts, body) {
   const near = 5
   const nbr = new Int32Array(G * near).fill(-1)
   for (let g = 0; g < G; g++) {
-    const list = guides.map((i, j) => [d2(i, guides[g]), j]).filter(([, j]) => j !== g).sort((x, y) => x[0] - y[0])
+    // (a lock: the locks beside it)
+    const list = guides.map((i, j) => [d2(i, guides[g]), j]).filter(([, j]) => j !== g && !(lock[g] && lock[j] === lock[g])).sort((x, y) => x[0] - y[0])
     for (let k = 0; k < near && k < list.length; k++) nbr[g * near + k] = list[k][1]
   }
 
@@ -476,13 +600,13 @@ function buildGarment(parts, body) {
     const limbs = body.segments.map((s, i) => [s, i, region[g] === s.region]).sort((x, y) => x[2] - y[2])
     limbs.forEach(([s, i, mine]) => {
       const arm = s.region === 2 || s.region === 3
-      if (!mine && (region[g] === 2 || region[g] === 3 || arm)) return // sleeves only mind their own arm
+      if (!mine && (region[g] === 2 || region[g] === 3 || (arm && !locks))) return // sleeves only mind their own arm; locks fall over the shoulders
       nearOnSegment(_a, s.a, s.b, _b)
       const d = _b.distanceTo(_a) / unit
       // its own limb: as thick as it is right here (what lies between it and the skin is the gap). Another limb
       // that swings into it: as thick as that limb is in general.
-      const own = d - gap[g] * (cfg.give ?? 0.3)
-      hits.push(g, i, mine ? own : Math.min(own, s.radius / unit + 0.012))
+      const own = d - room[g] * (cfg.give ?? 0.3)
+      hits.push(g, i, mine ? own : Math.min(own, s.radius / unit + (locks ? 0.03 : 0.012)))
     })
   }
 
@@ -492,13 +616,16 @@ function buildGarment(parts, body) {
   for (const part of parts) { part.verts = []; part.at = []; part.count = []; part.gi = []; part.gw = [] }
   const C = new Float32Array(G * DIM)
   guides.forEach((i, g) => C.set(X.subarray(i * DIM, i * DIM + DIM), g * DIM))
+  const own = new Map() // lock -> its guides
+  lock.forEach((k, g) => (own.get(k) || own.set(k, []).get(k)).push(g))
   const bestD = new Float64Array(INFLUENCES + 1)
   const bestG = new Int32Array(INFLUENCES + 1)
   for (let i = 0; i < n; i++) {
     bestD.fill(Infinity)
     bestG.fill(-1)
     const o = i * DIM
-    for (let g = 0, c = 0; g < G; g++, c += DIM) {
+    for (const g of own.get(locks ? locks.of[i] : 0)) {
+      const c = g * DIM
       const worst = bestD[INFLUENCES]
       const ax = X[o] - C[c], ay = X[o + 1] - C[c + 1], az = X[o + 2] - C[c + 2]
       let d = ax * ax + ay * ay + az * az
@@ -548,6 +675,9 @@ function buildGarment(parts, body) {
     part.list = null
   }
 
+  // No two locks are alike: each is a little stiffer or looser than the next, so they drift apart as they swing.
+  const vary = locks ? Float32Array.from(lock, (k) => 2 * ((k * 0.61803398875) % 1) - 1) : null
+
   // the skin weights of the vertex each guide sits on
   const source = guides.map((i) => {
     const [p, v] = total[i]
@@ -565,7 +695,7 @@ function buildGarment(parts, body) {
   })
 
   return {
-    parts, cfg, body, G, unit, up, source, order, parent, held, depth, lim, near, nbr, region, gap,
+    parts, cfg, body, G, unit, up, source, order, parent, held, depth, lim, near, nbr, region, gap, lock, vary,
     hits: Float32Array.from(hits), hitAt, wall,
     outward: new Float32Array(G * 3), // `wall`, as the pose has turned it
     rest: new Float32Array(G * 3), // gravity the modelled shape already holds up
@@ -577,6 +707,24 @@ function buildGarment(parts, body) {
     g: new Float32Array(G * 3), q: new Float32Array(G * 4),
     ready: false, scale: 1,
   }
+}
+
+// The outer side of the shirts worn under a jacket or hoodie, where they were modelled.
+function wornUnder(parts) {
+  const points = []
+  const normals = []
+  for (const { entry } of parts) {
+    const { bv, geo, nVerts, mesh } = entry
+    const nm = geo.getAttribute('normal')
+    if (!nm || !entry.skinned) continue
+    const stride = Math.max(1, Math.floor(nVerts / 4000))
+    for (let v = 0; v < nVerts; v += stride) {
+      points.push(bv[3 * v], bv[3 * v + 1], bv[3 * v + 2])
+      _c.fromBufferAttribute(nm, v).transformDirection(mesh.bindMatrix)
+      normals.push(_c.x, _c.y, _c.z)
+    }
+  }
+  return points.length ? { points, normals } : null
 }
 
 // --- running -------------------------------------------------------------------------------------------
@@ -717,6 +865,7 @@ function step(z, h, f0, f1) {
   const ride = carry * 0.5 // the share of the body's movement it simply goes along with, so a bounce does not throw it about
   const range = (cfg.range ?? 0.05) * scale
   const df = (f1 - f0) / h
+  const apart = z.vary ? Math.max(0, Math.min(1, cfg.locks ?? 0)) : 0
   for (let i = 0; i < p.length; i++) p[i] += ride * (T[i] - T0[i]) * (f1 - f0)
   old.set(p)
   for (let i = 0; i < goal.length; i++) goal[i] = T0[i] + (T[i] - T0[i]) * f1
@@ -733,10 +882,13 @@ function step(z, h, f0, f1) {
     const rx = goal[a] - goal[b], ry = goal[a + 1] - goal[b + 1], rz = goal[a + 2] - goal[b + 2]
     turn(q, j, rx, ry, rz)
     const hx = vec[0], hy = vec[1], hz = vec[2]
+    const own = apart ? 1 + 0.5 * apart * z.vary[i] : 1
+    const kOwn = k * own
+    const keepOwn = apart ? keep ** (2 - own) : keep
     const home = [p[b] + hx, p[b + 1] + hy, p[b + 2] + hz]
     for (let r = 0; r < 3; r++) {
       const along = carry * (1 - ride) * (T[a + r] - T0[a + r]) * df
-      v[a + r] = along + (v[a + r] - along) * keep + (k * (home[r] - p[a + r]) + g[a + r] * scale) * h
+      v[a + r] = along + (v[a + r] - along) * keepOwn + (kOwn * (home[r] - p[a + r]) + g[a + r] * scale) * h
       p[a + r] += v[a + r] * h
     }
     keepLength(z, a, b, hx, hy, hz)
@@ -744,7 +896,7 @@ function step(z, h, f0, f1) {
     swing(q, j, i, hx, hy, hz, p[a] - p[b], p[a + 1] - p[b + 1], p[a + 2] - p[b + 2])
   }
   // neighbours share their swing, so it moves as cloth and not as separate strings; then the body has the last word
-  const mix = 1 - (1 - Math.min(1, cfg.together ?? 0.4) * 0.6) ** (h / STEP)
+  const mix = 1 - (1 - Math.min(1, cfg.together ?? 0.4) * 0.6 * (1 - 0.9 * apart)) ** (h / STEP)
   const from = z.shared || (z.shared = new Float32Array(p.length))
   for (let i = 0; i < p.length; i++) from[i] = p[i] - goal[i]
   for (const i of order) {
@@ -932,7 +1084,14 @@ let garments = new Map() // key -> garment
 export const getGarments = () => [...garments.values()]
 
 // wanted: [{ entry, cfg }] for every running game zone; meshes: every mesh there is (to find the body).
-export function syncGameCloth(wanted, meshes) {
+// outfits: mesh uuid → { names, worn } for the parts of models that have outfits (outfits.js, outfitsOfMeshes).
+export function syncGameCloth(wanted, meshes, outfits = new Map()) {
+  // the outfits a part is seen in: only the worn one for what is on now, its own for what is put away
+  const seenIn = (mesh) => {
+    const o = outfits.get(mesh.uuid)
+    if (!o) return null
+    return o.worn != null && (!o.names || o.names.includes(o.worn)) ? [o.worn] : o.names
+  }
   const groups = new Map()
   for (const { entry, cfg } of wanted) {
     const key = `${entry.root.uuid}|${cfg.group || cfg.id}`
@@ -943,22 +1102,29 @@ export function syncGameCloth(wanted, meshes) {
   const bodies = new Map()
   const garmentMeshes = new Set(wanted.map((w) => w.entry.mesh))
   for (const [key, parts] of groups) {
-    const built = parts.map(({ entry, cfg }) => `${entry.geo.uuid}:${structureOf(cfg)}`).join('|')
+    // a shirt under a jacket keeps the jacket off itself, and a waistband the loose shirt that hangs over it
+    const { root } = parts[0].entry
+    const worn = seenIn(parts[0].entry.mesh)
+    const under = LAYER_UNDER[parts[0].cfg.preset]
+    const inner = under ? wanted.filter((w) => w.entry.root === root && under.includes(w.cfg.preset) && together(worn, outfits.get(w.entry.mesh.uuid)?.names)) : []
+    const own = meshes.filter((m) => { for (let o = m; o; o = o.parent) if (o === root) return true; return false })
+    // a character can have a body for each outfit: only the one under this garment counts
+    const skin = own.filter((m) => isSkin(m, garmentMeshes) && together(worn, outfits.get(m.uuid)?.names))
+    const bodyKey = [root, ...(outfits.size ? skin : [])].map((o) => o.uuid).join()
+    const built = [...[...parts, ...inner].map(({ entry, cfg }) => `${entry.geo.uuid}:${structureOf(cfg)}`), bodyKey].join('|')
     const have = garments.get(key)
     if (have?.built === built) {
       have.cfg = parts[0].cfg
       next.set(key, have)
       continue
     }
-    const root = parts[0].entry.root
-    let body = bodies.get(root)
+    let body = bodies.get(bodyKey)
     if (!body) {
-      const own = meshes.filter((m) => { for (let o = m; o; o = o.parent) if (o === root) return true; return false })
       body = bodyOf(own.length ? own : [parts[0].entry.mesh])
-      measureSkin(body, own, garmentMeshes)
-      bodies.set(root, body)
+      measureSkin(body, skin)
+      bodies.set(bodyKey, body)
     }
-    const garment = buildGarment(parts, body)
+    const garment = buildGarment(parts, body, inner.length ? wornUnder(inner) : null)
     if (!garment) continue
     garment.built = built
     garment.key = key

@@ -1,4 +1,6 @@
 import { describe, it, expect } from 'vitest'
+import * as THREE from 'three'
+import { headwearMask, isHeadwearName } from '../three/autoRig.js'
 import { detectLandmarks } from '../three/autoRigDetect.js'
 import { guessLandmarks, boxOfPositions, LANDMARK_IDS, validateLandmarks } from '../three/autoRigMath.js'
 
@@ -105,6 +107,46 @@ describe('Auto Rigger mesh-based marker placement', () => {
       expect(det.notes.join(' ')).not.toMatch(/hand measured at/)
     })
   }
+  it('puts the shoulders in the same place in a baggy jacket and on a narrow waist', () => {
+    const { pos, joints } = body({ pose: 'T' })
+    const dressed = (radius) => {
+      const top = []
+      capsule(top, [0, 1.0, 0], [0, 1.3, 0], radius)
+      const all = new Float32Array(pos.length + top.length)
+      all.set(pos)
+      all.set(top, pos.length)
+      return detectLandmarks(all).landmarks
+    }
+    const slim = pos.filter((_, i) => { const v = i - (i % 3); return !(pos[v + 1] > 0.95 && pos[v + 1] < 1.3 && Math.abs(pos[v]) > 0.1) })
+    for (const [what, L] of [['jacket', dressed(0.25)], ['narrow waist', detectLandmarks(slim).landmarks]]) {
+      for (const k of ['l', 'r']) expect(Math.abs(L[k + '_shoulder'][0] - joints[k + '_shoulder'][0]), what).toBeLessThan(0.02)
+    }
+  })
+  it('finds the neck behind long hair and headphones when told which vertices those are', () => {
+    const { pos } = body({ pose: 'T' })
+    const bare = detectLandmarks(pos).landmarks
+    const hair = []
+    for (const x of [-0.06, 0, 0.06]) capsule(hair, [x, 1.2, -0.06], [x, 1.66, -0.06], 0.035) // hanging down behind the neck
+    for (const x of [-0.07, 0.07]) capsule(hair, [x, 1.42, 0.02], [x, 1.47, 0.02], 0.03) // round the neck
+    const all = new Float32Array(pos.length + hair.length)
+    all.set(pos)
+    all.set(hair, pos.length)
+    const headwear = new Uint8Array(all.length / 3).fill(1, pos.length / 3)
+    const found = detectLandmarks(all, null, { headwear }).landmarks
+    expect(dist(found.neck, bare.neck)).toBeLessThan(0.01)
+    expect(dist(found.head, bare.head)).toBeLessThan(0.01)
+    // a mask over everything up there must not lose the neck altogether
+    expect(validateLandmarks(detectLandmarks(all, null, { headwear: new Uint8Array(all.length / 3).fill(1) }).landmarks)).toEqual([])
+  })
+  it('knows hair and headwear by name, and marks their vertices in the order the detector reads them', () => {
+    for (const name of ['HairStrands', 'Hair_01', 'Headphones_2', 'PonyTail', 'Hat', 'Scarf']) expect(isHeadwearName(name), name).toBe(true)
+    for (const name of ['Body_1', 'Head', 'Chair', 'Shirt', 'Hoodie', 'WhatNot', '']) expect(isHeadwearName(name), name).toBe(false)
+    const root = new THREE.Group()
+    const part = (name, count) => Object.assign(new THREE.Mesh(new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array(count * 3), 3))), { name })
+    root.add(part('Body', 3), Object.assign(part('Hair_hidden', 5), { visible: false }), part('Hair', 2), part('Shoes', 1))
+    expect(Array.from(headwearMask(root))).toEqual([0, 0, 0, 1, 1, 0])
+    expect(headwearMask(new THREE.Group().add(part('Body', 3)))).toBe(null)
+  })
   it('depth (Z) comes from the body: a body standing off-centre in Z gets markers at that depth', () => {
     const { pos } = body({ pose: 'T' })
     const shifted = pos.map((v, i) => (i % 3 === 2 ? v + 0.4 : v))

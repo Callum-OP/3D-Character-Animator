@@ -39,6 +39,7 @@ describe('bakeRigSource (what Blender receives for any model)', () => {
     expect(src.name).toBe('hero.glb')
     expect(src.box.max[1] - src.box.min[1]).toBeCloseTo(live.max.y - live.min.y, 3)
     expect(src.box.max[2] - src.box.min[2]).toBeCloseTo(live.max.z - live.min.z, 3)
+    expect(src.group.children[0].name).toBe('Body') // the marker detection goes by the names
     const j = glbJson(src.data)
     expect(j.skins).toBeUndefined() // nothing to misread
     expect(j.meshes.length).toBe(1)
