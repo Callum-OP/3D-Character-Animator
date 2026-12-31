@@ -3619,11 +3619,13 @@ function animationSpecs(id, all) {
 const breathe = () => new Promise((resolve) => setTimeout(resolve, 0)) // let the progress text paint
 
 export async function exportFbxModel(target, name = 'scene', {
-  animation = true, poseMode = 'current', clips = 'all', rig = 'auto', bakeLook = false, combineMeshes: combineOption = false, includeHidden = false, onStatus = () => {},
+  animation = true, poseMode = 'current', clips = 'all', rig = 'auto', bakeLook = false, combineMeshes: combineWanted = false, includeHidden = false, physics = false, onStatus = () => {},
 } = {}) {
   const bridge = fbxBridge()
   if (!bridge) return { ok: false, message: FBX_WEB_MESSAGE }
   const unity = target === 'unity'
+  const setUp = unity && physics // scripts, cloth and a prefab with it: those need the parts to stay apart
+  const combineOption = combineWanted && !setUp
   const all = getAllRootsForExport({ includeHidden })
   // A prop held by a bone is already inside its character, and moves with it there.
   const isInside = (root) => all.some((other) => other.root !== root && !!root.parent && isWithin(root.parent, other.root))
@@ -3641,10 +3643,11 @@ export async function exportFbxModel(target, name = 'scene', {
     resumeSoftCloth()
   }
   try {
-    const [{ GLTFExporter }, rigs, unityPackage] = await Promise.all([
+    const [{ GLTFExporter }, rigs, unityPackage, unityPhysics] = await Promise.all([
       import('three/examples/jsm/exporters/GLTFExporter.js'),
       import('./exportRig.js'),
       import('./unityPackage.js'),
+      setUp ? import('./unityPhysics.js') : null,
     ])
     const look = useStore.getState().materialLook
     const lookApplies = resolveTextureLook(look, 'character') !== null || resolveTextureLook(look, 'object') !== null
@@ -3737,12 +3740,20 @@ export async function exportFbxModel(target, name = 'scene', {
         const fits = unityPackage.looksHumanoid(bones.map((b) => b.name))
         rigType = rig === 'auto' ? (fits ? 'humanoid' : 'generic') : rig
       }
+      let setup = null
+      if (setUp && model) {
+        onStatus(`Working out the cloth and hair of ${objName}…`)
+        await breathe()
+        const s = useStore.getState()
+        const character = id === state.activeCharacterId ? s : s.characters[id]
+        setup = unityPhysics.buildUnitySetup(built, model.meshes, character?.meshOverrides || {}, { cloth: character?.softClothEnabled !== false })
+      }
       onStatus(`Packing ${objName}…`)
       const out = await writeGlb(built.root, builder)
       builder = rigs.createTrackBuilder(fps)
       const used = out.frames ? ranges : []
       clipCount += used.length
-      jobs.push({ name: objName || 'Model', ...out, clips: used, rig: rigType })
+      jobs.push({ name: objName || 'Model', ...out, clips: used, rig: rigType, setup })
     }
     if (!unity) jobs.push({ name, ...(await writeGlb(scene, builder)) })
     restore() // the scene is no longer needed; don't hold cloth still while Blender works
@@ -3778,10 +3789,13 @@ export async function exportFbxModel(target, name = 'scene', {
       const index = result.models.findIndex((m) => m.fbx === f.path)
       if (index >= 0) {
         const job = jobs[index]
-        return { path, data: f.data, meta: (guid) => unityPackage.modelMeta(guid, { clips: job.clips, rig: job.rig }) }
+        return { path, data: f.data, meta: (guid) => unityPackage.modelMeta(guid, { clips: job.clips, rig: job.rig, readable: !!job.setup }) }
       }
       return { path, data: f.data, meta: (guid) => unityPackage.textureMeta(guid, { normalMap: normalMaps.has(f.path.split('/').pop()) }) }
     })
+    const withSetup = result.models.map((m, i) => ({ fbx: m.fbx, name: m.fbx.replace(/\.fbx$/i, ''), setup: jobs[i].setup })).filter((m) => m.setup)
+    if (withSetup.length) files.push(...unityPhysics.setupFiles(folder, withSetup))
+    if (combineWanted && setUp) notes.push('Combine meshes was left off, because the physics setup needs the separate parts.')
     onStatus('Packing the Unity package…')
     downloadBlob(await unityPackage.buildUnityPackage(files), `${safe(name)}_${timestamp()}.unitypackage`)
     const humanoids = jobs.filter((j) => j.rig === 'humanoid').length
@@ -3789,7 +3803,9 @@ export async function exportFbxModel(target, name = 'scene', {
       ok: true,
       message:
         `Unity package saved: ${plural(jobs.length, 'model')}${clipCount ? `, ${plural(clipCount, 'animation clip')}` : ''}` +
-        `${humanoids ? `, ${humanoids} set up as Humanoid` : ''}. Double-click it with your Unity project open; it goes in ${folder}.${tail}`,
+        `${humanoids ? `, ${humanoids} set up as Humanoid` : ''}. Double-click it with your Unity project open; it goes in ${folder}.` +
+        `${withSetup.length ? ` ${withSetup.map((m) => unityPhysics.describeSetup(m)).join(' ')} Unity makes the prefab${withSetup.length === 1 ? '' : 's'} right after importing.` : ''}` +
+        (notes.length ? ` ${notes.join(' ')}` : ''),
     }
   } catch (err) {
     return { ok: false, message: 'Export failed: ' + (err && err.message ? err.message : String(err)) }

@@ -809,13 +809,27 @@ function fromLimb(o, x, y, z) {
   return Math.sqrt(out[0] * out[0] + out[1] * out[1] + out[2] * out[2])
 }
 
-function keepOut(z, g) {
-  const { hits, hitAt, segs, p, goal, scale, outward, wall } = z
+export function keepOut(z, g) {
+  const { hits, hitAt, segs, p, goal, scale, outward, wall, lim, cfg } = z
   const i = 3 * g
   for (let h = hitAt[g]; h < hitAt[g + 1]; h += 3) {
     const o = segs[hits[h + 1]]
     let want = hits[h + 2] * scale
-    const d = fromLimb(o, p[i], p[i + 1], p[i + 2])
+    // On the other side of the limb, though it cannot swing far enough to have gone round: a shove or a long frame threw
+    // it through. Back to the side, from where it finds its way home; else it would be pushed out in front.
+    fromLimb(o, goal[i], goal[i + 1], goal[i + 2])
+    const [ax, ay, az] = out
+    let d = fromLimb(o, p[i], p[i + 1], p[i + 2])
+    const across = out[0] * ax + out[1] * ay + out[2] * az
+    const away = ax * ax + ay * ay + az * az
+    const most = (cfg.range ?? 0.05) * scale * lim[g]
+    if (across < 0 && away > 1e-9 && most * most < away + Math.min(want * want, away)) {
+      const back = across / away
+      p[i] -= ax * back
+      p[i + 1] -= ay * back
+      p[i + 2] -= az * back
+      d = fromLimb(o, p[i], p[i + 1], p[i + 2])
+    }
     if (d >= want) continue
     const [ox, oy, oz] = out
     // the pose itself may put it closer (a bent knee, crossed legs): then that is close enough
@@ -1086,6 +1100,17 @@ export const getGarments = () => [...garments.values()]
 // wanted: [{ entry, cfg }] for every running game zone; meshes: every mesh there is (to find the body).
 // outfits: mesh uuid → { names, worn } for the parts of models that have outfits (outfits.js, outfitsOfMeshes).
 export function syncGameCloth(wanted, meshes, outfits = new Map()) {
+  const next = makeGarments(wanted, meshes, outfits, garments)
+  for (const z of garments.values()) if (next.get(z.key) !== z) z.parts.forEach(detach)
+  garments = next
+  assignSlots()
+}
+
+// The same garments, built apart from the ones that are running (for the Unity export, unityPhysics.js).
+export const buildGarments = (wanted, meshes, outfits = new Map()) => [...makeGarments(wanted, meshes, outfits, new Map()).values()]
+
+// -> key → garment; one from `running` is used again when nothing it is built from has changed.
+function makeGarments(wanted, meshes, outfits, running) {
   // the outfits a part is seen in: only the worn one for what is on now, its own for what is put away
   const seenIn = (mesh) => {
     const o = outfits.get(mesh.uuid)
@@ -1112,7 +1137,7 @@ export function syncGameCloth(wanted, meshes, outfits = new Map()) {
     const skin = own.filter((m) => isSkin(m, garmentMeshes) && together(worn, outfits.get(m.uuid)?.names))
     const bodyKey = [root, ...(outfits.size ? skin : [])].map((o) => o.uuid).join()
     const built = [...[...parts, ...inner].map(({ entry, cfg }) => `${entry.geo.uuid}:${structureOf(cfg)}`), bodyKey].join('|')
-    const have = garments.get(key)
+    const have = running.get(key)
     if (have?.built === built) {
       have.cfg = parts[0].cfg
       next.set(key, have)
@@ -1130,9 +1155,7 @@ export function syncGameCloth(wanted, meshes, outfits = new Map()) {
     garment.key = key
     next.set(key, garment)
   }
-  for (const z of garments.values()) if (next.get(z.key) !== z) z.parts.forEach(detach)
-  garments = next
-  assignSlots()
+  return next
 }
 
 // Forget the garments these meshes are part of (what is left of them is built again by the next sync).

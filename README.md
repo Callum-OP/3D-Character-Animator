@@ -194,6 +194,8 @@ mocap retargeting, allows mesh-level edits for accessories and clothing, and add
   `.fbx` at its own origin, with every clip named and split, textures, and the import settings (Humanoid or Generic rig,
   normal maps) already made. Double-click it with a Unity project open. Object motion, cameras and lights are not
   included, and see-through materials may need their Surface Type set in Unity.
+  With **Add physics setup** on (Export panel ▸ Export to Unity), each character also gets a prefab: its Game cloth and
+  hair move in Unity as they do in the app (on the graphics card, so it costs little), all outfits are there with a switcher, and materials and an animator are set up.
 - **Extra usability tools** — one-click presets, help overlays, per-part hide/
   show controls, FPS/memory readouts, a reference grid, and a practical UI tuned
   for quick iteration.

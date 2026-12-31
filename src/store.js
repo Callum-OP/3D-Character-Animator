@@ -15,7 +15,7 @@ const APP_SETTINGS_FIELDS = [
   'undoLimit', 'cameraIgnoresUndo', 'settingsVersion',
   'startWithSampleBaseModel',
   'exportScale', 'exportImageResolution', 'exportVideoResolution', 'exportAspect',
-  'exportVideoFps', 'exportVideoQuality', 'exportVideoFormat', 'showTargetFrameRateInPreview', 'exportBvhApplySpeed', 'exportSkipHidden',
+  'exportVideoFps', 'exportVideoQuality', 'exportVideoFormat', 'showTargetFrameRateInPreview', 'exportBvhApplySpeed', 'exportSkipHidden', 'exportUnityPhysics',
   'showGrid', 'showGround', 'solidBackground', 'backgroundColor', 'shadows', 'showStats', 'showTimelineBar',
   'performanceMode', 'performanceBackgroundObjects', 'performanceLowPoly',
   'performanceResolution', 'performanceEffects', 'autoDecimate', 'importTextureLimit', 'edgeSmoothing', 'qualityPreset', 'advancedLighting',
@@ -542,6 +542,7 @@ export const useStore = create((set) => ({
   exportVideoFormat: 'mp4', // 'mp4' (falls back to webm if unsupported) | 'webm'
   exportBvhApplySpeed: false, // bake the Animate panel's playback speed into an exported .bvh
   exportSkipHidden: true, // leave hidden objects and parts out of exported 3D files
+  exportUnityPhysics: false, // Unity package: add scripts, cloth / hair physics, outfits and a prefab
   recording: false, // true while capturing a video
   previewing: false, // true while playing a shot preview (no capture)
 
@@ -555,6 +556,7 @@ export const useStore = create((set) => ({
   setExportVideoFormat: (exportVideoFormat) => set({ exportVideoFormat }),
   setExportBvhApplySpeed: (exportBvhApplySpeed) => set({ exportBvhApplySpeed: !!exportBvhApplySpeed }),
   setExportSkipHidden: (exportSkipHidden) => set({ exportSkipHidden: !!exportSkipHidden }),
+  setExportUnityPhysics: (exportUnityPhysics) => set({ exportUnityPhysics: !!exportUnityPhysics }),
   setRecording: (recording) => set({ recording }),
   setPreviewing: (previewing) => set({ previewing }),
 

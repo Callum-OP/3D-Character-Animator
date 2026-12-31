@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import * as THREE from 'three'
-import { GAME_PRESETS, getGarments, makeGameZone, planGameCloth, zoneInOutfit } from '../three/gameCloth.js'
+import { GAME_PRESETS, getGarments, keepOut, makeGameZone, planGameCloth, zoneInOutfit } from '../three/gameCloth.js'
 import { disposeSoftCloth, makeSoftZone, settleSoftCloth, stepSoftCloth, syncSoftCloth } from '../three/softcloth.js'
 import { installRigDeltaShader } from '../three/rigDeltaShader.js'
 
@@ -146,6 +146,20 @@ describe('Game cloth motion', () => {
     run(who, zone, 5)
     run(who, zone, 1, () => who.root.position.set(5, 0, 0))
     expect(drift(getGarments()[0])).toBeLessThan(1e-4)
+  })
+  it('brings hair thrown through the body back to its own side, unless it can swing that far', () => {
+    // one guide 10 cm behind an upright limb 10 cm thick, thrown 2 cm out in front of its middle
+    const thrown = (range) => {
+      const z = {
+        cfg: { range }, scale: 1, lim: [1], region: [0], body: { segments: [{ region: 1 }] }, segs: [[0, 0, 0, 0, 1, 0]],
+        hits: [0, 0, 0.1], hitAt: [0, 3], goal: [0, 0.5, -0.1], p: [0.03, 0.5, 0.02], outward: [0, 0, 0], wall: [0, 0, 0, 0],
+      }
+      keepOut(z, 0)
+      expect(Math.hypot(z.p[0], z.p[2])).toBeCloseTo(0.1, 6) // out of the limb either way
+      return z.p[2]
+    }
+    expect(thrown(0.13)).toBeLessThan(1e-6)
+    expect(thrown(0.3)).toBeGreaterThan(0.05)
   })
   it('works on a prop without a skeleton', () => {
     const flag = new THREE.Mesh(new THREE.PlaneGeometry(1, 1, 8, 8), new THREE.MeshBasicMaterial())

@@ -427,3 +427,27 @@ describe('Leave out hidden objects and parts', () => {
     useStore.getState().setExportSkipHidden(true)
   })
 })
+
+describe('Unity physics setup', () => {
+  it('is off to begin with, and keeps the parts apart when it is on', async () => {
+    window.animare = { blender: { exportFbx: vi.fn() } }
+    try {
+      render(<ExportPanel />)
+      openSection('Export to Unity')
+      const toggle = screen.getByLabelText('Add physics setup')
+      const save = screen.getByRole('button', { name: 'Save Unity package' })
+      expect(toggle.checked).toBe(false)
+      fireEvent.click(save)
+      await waitFor(() => expect(exportFbxModel).toHaveBeenLastCalledWith('unity', expect.anything(), expect.objectContaining({ physics: false })))
+      await waitFor(() => expect(toggle.disabled).toBe(false))
+      fireEvent.click(toggle)
+      const combine = screen.getAllByLabelText(/Combine each/).at(-1)
+      expect(combine.disabled).toBe(true)
+      fireEvent.click(save)
+      await waitFor(() => expect(exportFbxModel).toHaveBeenLastCalledWith('unity', expect.anything(), expect.objectContaining({ physics: true })))
+    } finally {
+      delete window.animare
+      useStore.getState().setExportUnityPhysics(false)
+    }
+  })
+})

@@ -83,3 +83,11 @@ describe('Unity package', () => {
     expect(unityClipNames(['Armature|Walk', 'walk', 'a/b', ''])).toEqual(['Walk', 'walk 2', 'a_b', 'Animation'])
   })
 })
+
+it('faces Unity forward, and keeps a clip from lifting the character off the ground', () => {
+  const meta = modelMeta('0'.repeat(32), { clips: [{ name: 'Kick', firstFrame: 0, lastFrame: 9, loop: false }], rig: 'humanoid' })
+  expect(meta).toContain('bakeAxisConversion: 0')
+  expect(meta).toContain('loopBlendPositionY: 1')
+  expect(meta).toContain('isReadable: 0')
+  expect(modelMeta('0'.repeat(32), { readable: true })).toContain('isReadable: 1')
+})

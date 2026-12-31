@@ -1,0 +1,35 @@
+// Made for AnimareCloth.cs: moves the vertices of one mesh along with the guides next to them, before Unity skins it.
+#pragma kernel Follow
+
+struct Affine { float3 x, y, z, t; };
+struct Point { float3 at; int vertex; float3 normal; int start; };
+struct Link { int guide; float weight; };
+
+StructuredBuffer<Point> _Points;
+StructuredBuffer<Link> _Links;
+StructuredBuffer<Affine> _Add;
+RWByteAddressBuffer _Out;
+int _Count, _Stride, _AtOffset, _NormalOffset;
+float _Blend;
+float4 _FromX, _FromY, _FromZ, _FromT;
+
+float3 Turn(float3 v) { return _FromX.xyz * v.x + _FromY.xyz * v.y + _FromZ.xyz * v.z; }
+
+[numthreads(64, 1, 1)]
+void Follow(uint3 id : SV_DispatchThreadID)
+{
+    if ((int)id.x >= _Count) return;
+    Point p = _Points[id.x];
+    int end = _Points[id.x + 1].start;
+    float3 move = 0, turn = 0;
+    for (int e = p.start; e < end; e++)
+    {
+        Link l = _Links[e];
+        Affine a = _Add[l.guide];
+        move += (a.x * p.at.x + a.y * p.at.y + a.z * p.at.z + a.t) * l.weight;
+        turn += (a.x * p.normal.x + a.y * p.normal.y + a.z * p.normal.z) * l.weight;
+    }
+    int to = p.vertex * _Stride;
+    _Out.Store3(to + _AtOffset, asuint(Turn(p.at + move * _Blend) + _FromT.xyz));
+    if (_NormalOffset >= 0) _Out.Store3(to + _NormalOffset, asuint(Turn(p.normal + turn * _Blend)));
+}

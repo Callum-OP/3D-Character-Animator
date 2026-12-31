@@ -98,6 +98,10 @@ The same bridge runs the other way for **Export ▸ FBX** and **Export to Unity*
 * `src/three/unityPackage.js` wraps the files in a `.unitypackage`. All clips sit end to end on one take
   (`Take 001`) and the `.meta` cuts them into named clips: Blender's one-take-per-action modes mix up shape keys and
   multiple objects. Asset GUIDs come from the path, so exporting again updates the assets in a project.
+* `src/three/unityPhysics.js` ("Add physics setup") builds the Game cloth of every outfit on the clean rig and writes it to
+  `<name>_setup.json`. The C# in `src/three/unity` goes into the package: `AnimareSetup` turns the `.json` and `.fbx` into a
+  prefab, `AnimareCloth` runs the same steps as `gameCloth.js` (change both together) and moves the vertices with `AnimareCloth.compute`, `AnimareOutfits` switches outfits.
+  An `.fbx` does not keep the order of the vertices, so they are found again in Unity by place and UV.
 
 `Blender.fbx.test.js` reads the result back with the real Blender and compares every vertex with the app's.
 

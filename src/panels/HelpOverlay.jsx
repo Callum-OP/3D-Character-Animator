@@ -86,7 +86,8 @@ const STEPS = [
       <>
         In <b>Export</b> (or File ▸ Export), save an image (PNG), preview or record a video (MP4 or WebM), or export
         the animation (<code>.bvh</code>) or the whole scene (<code>.glb</code> / <code>.gltf</code>). The desktop app can also write <code>.fbx</code> and a
-        ready-made Unity package, using your own copy of Blender.
+        ready-made Unity package, using your own copy of Blender. Switch on <b>Add physics setup</b> to have cloth, hair and
+        outfits work in Unity too.
       </>
     ),
   },

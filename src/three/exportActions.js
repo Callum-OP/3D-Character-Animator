@@ -122,6 +122,7 @@ export const FBX_NEEDS_DESKTOP = 'Needs the desktop app and Blender 2.80 or newe
 
 // Every character and object as its own .fbx in one .unitypackage, import settings included.
 // clips: 'all' | 'current' | 'none'; rig: 'auto' | 'humanoid' | 'generic'.
+// "Add physics setup" (exportUnityPhysics) is a saved setting, so File > Export follows it too.
 export async function saveUnityPackage(name = 'scene', { clips = 'all', rig = 'auto', bakeLook = false, combineMeshes = false, onStatus } = {}) {
-  return exportFbxModel('unity', name, { clips, rig, bakeLook, combineMeshes, onStatus, ...hiddenOption() })
+  return exportFbxModel('unity', name, { clips, rig, bakeLook, combineMeshes, physics: useStore.getState().exportUnityPhysics === true, onStatus, ...hiddenOption() })
 }

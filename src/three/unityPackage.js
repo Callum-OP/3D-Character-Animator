@@ -51,8 +51,13 @@ TextureImporter:
 `
 }
 
+// Any other file (a script, a text file) with Unity's own defaults.
+export const plainMeta = (guid) => `fileFormatVersion: 2\nguid: ${guid}\n`
+
 // clips: [{ name, firstFrame, lastFrame, loop }] — ranges of the file's single take.
-export function modelMeta(guid, { clips = [], rig = 'none', takeName = 'Take 001' } = {}) {
+// bakeAxisConversion stays off: with it, a model that faces the viewer here has its back to Unity's forward (+Z).
+// readable: scripts may read the mesh (Unity keeps a second copy of it in memory then).
+export function modelMeta(guid, { clips = [], rig = 'none', takeName = 'Take 001', readable = false } = {}) {
   const animationType = { none: 0, generic: 2, humanoid: 3 }[rig] ?? 0
   const clipYaml = clips.map((c) => `    - serializedVersion: 16
       name: ${yamlString(c.name)}
@@ -69,7 +74,7 @@ export function modelMeta(guid, { clips = [], rig = 'none', takeName = 'Take 001
       loopTime: ${c.loop ? 1 : 0}
       loopBlend: 0
       loopBlendOrientation: 0
-      loopBlendPositionY: 0
+      loopBlendPositionY: 1
       loopBlendPositionXZ: 0
       keepOriginalOrientation: 1
       keepOriginalPositionY: 1
@@ -104,7 +109,7 @@ ModelImporter:
     animationPositionError: 0.5
     animationScaleError: 0.5
     animationWrapMode: 0
-    clipAnimations:${clips.length ? `\n${clipYaml}` : ' []\n'}    isReadable: 0
+    clipAnimations:${clips.length ? `\n${clipYaml}` : ' []\n'}    isReadable: ${readable ? 1 : 0}
   meshes:
     globalScale: 1
     importVisibility: 1
@@ -113,7 +118,7 @@ ModelImporter:
     importLights: 0
     useFileUnits: 1
     useFileScale: 1
-    bakeAxisConversion: 1
+    bakeAxisConversion: 0
     weldVertices: 1
   tangentSpace:
     normalSmoothAngle: 60

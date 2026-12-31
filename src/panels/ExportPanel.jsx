@@ -107,6 +107,7 @@ export default function ExportPanel() {
   const fbxReady = canExportFbx()
   const bvhApplySpeed = useStore((s) => s.exportBvhApplySpeed)
   const skipHidden = useStore((s) => s.exportSkipHidden !== false) // shared by the 3D model and Unity exports
+  const unityPhysics = useStore((s) => s.exportUnityPhysics === true) // File > Export follows it too
   const playSpeed = useStore((s) => Number(s.speed) || 1)
   const [modelFormat, setModelFormat] = useState('glb')
   // OBJ / STL / PLY have no skeleton, so their pose choice is just current or rest.
@@ -612,6 +613,14 @@ export default function ExportPanel() {
           <div className="radio-hint" style={{ marginTop: 4 }}>
             Automatic picks Humanoid (shares animations between characters) when the skeleton has every bone Unity needs, and Generic otherwise.
           </div>
+          <label className="toggle-row" style={{ marginTop: 8 }}>
+            <input type="checkbox" checked={unityPhysics} disabled={exportingModel} onChange={(e) => st().setExportUnityPhysics(e.target.checked)} />
+            Add physics setup
+          </label>
+          <div className="radio-hint" style={{ marginTop: 2 }}>
+            Adds a ready prefab for each character: Game cloth and hair that move as they do here, all outfits with a switcher,
+            materials and an animator. The scripts it needs are in the package.
+          </div>
           <label
             className="toggle-row"
             style={{ marginTop: 8 }}
@@ -625,7 +634,7 @@ export default function ExportPanel() {
             Include Material look
           </label>
           <label className="toggle-row">
-            <input type="checkbox" checked={exportCombine} onChange={(e) => setExportCombine(e.target.checked)} />
+            <input type="checkbox" checked={exportCombine && !unityPhysics} disabled={unityPhysics} title={unityPhysics ? 'The physics setup needs the separate parts' : undefined} onChange={(e) => setExportCombine(e.target.checked)} />
             Combine each model’s meshes into one
           </label>
           <div className="radio-hint" style={{ marginTop: 2 }}>
