@@ -14,6 +14,7 @@ import { applyTextureLook } from './textureLook.js'
 import { installDrawnToon, restorePaintedShade, setDrawnShadowLift } from './drawnToon.js'
 import { installLowPoly, installPainted, updateStylised } from './stylisedShading.js'
 import { applyLowPoly, drawnScale } from './lowPoly.js'
+import { isSkin, skinKind } from './skinParts.js'
 
 // ---------------------------------------------------------------------------
 // Material modes + per-mesh shading overrides
@@ -187,9 +188,10 @@ function installRimLight(material) {
   u.backlightFalloff = u.backlightFalloff != null ? u.backlightFalloff : 0.5
   u.colorGrading = u.colorGrading || 0
   u.shadowStrength = u.shadowStrength != null ? u.shadowStrength : 0.15
+  u.skinGlow = u.skinGlow != null ? u.skinGlow : 1
   // Stable cache key: the injected code never changes, only the uniforms do,
   // so every toon/soft material can safely share one compiled program variant.
-  material.customProgramCacheKey = () => 'charanim-rim-v5' + shadowFilterKey()
+  material.customProgramCacheKey = () => 'charanim-rim-v6' + shadowFilterKey()
   material.onBeforeCompile = (shader) => {
     addShadowUniforms(shader.uniforms, material) // shared shadow uniforms: see shadowDarkening.js
     shader.uniforms.rimColor = { value: u.rimColor }
@@ -204,6 +206,7 @@ function installRimLight(material) {
     shader.uniforms.styleBacklightFalloff = { value: u.backlightFalloff }
     shader.uniforms.styleColorGrading = { value: u.colorGrading }
     shader.uniforms.styleShadowStrength = { value: u.shadowStrength }
+    shader.uniforms.skinGlow = { value: u.skinGlow }
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -236,6 +239,7 @@ function installRimLight(material) {
         uniform float styleBacklightFalloff;
         uniform float styleColorGrading;
         uniform float styleShadowStrength;
+        uniform float skinGlow;
         `,
       )
       .replace(
@@ -278,12 +282,12 @@ function installRimLight(material) {
           // without this a bright rim line sat untouched on a darkened surface, which read
           // as a wet, glossy edge, worst with sharp or high-contrast shadows.)
           float rimShadow = mix( 1.0, dsShadowMin, uShadowDarkness );
-          gl_FragColor.rgb += rimColor * ( softTerm + hardTerm ) * rimShadow;
+          gl_FragColor.rgb += rimColor * ( softTerm + hardTerm ) * rimShadow * skinGlow;
         }
         float faceTerm = smoothstep(0.15, 0.85, dot(vRimView, rimNormal));
         gl_FragColor.rgb *= 1.0 - styleAmbientOcclusion * (1.0 - faceTerm) * 0.18;
         float backEdge = pow(clamp(1.0 - faceTerm, 0.0, 1.0), mix(1.0, 5.0, styleBacklightFalloff));
-        gl_FragColor.rgb += styleBacklightColor * backEdge * styleBacklightFalloff * 0.35 * mix( 1.0, mix( 1.0, dsShadowMin, uShadowDarkness ), 0.5 );
+        gl_FragColor.rgb += styleBacklightColor * backEdge * styleBacklightFalloff * 0.35 * skinGlow * mix( 1.0, mix( 1.0, dsShadowMin, uShadowDarkness ), 0.5 );
         if (styleColorGrading > 0.5 && styleColorGrading < 1.5) gl_FragColor.rgb *= vec3(1.03, 0.985, 0.95);
         if (styleColorGrading >= 1.5 && styleColorGrading < 2.5) gl_FragColor.rgb *= vec3(0.96, 0.985, 1.04);
         if (styleColorGrading >= 2.5 && styleColorGrading < 3.5) gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(dot(gl_FragColor.rgb, vec3(0.299, 0.587, 0.114))), 0.85);
@@ -379,6 +383,25 @@ function updateStyleControls(material, style = {}) {
     }
     const su = u.styleUniforms
     if (su) su.styleColorGrading.value = u.colorGrading
+  }
+}
+
+// How much of the edge glow each material gets: `amount` on skin, all of it elsewhere. A live uniform.
+function applySkinGlow(model, overrides, amount) {
+  const entries = []
+  for (const mesh of model.meshes) {
+    const original = model.materials.originals.get(mesh)
+    const sources = Array.isArray(original) ? original : [original]
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
+    const given = overrides[mesh.uuid]?.name
+    mats.forEach((m, i) => entries.push({ m, kind: skinKind(sources[i]?.name, mesh.name, given) }))
+  }
+  const named = entries.some((e) => e.kind === true)
+  for (const { m, kind } of entries) {
+    if (!m?.userData) continue
+    m.userData.skinGlow = isSkin(kind, named) ? THREE.MathUtils.clamp(amount, 0, 1) : 1
+    const ru = m.userData.rimUniforms
+    if (ru?.skinGlow) ru.skinGlow.value = m.userData.skinGlow
   }
 }
 
@@ -584,6 +607,7 @@ export function applyMaterials(model, opts) {
     mode, toonSteps = 3, lowPolyDetail = 0.5, paintStrength = 0.6, paintSize = 1, soften = 0, overrides = {}, rimLight,
     ambientOcclusionStrength, backlightColor, backlightFalloff, colorGrading, shadowStrength,
     transparencyDefault = true, // alpha stays as loaded unless a mesh is switched off (overrides[uuid].alpha === false)
+    skinGlow = null, // 0..1, characters only: how much of the edge glow their skin gets
     textureLook = null, // Look > Material (see textureLook.js): changes the surfaces themselves, whatever the lighting
   } = opts
   const store = model.materials
@@ -702,6 +726,7 @@ export function applyMaterials(model, opts) {
     applyTextureLook(toonMat, original, mesh, textureLook, ov && ov.slots, { toon: { soft: mode === 'soft' || mode === 'painted' } })
     mesh.material = toonMat
   }
+  if (skinGlow != null && mode !== 'unlit') applySkinGlow(model, overrides, skinGlow)
   syncMeshMaterialFlags(model.meshes)
   applyLowPoly(model.meshes, mode === 'lowpoly' ? lowPolyDetail : null)
 }

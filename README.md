@@ -14,7 +14,7 @@ mocap retargeting, allows mesh-level edits for accessories and clothing, and add
   one crisp shadow colour and a bright edge), **Cartoon**, **Soft Anime**, **Hand-Painted** (visible brush strokes),
   **Low-Poly** (big flat facets; the model itself is not changed), **Studio** or **Realistic** shading,
   tune key-light direction/intensity/height, apply a screen-space outline,
-  soften toon shading, and override materials per mesh. Lighting presets include
+  soften toon shading, and set how strongly skin edges light up (**Skin glow**), and override materials per mesh. Lighting presets include
   Front, Side, Rim, and Top, with optional ground shadowing, different preset styles include flat, anime, 2D anime, cel shaded, hand-painted, low-poly, realistic and noir.
   The **Material** tab changes the surfaces themselves, with matching Toon, 2D Anime, Hand-Painted (brush strokes) and
   Low-Poly (low-quality textures) presets.

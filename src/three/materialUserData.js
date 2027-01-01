@@ -34,6 +34,7 @@ export const APP_MATERIAL_KEYS = [
   'rimImmune',
   'rimSoftRequested',
   'rimHardRequested',
+  'skinGlow',
   'texLookUniforms',
   'outlineParameters',
   'rimUniforms',

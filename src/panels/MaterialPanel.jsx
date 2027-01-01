@@ -379,6 +379,8 @@ export default function MaterialPanel() {
   const rimHardEnabled = useStore((s) => s.rimHardEnabled)
   const rimHardIntensity = useStore((s) => s.rimHardIntensity)
   const rimHardWidth = useStore((s) => s.rimHardWidth)
+  const skinGlow = useStore((s) => s.skinGlow)
+  const setSkinGlow = useStore((s) => s.setSkinGlow)
   const rimFollowLight = useStore((s) => s.rimFollowLight)
   const rimFollowLightId = useStore((s) => s.rimFollowLightId)
   const sceneLights = useStore((s) => s.sceneLights)
@@ -458,6 +460,23 @@ export default function MaterialPanel() {
         <div className="radio-hint" style={{ marginTop: 2 }}>
           One-click starting points — every setting they change is still a normal
           control below, so feel free to tweak after picking one.
+        </div>
+        <Slider
+          label="Skin glow"
+          min={0}
+          max={1}
+          step={0.05}
+          value={skinGlow}
+          disabled={!lit}
+          onChange={setSkinGlow}
+          format={(v) => Math.round(v * 100) + '%'}
+          toInput={(v) => Math.round(v * 100)}
+          fromInput={(v) => v / 100}
+        />
+        <div className="radio-hint">
+          {lit
+            ? 'How strongly the edges of characters\u2019 skin light up, in every style. 0% = no glow.'
+            : 'No effect in Flat colour.'}
         </div>
       </div>
 

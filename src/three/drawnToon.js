@@ -116,11 +116,12 @@ const FRAGMENT_MAIN = `
 	float drawnCast = dsLightSum > 0.0001 ? clamp( dsLitSum / dsLightSum, 0.0, 1.0 ) : 1.0;
 	drawnCast = uShadowDarkness > 0.001 ? smoothstep( 0.35, 0.65, drawnCast ) : 1.0;
 	dsLitSum = dsLightSum;
+	// skinGlow comes from the rim hook (materials.js), like the light direction.
 	float drawnLit = min( drawnStep( ${SHADOW_AT.toFixed(2)}, drawnKey ), drawnCast );
 	vec3 drawnBase = diffuseColor.rgb;
 	vec3 drawnDark = drawnBase * mix( drawnShadow, vec3( 1.0 ), drawnSizes.w );
 	vec3 drawnBright = mix( min( drawnBase * drawnLight, vec3( 1.0 ) ), drawnLightColor.rgb, drawnLightColor.w );
-	vec3 drawnTone = mix( drawnDark, mix( drawnBase, drawnBright, drawnStep( ${EDGE_AT.toFixed(2)}, drawnEdge ) ), drawnLit );
+	vec3 drawnTone = mix( drawnDark, mix( drawnBase, drawnBright, drawnStep( ${EDGE_AT.toFixed(2)}, drawnEdge ) * skinGlow ), drawnLit );
 	${SCENE_LEVEL}
 	outgoingLight = drawnSizes.z > 0.5 ? max( drawnBase * drawnLevel, totalEmissiveRadiance ) : drawnTone * drawnLevel + totalEmissiveRadiance;
 	outgoingLight += dsPlaced;

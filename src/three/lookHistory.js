@@ -25,7 +25,7 @@ export const LOOK_HISTORY_KEYS = [
   'materialMode', 'toonSteps', 'lowPolyDetail', 'paintStrength', 'paintSize', 'colorGrading', 'ambientOcclusionStrength',
   'backlightColor', 'backlightFalloff', 'lightLinks',
   'rimLightColor', 'rimSideOnly', 'rimSoftEnabled', 'rimSoftIntensity', 'rimSoftWidth',
-  'rimHardEnabled', 'rimHardIntensity', 'rimHardWidth', 'rimFollowLight', 'rimFollowLightId',
+  'rimHardEnabled', 'rimHardIntensity', 'rimHardWidth', 'rimFollowLight', 'rimFollowLightId', 'skinGlow',
   'lightIntensity', 'lightAzimuth', 'lightElevation', 'defaultLightingEnabled',
   'envLightingEnabled', 'envLightingIntensity', 'toneMapping',
   'outlineEnabled', 'outlineWidth', 'outlineColor', 'outlineOpacity',

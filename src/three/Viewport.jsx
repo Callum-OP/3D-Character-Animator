@@ -435,6 +435,7 @@ function Viewport() {
   const rimHardEnabled = useStore((s) => s.rimHardEnabled)
   const rimHardIntensity = useStore((s) => s.rimHardIntensity)
   const rimHardWidth = useStore((s) => s.rimHardWidth)
+  const skinGlow = useStore((s) => s.skinGlow)
 
   useEffect(() => {
     applyModelMaterials()
@@ -465,6 +466,7 @@ function Viewport() {
     rimHardEnabled,
     rimHardIntensity,
     rimHardWidth,
+    skinGlow,
   ])
 
   const advancedLighting = useStore((s) => s.advancedLighting)

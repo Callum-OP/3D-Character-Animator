@@ -24,7 +24,7 @@ const APP_SETTINGS_FIELDS = [
   'materialMode', 'toonSteps', 'lowPolyDetail', 'paintStrength', 'paintSize', 'colorGrading', 'materialLook', 'ambientOcclusionStrength',
   'backlightColor', 'backlightFalloff', 'rimLightColor', 'rimSideOnly',
   'rimSoftEnabled', 'rimSoftIntensity', 'rimSoftWidth', 'rimHardEnabled',
-  'rimHardIntensity', 'rimHardWidth', 'rimFollowLight', 'rimFollowLightId',
+  'rimHardIntensity', 'rimHardWidth', 'rimFollowLight', 'rimFollowLightId', 'skinGlow',
   'lightIntensity', 'lightAzimuth', 'lightElevation', 'defaultLightingEnabled',
   'envLightingEnabled', 'envLightingIntensity', 'outlineEnabled', 'outlineWidth',
   'outlineColor', 'outlineOpacity', 'softenEnabled', 'softenAmount',
@@ -596,6 +596,11 @@ export const useStore = create((set) => ({
   setBacklightFalloff: (backlightFalloff) => set({ backlightFalloff }),
   setLightLink: (lightId, characterIds) =>
     set((s) => ({ lightLinks: { ...s.lightLinks, [lightId]: characterIds } })),
+
+  // How much of the edge glow (rim light, edge light, Toon's bright edge) characters' skin gets:
+  // 0 = none .. 1 = all of it. Style presets leave it alone. See three/skinParts.js.
+  skinGlow: 0.5,
+  setSkinGlow: (skinGlow) => set({ skinGlow }),
 
   // ---- Rim (edge) light — Cartoon / Soft Anime modes only ----
   // Soft and Hard are independent layers that can both be on at once, each

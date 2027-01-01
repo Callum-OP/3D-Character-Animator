@@ -4742,6 +4742,7 @@ function collectSettings() {
     rimHardEnabled: s.rimHardEnabled,
     rimHardIntensity: s.rimHardIntensity,
     rimHardWidth: s.rimHardWidth,
+    skinGlow: s.skinGlow,
     rimFollowLight: s.rimFollowLight,
     // Save the light's position in the list, not its runtime id — ids aren't
     // stable across a reload (see the restore-side comment near applyLightsData).
@@ -5186,7 +5187,7 @@ async function applyProjectDataNow(record) {
     'ambientOcclusionStrength', 'backlightColor', 'backlightFalloff', 'lightLinks',
     'rimLightColor', 'rimSideOnly',
     'rimSoftEnabled', 'rimSoftIntensity', 'rimSoftWidth',
-    'rimHardEnabled', 'rimHardIntensity', 'rimHardWidth',
+    'rimHardEnabled', 'rimHardIntensity', 'rimHardWidth', 'skinGlow',
     'lightIntensity', 'lightAzimuth', 'lightElevation', 'defaultLightingEnabled',
     'envLightingEnabled', 'envLightingIntensity', 'toneMapping',
     'outlineEnabled', 'outlineWidth', 'outlineColor', 'outlineOpacity', 'softenEnabled', 'softenAmount',
@@ -6130,6 +6131,7 @@ export function applyModelMaterials() {
     backlightFalloff: s.backlightFalloff,
     shadowStrength: s.shadows.darkness, // toon styling follows the shadow darkness
     rimLight,
+    skinGlow: s.skinGlow,
   }
   for (const [id, model] of state.characters) {
     const character = id === s.activeCharacterId ? s : s.characters[id]
