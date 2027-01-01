@@ -6,6 +6,7 @@ import {
   initDangle,
   setDangleConfig,
   resetDanglePose,
+  snapshotDangle,
   stepDangleLive,
   clearDangle,
   addDangleChainUndoable,
@@ -144,5 +145,40 @@ describe('snapping dangle bones when the clip loops', () => {
   it('starts the next loop hanging properly instead of flying up from the last frame', () => {
     expect(tipDrop(true)).toBeLessThan(0.7)
     expect(tipDrop(false)).toBeGreaterThan(tipDrop(true))
+  })
+})
+
+describe('saving an image sequence leaves a paused swing as it was', () => {
+  it('puts the bones back, and the swing carries on exactly as it would have', () => {
+    const root = new THREE.Group()
+    const bones = ['A', 'B', 'C'].map((name, i) => {
+      const bone = new THREE.Bone()
+      bone.name = name
+      if (i) bone.position.x = 0.3
+      return bone
+    })
+    bones[0].add(bones[1])
+    bones[1].add(bones[2])
+    root.add(bones[0])
+    root.updateMatrixWorld(true)
+    initDangle({ requestRender() {} })
+    setDangleConfig('snap', { root, bones, skinnedMeshes: [], meshes: [] }, true, [
+      { id: 'c', name: 'c', boneNames: ['A', 'B', 'C'], type: 'dangle', stiffness: 0.15, gravity: 1, damping: 0.8 },
+    ])
+    const run = (n) => { for (let i = 0; i < n; i++) stepDangleLive(1 / 60) }
+    const pose = () => bones.flatMap((bone) => bone.quaternion.toArray())
+    run(5)
+    const paused = pose()
+    const restore = snapshotDangle()
+    run(5)
+    const expected = pose()
+    expect(expected).not.toEqual(paused)
+    resetDanglePose('snap')
+    run(20)
+    restore()
+    expect(pose()).toEqual(paused)
+    run(5)
+    pose().forEach((v, i) => expect(v).toBeCloseTo(expected[i], 9))
+    clearDangle('snap')
   })
 })

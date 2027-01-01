@@ -418,6 +418,7 @@ export default function ExportPanel() {
         </div>
         <div className="radio-hint" style={{ marginTop: 6 }}>
           “Save all” writes every frame of the animation, numbered in order, at the {videoFps} fps set under Export video.
+          Cloth, hair and other physics run from the first frame, as in a video.
         </div>
         {status('image')}
 

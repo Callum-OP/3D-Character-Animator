@@ -258,6 +258,27 @@ export function resetDanglePose(id) {
   resetDangle(id)
 }
 
+// Remember how every chain hangs and swings right now; the returned function puts it all back.
+export function snapshotDangle() {
+  const saved = []
+  for (const rt of runtimes.values()) {
+    for (const chain of rt.chains.values()) {
+      for (const node of chain.order) {
+        saved.push([node, node.bone.quaternion.clone(), node.physPos.clone(), node.physPrev.clone(), node.lastPivot.clone()])
+      }
+    }
+  }
+  return () => {
+    for (const [node, quat, pos, prev, pivot] of saved) {
+      node.bone.quaternion.copy(quat)
+      node.bone.updateMatrix()
+      node.physPos.copy(pos)
+      node.physPrev.copy(prev)
+      node.lastPivot.copy(pivot)
+    }
+  }
+}
+
 export function clearDangle(id) {
   const rt = runtimes.get(id)
   if (rt) for (const col of Object.values(rt.cols || {})) col.proxy?.dispose()

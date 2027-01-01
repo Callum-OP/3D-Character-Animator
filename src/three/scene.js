@@ -147,6 +147,7 @@ import {
   clearDangle,
   resetDangle,
   resetDanglePose,
+  snapshotDangle,
   collectDescendantBoneNames,
   rebuildRigChainsUndoable,
   regroupRigChainsUndoable,
@@ -1092,9 +1093,11 @@ function renderOnce({ cameraOnly = false, mayWait = false } = {}) {
   state.lastRenderAt = now
   // While playing, the tick already solved this frame; for a one-off render (a scrub, a pose edit, a moved
   // marker) solve here. A camera-only frame (orbiting) changed no pose, so it skips it.
-  if (!cameraOnly && !state.continuous) stepIkPins()
+  // An image sequence has stepped its own physics for this exact frame (see stepCapturedFrame): leave it alone.
+  const alreadySolved = state.continuous || state.capturingFrames
+  if (!cameraOnly && !alreadySolved) stepIkPins()
   updateFlattenerGuides() // the chin line, when it is switched on
-  if (!cameraOnly && !state.continuous) settleSoftCloth() // not playing: the clean pose
+  if (!cameraOnly && !alreadySolved) settleSoftCloth() // not playing: the clean pose
   followIdleClothPose() // keep enabled-but-not-draping cloth tracking the body/gizmo, not frozen
   if (!cameraOnly) groundAnimationCharacters()
   if (!cameraOnly) followActiveCharacter()
@@ -1476,6 +1479,11 @@ export function setContinuousRender(on, reason = 'anim') {
     const tick = () => {
       if (!state.continuous) return
       state.animId = requestAnimationFrame(tick)
+      if (state.capturingFrames) {
+        // An image sequence steps time itself; real time must not move anything in between.
+        state.clock?.getDelta()
+        return
+      }
       const now = performance.now()
       const store = useStore.getState()
       const previewFrameInterval =
@@ -2003,6 +2011,7 @@ export function scrubAllTimeline(t) {
   if (uiTime !== null) patch.currentTime = uiTime
   useStore.setState(patch)
   requestRender()
+  return transports
 }
 
 // Called by the Play-all / resume buttons once everything has been started, to
@@ -4233,8 +4242,40 @@ export async function capturePNG(scale = 2) {
   }
 }
 
+// Physics refuses to move further than this in one step (see MAX_DT in dangle.js and softcloth.js).
+const CAPTURE_MAX_STEP = 1 / 30
+
+// Move the whole scene from one moment of an image sequence to the next, physics included, in the same order as
+// the playback tick. Physics gets exactly the time between the two moments, however long an image takes to save.
+// Below 30 fps it goes there in several smaller steps. `times` remembers where each character's clip was.
+function stepCapturedFrame(from, to, times) {
+  const steps = Math.max(1, Math.ceil((to - from) / CAPTURE_MAX_STEP - 1e-6))
+  const dt = (to - from) / steps
+  for (let i = 1; i <= steps; i++) {
+    advanceWind(dt)
+    const transports = scrubAllTimeline(i === steps ? to : from + dt * i)
+    for (const [id, { currentTime }] of Object.entries(transports)) {
+      if (currentTime < times[id]) { // a shorter clip went round: nothing carries over, as in playback
+        resetDanglePose(id)
+        for (const mesh of state.characters.get(id)?.meshes || []) resetSoftCloth(mesh)
+      }
+      times[id] = currentTime
+    }
+    stepIkPins()
+    if (dt > 0) {
+      stepClothLive(dt)
+      stepDangleLive(dt)
+    }
+    if (getDebrisEntries().length) showDebrisAt(particleClock(useStore.getState(), { exact: true }))
+    stepSoftCloth(dt)
+    updateCamTransition(dt)
+  }
+  requestRender() // shadows follow what the physics moved
+}
+
 // Sample the scene on the export FPS grid and return each frame as a PNG in
-// order. The original playhead, pose, and playback state are restored even if
+// order, with cloth, hair and other physics running from the first frame on as
+// they do in a video. The original playhead, pose, and playback state are restored even if
 // rendering or the caller's clipboard write fails.
 export async function captureAnimationPNGs(fps, scale = 2, onFrame = () => {}) {
   if (!Number.isFinite(fps) || fps <= 0) throw new Error('Choose a valid frame rate.')
@@ -4254,10 +4295,20 @@ export async function captureAnimationPNGs(fps, scale = 2, onFrame = () => {}) {
     ? 0
     : clockSnapshot.active ? before.globalTime : before.currentTime
 
+  const restoreDangle = snapshotDangle()
   state.capturingFrames = true
   try {
+    // Start like a video does: at the first frame, with nothing swinging yet.
+    const times = {}
+    scrubAllTimeline(0)
+    settleCameraTransition()
+    for (const id of state.characters.keys()) resetCharacterPhysics(id)
+    resetSoftCloth()
+    let at = 0
     for (let frame = 0; frame < frameCount; frame++) {
-      scrubAllTimeline(Math.min(frame / fps, duration))
+      const time = Math.min(frame / fps, duration)
+      stepCapturedFrame(at, time, times)
+      at = time
       const blob = await capturePNG(scale)
       await onFrame(blob, frame, frameCount)
     }
@@ -4266,6 +4317,8 @@ export async function captureAnimationPNGs(fps, scale = 2, onFrame = () => {}) {
     state.capturingFrames = false
     scrubAllTimeline(restoreTime)
     restoreAnimationPlaybackSnapshot(animationSnapshot)
+    if (before.playback === 'stopped') for (const id of state.characters.keys()) resetCharacterPhysics(id)
+    else restoreDangle()
     if (objectSnapshot.started) {
       scrubObjectAnimation(objectSnapshot.time)
       if (objectSnapshot.playing) resumeObjectAnimation()
