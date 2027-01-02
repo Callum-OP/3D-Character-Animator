@@ -23,6 +23,7 @@ import {
   keepStoppedHome,
   getRestBoneQuat,
   getDrivenBoneNames,
+  settleKeysAt,
 } from './animation.js'
 import { keepEditorKeys } from './clipSwitch.js'
 import { startWorkingFromClip } from './clipSave.js'
@@ -315,7 +316,14 @@ export function keyCharacterPosition({ time, shapes = [], preserveMotion = true,
   // 3. the key data that will play from now on
   const prep = prepareEditing({ preserveMotion, reference })
   if (!prep) return null
-  const { data, baked, keptAs, adopted, clipName, fromBake, editDuration } = prep
+  const { baked, keptAs, adopted, clipName, fromBake, editDuration } = prep
+  let { data } = prep
+  // A new pose in the middle of a move: keep what the limbs play on either side of it (see poseHold.js).
+  const settled = settleKeysAt(data.tracks || {}, data.root, time, onlyBones)
+  if (settled !== data.tracks) {
+    data = { ...data, tracks: settled }
+    if (Object.keys(settled).length) st().setAnimData(data)
+  }
 
   // 4. keys = curve value + the user's hand changes, nothing else
   const keyed = composeKeyedPose({

@@ -211,6 +211,7 @@ import {
   stop,
   getImportedClipsData,
   restoreImportedClips,
+  setLimbsFollowBody,
   beginBVHImport,
   applyBVHRetarget,
   setPinBaker,
@@ -2235,6 +2236,7 @@ export function pasteCopiedCharacter() {
     ),
   }))
   setActiveCharacter(id, model, { isNewLoad: true })
+  setLimbsFollowBody(id, !!characterClipboard.fields.limbsFollowBody)
   const restoredClips = restoreImportedClips(id, characterClipboard.importedClips)
 
   const fields = structuredClone(characterClipboard.fields)
@@ -4896,6 +4898,7 @@ export function getProjectData() {
       meshSymmetry: getSymmetryData(model),
       partRigs: getPartRigData(model),
       partRigBodyFollow: live.partRigBodyFollow,
+      limbsFollowBody: live.limbsFollowBody || undefined,
       faceRig: getFaceRigData(model),
       dangleEnabled: live.dangleEnabled,
       dangleChains: live.dangleChains,
@@ -5087,6 +5090,7 @@ async function restoreCharacterRecord(c, { addNew, legacyAnimData = null, skippe
   // trimmed) — these live on the model's mixer entry, not in animData, so
   // they need their own restore step — then bring back which clip/tab was
   // selected so the panel looks exactly like it did when saved.
+  setLimbsFollowBody(id, !!c.limbsFollowBody)
   const restoredClips = restoreImportedClips(id, c.importedClips)
   // Legacy selection looked up baked clips first, before their names were deduplicated.
   const activeImportedClip = !(model.originalClipNames || model.info.clipNames).includes(c.activeClipName)
@@ -5103,6 +5107,7 @@ async function restoreCharacterRecord(c, { addNew, legacyAnimData = null, skippe
     dangleEnabled: c.dangleEnabled ?? true,
     dangleChains: c.dangleChains || [],
     partRigBodyFollow: !!c.partRigBodyFollow,
+    limbsFollowBody: !!c.limbsFollowBody,
     ikEnabled: c.ikEnabled ?? true,
     ikPins: [],
     flattenerEnabled: c.flattenerEnabled ?? true,

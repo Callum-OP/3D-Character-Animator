@@ -57,6 +57,7 @@ import { editFrame } from '../three/frameEdit.js'
 import { describeEditing, saveWorking, saveAsNew, suggestedClipName, markEditorSaved, forgetEditorOrigin, startWorkingFromClip, afterClipSaveGuard } from '../three/clipSave.js'
 import { adoptClipKeys, keepEditorKeys, switchToClip, switchToEditAnimation } from '../three/clipSwitch.js'
 import { setClipMovementRemoved } from '../three/clipMovement.js'
+import { setActiveLimbsFollowBody } from '../three/limbFollow.js'
 import { recordOverrideEdit } from '../three/materialHistory.js'
 import {
   listRecentClips,
@@ -918,6 +919,7 @@ export default function AnimationPanel() {
   const rippleRootEdit = useStore((s) => s.rippleRootEdit)
   const replaceEditsForward = useStore((s) => s.replaceEditsForward)
   const blendNearbyEdits = useStore((s) => s.blendNearbyEdits)
+  const limbsFollowBody = useStore((s) => s.limbsFollowBody)
   const blendNearbyFrames = useStore((s) => s.blendNearbyFrames)
   const autoKeyMovement = useStore((s) => s.autoKeyMovement)
   const characterOrder = useStore((s) => s.characterOrder)
@@ -2650,6 +2652,16 @@ export default function AnimationPanel() {
                 />
                 <span>Carry keyed positions to other clips</span>
               </label>
+              {hasBones && (
+                <label
+                  className="toggle-row"
+                  style={{ marginBottom: 6 }}
+                  title="Off: between two keys the head and limbs go straight to where the next key points them, even while the body turns. On: they ride along with the body and turn back when their key arrives. Applies to every keyed clip on this character."
+                >
+                  <input type="checkbox" checked={!!limbsFollowBody} onChange={(e) => setActiveLimbsFollowBody(e.target.checked)} />
+                  <span>Head and limbs follow body turns</span>
+                </label>
+              )}
 
               {hasBones && (
               <ToolGroup title="Mix two clips" hint="Walk into a run, or wave while walking" open={extrasGroup.clips === 'mix'} onToggle={() => toggleGroup('clips', 'mix')}>

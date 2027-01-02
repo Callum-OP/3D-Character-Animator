@@ -102,6 +102,7 @@ const CHARACTER_FIELDS = [
   'playbackSource',
   'activeClipName',
   'removeClipMovement',
+  'limbsFollowBody',
   'importedClipNames',
   'duration',
   'currentTime',
@@ -159,6 +160,7 @@ function defaultCharacterFields(modelInfo) {
     playbackSource: 'edit', // every character starts on its own editable default clip — keying works straight away
     activeClipName: null,
     removeClipMovement: false,
+    limbsFollowBody: false,
     importedClipNames: [],
     duration: 0,
     currentTime: 0,
@@ -916,6 +918,9 @@ export const useStore = create((set) => ({
   // dangle.js works out the parent/child structure from the live skeleton.
   dangleEnabled: true,
   dangleChains: [],
+  // Between keys, let the body carry the head and limbs along instead of aiming them at their next key (poseHold.js).
+  limbsFollowBody: false,
+  setLimbsFollowBody: (limbsFollowBody) => set({ limbsFollowBody: !!limbsFollowBody }),
   partRigBodyFollow: true,
   setPartRigBodyFollow: (partRigBodyFollow) => set({ partRigBodyFollow: !!partRigBodyFollow }),
   softClothEnabled: true,

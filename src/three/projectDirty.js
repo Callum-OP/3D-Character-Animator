@@ -18,7 +18,7 @@ const WATCHED = [
 // Kept per character: the store holds the active character's copy, so picking another character swaps all of these at
 // once. That is not an edit (adding or removing a character shows up in characterOrder).
 const WATCHED_PER_CHARACTER = [
-  'animData', 'meshOverrides', 'importedClipNames', 'dangleEnabled', 'dangleChains', 'partRigBodyFollow',
+  'animData', 'meshOverrides', 'importedClipNames', 'dangleEnabled', 'dangleChains', 'partRigBodyFollow', 'limbsFollowBody',
   'ikEnabled', 'ikPins', 'flattenerEnabled', 'flatteners',
 ]
 

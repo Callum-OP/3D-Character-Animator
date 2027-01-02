@@ -1,5 +1,6 @@
 import { useStore } from '../store.js'
 import { prepareEditing, commitEditedKeys, readShownAndReference, sampleBoneKeys, sampleRootKeys } from './keyPosition.js'
+import { settleKeysAt } from './animation.js'
 import { recordDiscreteKeyframeEdit } from './keyframeHistory.js'
 
 // Frame tools: Insert frame before / after the current frame, Delete the current frame.
@@ -100,7 +101,9 @@ export function editFrame(op, { time, preserveMotion = true, loop, speed } = {})
   const { reference } = readShownAndReference(t)
   const prep = prepareEditing({ preserveMotion, reference })
   if (!prep) return null
-  const { data, keptAs, adopted, clipName, editDuration } = prep
+  const { keptAs, adopted, clipName, editDuration } = prep
+  // Inserting a frame keys the whole body there: keep what the limbs play on either side (see poseHold.js).
+  const data = op === 'delete' ? prep.data : { ...prep.data, tracks: settleKeysAt(prep.data.tracks || {}, prep.data.root, t) }
 
   let next
   let landOn = t

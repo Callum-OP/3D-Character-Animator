@@ -7,6 +7,7 @@ import { findHip } from './followCharacter.js'
 import { layOutKeys, layerTakes, partBones, sequenceTakes } from './mixClips.js'
 import { groundCharacter } from './clipGround.js'
 import { clipSectionRanges, easeAt, expandEasedKeys, retimeKeys, retimeTracks } from './speedCurves.js'
+import { holdDirections, settleHeldKeys } from './poseHold.js'
 import { parseBVH, retargetParsed, buildSlotMapping, buildNameMatch, mergeNames } from './bvh.js'
 import { captureLibraryRig, libraryMapping, libraryPoseClip, libraryRigsMatch, retargetLibraryClip } from './libraryRetarget.js'
 import {
@@ -71,6 +72,7 @@ function newEntry(model) {
     clip: null,
     sourceClip: null,
     inPlace: false,
+    limbsFollowBody: false, // the plain parent-relative blend between keys instead of poseHold.js
     editClip: null,
     editRoot: null,
     editMeshes: null,
@@ -532,6 +534,7 @@ export function groundClip(name, groundY) {
   grounded.charMorphTracks = cloneKeys(clip.charMorphTracks)
   grounded.editKeys = cloneKeys(clip.editKeys)
   grounded.rootFromKeys = clip.rootFromKeys
+  grounded.heldBones = clip.heldBones
   grounded.groundY = groundY
   grounded.savedInPlace = clip.savedInPlace
   return addGeneratedClip(grounded)
@@ -582,6 +585,7 @@ function wrapClipJSON(clip) {
     meshTracks: clip.charMeshTracks || null,
     morphTracks: clip.charMorphTracks || null,
     editKeys: clip.editKeys || null, // the keyframes this clip was made from — see clipFromTracks
+    heldBones: clip.heldBones || null, // joints whose curves were built by poseHold.js — see refreshHeldPoses
     groundY: clip.groundY ?? null,
     inPlace: clip.savedInPlace ?? null,
     speedEdit: clip.speedEdit ? { ...clip.speedEdit, base: clip.speedEdit.base.toJSON() } : null, // see addSpeedCopy
@@ -599,6 +603,7 @@ function unwrapClipJSON(json) {
   clip.charMeshTracks = isWrapped ? json.meshTracks || null : null
   clip.charMorphTracks = isWrapped ? json.morphTracks || null : null
   clip.editKeys = isWrapped ? json.editKeys || null : null
+  clip.heldBones = isWrapped && Array.isArray(json.heldBones) ? json.heldBones : []
   if (isWrapped && Number.isFinite(json.groundY)) clip.groundY = json.groundY
   if (isWrapped && typeof json.inPlace === 'boolean') clip.savedInPlace = json.inPlace
   if (isWrapped && json.speedEdit?.base) clip.speedEdit = { ...json.speedEdit, base: THREE.AnimationClip.parse(json.speedEdit.base) }
@@ -691,6 +696,7 @@ function bakePinsIntoClip(clip, fps) {
   baked.charMeshTracks = clip.charMeshTracks
   baked.charMorphTracks = clip.charMorphTracks
   baked.editKeys = clip.editKeys
+  baked.heldBones = (clip.heldBones || []).filter((name) => !names.has(name)) // those are the locks' own curves now
   baked.rootFromKeys = clip.rootFromKeys
   baked.groundY = clip.groundY
   baked.savedInPlace = clip.savedInPlace
@@ -843,6 +849,7 @@ export function restoreImportedClips(id, clipsJSON) {
   }
   makeClipNamesUnique(restored.map((item) => item.clip), [...entry.bakedClips, ...entry.importedClips])
   entry.importedClips.push(...restored.map((item) => item.clip))
+  for (const { clip } of restored) refreshHeldPoses(entry, clip)
   return restored.map(({ originalName, clip }) => ({ originalName, name: clip.name }))
 }
 
@@ -851,7 +858,77 @@ export function restoreImportedClips(id, clipsJSON) {
 export function importClipJSON(json) {
   if (!a.model) return null
   const clip = unwrapClipJSON(json)
+  refreshHeldPoses(perChar.get(activeId), clip)
   return addGeneratedClip(clip)
+}
+
+// --- Limbs aim at their next key (poseHold.js) --------------------------------
+
+const NOTHING_HELD = { tracks: {}, spans: {} }
+
+function heldPoses(entry, tracks, root) {
+  if (!entry?.model?.bones || entry.limbsFollowBody || !tracks) return NOTHING_HELD
+  return holdDirections(tracks, root, entry.model.bones, entry.model.root, (bone) => entry.restQuats?.get(bone) || bone.quaternion)
+}
+
+// The active character's keys with what a key at `time` would otherwise disturb written out first (see
+// settleHeldKeys), plus the keys as they play. `onlyBones` are the bones about to be keyed (null = all of them).
+export function settleKeysAt(tracks, root, time, onlyBones = null) {
+  const held = heldPoses(perChar.get(activeId), tracks, root)
+  const only = onlyBones && new Set(onlyBones)
+  const byName = new Map((a.model?.bones || []).map((bone) => [bone.name, bone]))
+  const affected = (name) => {
+    if (!only) return true
+    for (let bone = byName.get(name); bone; bone = bone.parent) if (only.has(bone.name)) return true
+    return false
+  }
+  return settleHeldKeys(tracks, held, time, affected)
+}
+
+function quatTrackFromKeys(name, keys) {
+  return new THREE.QuaternionKeyframeTrack(name + '.quaternion', keys.map((k) => k.time), keys.flatMap((k) => k.quat))
+}
+
+// Rebuild the joint curves of a clip that remembers its keys, for the character's current setting. Clips saved before
+// poseHold.js existed hold the plain curves. A curve that is neither those nor ours (locked limbs baked in for an
+// export) is left alone.
+function refreshHeldPoses(entry, clip) {
+  if (!clip.editKeys?.tracks || clip.speedEdit) return false
+  const keys = clip.editKeys.tracks
+  const held = heldPoses(entry, keys, clip.editKeys.root)
+  const before = new Set(clip.heldBones || [])
+  const now = []
+  let changed = false
+  clip.tracks = clip.tracks.map((track) => {
+    if (!track.name.endsWith('.quaternion')) return track
+    const name = track.name.slice(0, -'.quaternion'.length)
+    const heldKeys = held.tracks[name]
+    if (!keys[name]?.length || (!heldKeys && !before.has(name))) return track
+    const plain = quatTrackFromKeys(name, expandEasedKeys([...keys[name]].sort((x, y) => x.time - y.time)))
+    if (!before.has(name)) {
+      const same = track.values.length === plain.values.length && track.values.every((v, i) => Math.abs(v - plain.values[i]) < 1e-5)
+      if (!same) return track
+    }
+    changed = true
+    if (!heldKeys) return plain
+    now.push(name)
+    return quatTrackFromKeys(name, heldKeys)
+  })
+  clip.heldBones = now
+  return changed
+}
+
+// Choose how a character's limbs move between keys: aimed at the next key (off), or carried along by the body (on).
+// Every clip that remembers its keys is rebuilt. Stop or re-arm playback around this: the mixer keeps old curves.
+export function setLimbsFollowBody(id, on) {
+  const entry = perChar.get(id)
+  if (!entry || entry.limbsFollowBody === !!on) return
+  entry.limbsFollowBody = !!on
+  for (const clip of entry.importedClips) {
+    if (!refreshHeldPoses(entry, clip)) continue
+    inPlaceClipCache.delete(clip)
+    entry.mixer?.uncacheClip(clip)
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1842,8 +1919,10 @@ export function rebakeClipFromKeys(name, keys) {
   const duration = Math.max(0.1, Number(keys.duration) || clip.editKeys.duration || 0.1)
   const root = keys.root || []
   inPlaceClipCache.delete(clip)
-  const fresh = buildEditClip(keys.tracks || {}, duration, {}, root)
+  const held = heldPoses(perChar.get(activeId), keys.tracks || {}, root).tracks
+  const fresh = buildEditClip(keys.tracks || {}, duration, {}, root, held)
   clip.tracks = fresh.tracks
+  clip.heldBones = Object.keys(held)
   clip.duration = duration
   clip.rootFromKeys = root.length > 0
   clip.editKeys = { tracks: cloneKeys(keys.tracks || {}), root: cloneKeys(root), duration }
@@ -1887,7 +1966,9 @@ export function rebakeClipFromKeys(name, keys) {
 
 export function clipFromTracks(tracks, duration, name, root, meshes = null, morphs = null) {
   if (!a.model) return null
-  const clip = buildEditClip(tracks, duration, {}, root)
+  const held = heldPoses(perChar.get(activeId), tracks, root).tracks
+  const clip = buildEditClip(tracks, duration, {}, root, held)
+  clip.heldBones = Object.keys(held)
   clip.name = name || 'My clip'
   if (root && root.length) clip.rootFromKeys = true // baked copy of animData.root — see rebakeClipRoot
   // Remember the keyframes this clip was built from. A saved clip is otherwise
@@ -2177,7 +2258,8 @@ export function updateRootMotionTrack(keys) {
 export function selectEdit(animData, duration, opts = {}) {
   // Drop the previous in-app clip's cached action so rebuilds don't accumulate.
   if (a.editClip && a.mixer) a.mixer.uncacheClip(a.editClip)
-  const clip = buildEditClip(animData.tracks || {}, duration, animData.morphs || {})
+  const held = heldPoses(perChar.get(activeId), animData.tracks, animData.root).tracks
+  const clip = buildEditClip(animData.tracks || {}, duration, animData.morphs || {}, null, held)
   a.editClip = clip
   setupOverlayTracks(animData)
   activate(clip, opts)
@@ -2745,7 +2827,7 @@ export function exportAnimationBVH(animData, fps, duration, clipName, playbackSo
 
   // --- sample the animation frame by frame, on a throwaway mixer so this
   // never disturbs whatever the live a.mixer/a.action are doing ---
-  const clip = sourceClip || buildEditClip(animData.tracks, duration)
+  const clip = sourceClip || buildEditClip(animData.tracks, duration, {}, null, heldPoses(perChar.get(activeId), animData.tracks, animData.root).tracks)
   const mixer = new THREE.AnimationMixer(a.model.root)
   const bvhAction = mixer.clipAction(clip)
   bvhAction.loop = THREE.LoopOnce // don't wrap when sampling the final frame
@@ -2919,7 +3001,8 @@ export function sampleCharacterAnimation(id, spec, fps) {
     const named = spec.source === 'clip' ? findClip(spec.clipName) : null
     if (spec.source === 'clip' && !named) return null
     const data = named ? withClipOverlay(overlayForClip(spec.animData, spec.clipName), named) : spec.animData
-    const clip = named ? (spec.inPlace ? getInPlaceClip(named) : named) : buildEditClip(spec.animData?.tracks || {}, spec.duration)
+    const clip = named ? (spec.inPlace ? getInPlaceClip(named) : named)
+      : buildEditClip(spec.animData?.tracks || {}, spec.duration, {}, null, heldPoses(perChar.get(id), spec.animData?.tracks, spec.animData?.root).tracks)
     const duration = named ? clip.duration : spec.duration
     if (!(duration > 0)) return null
 
@@ -3213,7 +3296,8 @@ function activate(clip, opts, sourceClip = clip) {
 // Exported read-only: Motion Tidy's pipeline builds its tidied/looped result
 // the same way trimClip/mirrorClip/combineClips do (tracks -> clip ->
 // addGeneratedClip), instead of duplicating AnimationClip construction.
-export function buildEditClip(tracks, duration, morphs = {}, root = null) {
+// `held`: joints that play other keys than their own (see heldPoses).
+export function buildEditClip(tracks, duration, morphs = {}, root = null, held = {}) {
   const kfTracks = []
   // Model-root travel (see clipFromTracks above): an unqualified track name
   // (no node path, just ".position"/".quaternion") binds directly to the
@@ -3225,11 +3309,7 @@ export function buildEditClip(tracks, duration, morphs = {}, root = null) {
   for (const [name, keys] of Object.entries(tracks)) {
     if (!keys || keys.length === 0) continue
     const byTime = [...keys].sort((x, y) => x.time - y.time)
-    const sorted = expandEasedKeys(byTime)
-    const times = sorted.map((k) => k.time)
-    const values = []
-    for (const k of sorted) values.push(k.quat[0], k.quat[1], k.quat[2], k.quat[3])
-    kfTracks.push(new THREE.QuaternionKeyframeTrack(name + '.quaternion', times, values))
+    kfTracks.push(quatTrackFromKeys(name, held[name] || expandEasedKeys(byTime)))
 
     // Most bones only rotate, so a position track would just be redundant,
     // unchanging keyframes at the bind pose — skip it. Bones that actually
