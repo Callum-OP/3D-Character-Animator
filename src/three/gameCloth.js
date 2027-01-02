@@ -463,24 +463,28 @@ function buildGarment(parts, body, worn = null) {
   const skin = body.skin || new Float32Array(0)
   const wall = new Float32Array(G * 4) // which way is out of the skin next to each, and how far in it may go
   const room = new Float32Array(G) // how much of that is free, with a shirt in between
-  const gap = P.map((p, g) => {
-    let best = Infinity
+  const skinAt = Float64Array.from(skin, (x) => x / unit)
+  const wornAt = worn && Float64Array.from(worn.points, (x) => x / unit)
+  const nearest = (points, p, best) => {
+    const { x, y, z } = p
     let at = -1
-    for (let s = 0; s < skin.length; s += 3) {
-      const d = (skin[s] / unit - p.x) ** 2 + (skin[s + 1] / unit - p.y) ** 2 + (skin[s + 2] / unit - p.z) ** 2
+    for (let s = 0; s < points.length; s += 3) {
+      const dx = points[s] - x
+      const dy = points[s + 1] - y
+      const dz = points[s + 2] - z
+      const d = dx * dx + dy * dy + dz * dz
       if (d < best) { best = d; at = s }
     }
+    return [best, at]
+  }
+  const gap = P.map((p, g) => {
+    const [best, at] = nearest(skinAt, p, Infinity)
     if (at < 0) return 0
     const d = Math.sqrt(best)
     room[g] = d
     // the shirt in between, where there is one: its nearest point on the way from the skin to here
     if (worn) {
-      let near = best
-      let on = -1
-      for (let s = 0; s < worn.points.length; s += 3) {
-        const e = (worn.points[s] / unit - p.x) ** 2 + (worn.points[s + 1] / unit - p.y) ** 2 + (worn.points[s + 2] / unit - p.z) ** 2
-        if (e < near) { near = e; on = s }
-      }
+      const [near, on] = nearest(wornAt, p, best)
       if (on >= 0) {
         room[g] = Math.sqrt(near)
         if (room[g] < 0.08) {
@@ -1095,13 +1099,24 @@ const isShown = (mesh) => {
 
 let garments = new Map() // key -> garment
 
+// Garments as they were with the other outfits on: changing back picks them up instead of building them again.
+let putAway = [] // newest first
+const MAX_PUT_AWAY = 40
+const sameParts = (z, parts) => z.parts.length === parts.length && z.parts.every((p, i) => p.entry === parts[i].entry)
+
 export const getGarments = () => [...garments.values()]
 
 // wanted: [{ entry, cfg }] for every running game zone; meshes: every mesh there is (to find the body).
 // outfits: mesh uuid → { names, worn } for the parts of models that have outfits (outfits.js, outfitsOfMeshes).
 export function syncGameCloth(wanted, meshes, outfits = new Map()) {
-  const next = makeGarments(wanted, meshes, outfits, garments)
-  for (const z of garments.values()) if (next.get(z.key) !== z) z.parts.forEach(detach)
+  const next = makeGarments(wanted, meshes, outfits, garments, putAway)
+  const gone = [...garments.values()].filter((z) => next.get(z.key) !== z)
+  for (const z of gone) {
+    z.ready = false
+    z.parts.forEach(detach)
+  }
+  const wantedEntries = new Set(wanted.map((w) => w.entry))
+  putAway = [...gone, ...putAway].filter((z) => next.get(z.key) !== z && z.parts.every((p) => wantedEntries.has(p.entry))).slice(0, MAX_PUT_AWAY)
   garments = next
   assignSlots()
 }
@@ -1110,7 +1125,7 @@ export function syncGameCloth(wanted, meshes, outfits = new Map()) {
 export const buildGarments = (wanted, meshes, outfits = new Map()) => [...makeGarments(wanted, meshes, outfits, new Map()).values()]
 
 // -> key → garment; one from `running` is used again when nothing it is built from has changed.
-function makeGarments(wanted, meshes, outfits, running) {
+function makeGarments(wanted, meshes, outfits, running, before = []) {
   // the outfits a part is seen in: only the worn one for what is on now, its own for what is put away
   const seenIn = (mesh) => {
     const o = outfits.get(mesh.uuid)
@@ -1137,8 +1152,9 @@ function makeGarments(wanted, meshes, outfits, running) {
     const skin = own.filter((m) => isSkin(m, garmentMeshes) && together(worn, outfits.get(m.uuid)?.names))
     const bodyKey = [root, ...(outfits.size ? skin : [])].map((o) => o.uuid).join()
     const built = [...[...parts, ...inner].map(({ entry, cfg }) => `${entry.geo.uuid}:${structureOf(cfg)}`), bodyKey].join('|')
-    const have = running.get(key)
-    if (have?.built === built) {
+    const now = running.get(key)
+    const have = now?.built === built ? now : before.find((z) => z.key === key && z.built === built && sameParts(z, parts))
+    if (have) {
       have.cfg = parts[0].cfg
       next.set(key, have)
       continue
@@ -1160,6 +1176,7 @@ function makeGarments(wanted, meshes, outfits, running) {
 
 // Forget the garments these meshes are part of (what is left of them is built again by the next sync).
 export function dropGameCloth(meshes) {
+  putAway = putAway.filter((z) => !z.parts.some((p) => meshes.has(p.entry.mesh)))
   for (const [key, z] of garments) {
     if (!z.parts.some((p) => meshes.has(p.entry.mesh))) continue
     z.parts.forEach(detach)

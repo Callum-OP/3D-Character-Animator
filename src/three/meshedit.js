@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import { installFastSkinnedRaycast } from './skinnedRaycast.js'
 import { easeAt } from './speedCurves.js'
 import { CombinedTransform } from './combinedTransform.js'
 import { markHistoryAction, pushUndoBatch, registerUndoHistory } from './undoHistory.js'
@@ -56,6 +57,7 @@ const m = {
   renderer: null,
   controls: null,
   requestRender: () => {},
+  requestViewRender: () => {},
   onSelect: null, // (meshUuid|null, additive) => void — reports picks up to the store
   onSelectMany: null, // (meshUuids[], additive) => void — reports a box-select up to the store
   onChange: null, // () => void — any transform edit; the panel re-reads values
@@ -97,11 +99,13 @@ const _quat = new THREE.Quaternion()
 registerUndoHistory('mesh', () => ({ undo: m.undoStack, redo: m.redoStack }))
 
 export function initMeshEdit(refs) {
+  installFastSkinnedRaycast()
   m.scene = refs.scene
   m.camera = refs.camera
   m.renderer = refs.renderer
   m.controls = refs.controls
   m.requestRender = refs.requestRender
+  m.requestViewRender = refs.requestViewRender || refs.requestRender // only handles / highlights changed: shadows stay
   m.onSelect = refs.onSelect
   m.onSelectMany = refs.onSelectMany || null
   m.onChange = refs.onChange || null
@@ -432,7 +436,7 @@ export function setMeshEditEnabled(enabled) {
     else m.transform.detach()
   }
   updateSelectionBoxes()
-  m.requestRender()
+  m.requestViewRender()
 }
 
 export function selectMesh(uuid) {
@@ -468,7 +472,7 @@ function applySelection(list) {
     else m.transform.detach()
   }
   updateSelectionBoxes()
-  m.requestRender()
+  m.requestViewRender()
 }
 
 // World-space bounds of a part, for framing the camera on it. A skinned part is
@@ -1072,68 +1076,12 @@ function removeAllSelectionBoxes() {
 // click-to-select (and the selection highlight box) silently broke for any
 // posed character.
 //
-// Fix: for SkinnedMesh parts, don't raycast the mesh itself. Build a small
-// proxy Mesh that shares the same triangle indices but whose position
-// attribute is recomputed on demand from THREE's own applyBoneTransform() —
-// i.e. the same per-vertex skin math the GPU uses — so it matches whatever
-// pose is currently on screen. Recomputed only at the moment of a click (or a
-// selection change), never per-frame, since posing is disabled while in Mesh
-// mode anyway.
-//
-// Bounding-sphere pre-filter: a click only ever needs the exact per-vertex
-// pass for the (usually one) part actually near the ray. Before paying for
-// refreshPosedProxy() on a given skinned mesh, do a cheap ray/sphere test
-// against a bounding sphere built from a small SAMPLE of that mesh's verts
-// run through the same applyBoneTransform() the full pass uses.
-//
-// The pad below only needs to cover what a coarse sample might miss between
-// sample points (e.g. a fingertip that falls between sampled indices), not
-// whole-limb-scale pose changes — those are already captured because the
-// samples themselves are posed. Worst case of the pad being too tight is a
-// missed click on a thin extremity, never a wrong hit, so this stays a pure
-// perf optimisation rather than a correctness-sensitive one.
+// Clicks therefore go through skinnedRaycast.js, which poses only the triangles near the ray. What needs every
+// posed point (the selection box) uses a small proxy Mesh that shares the same triangle indices but whose position
+// attribute is recomputed on demand from THREE's own applyBoneTransform(), so it matches the pose on screen.
+// Recomputed only on a selection change, never per frame, since posing is disabled while in Mesh mode anyway.
 // ---------------------------------------------------------------------------
 const _skinTarget = new THREE.Vector3()
-const _worldScale = new THREE.Vector3()
-const _sphereHit = new THREE.Vector3()
-const _pickSphere = new THREE.Sphere()
-const _pickCenter = new THREE.Vector3()
-const SAMPLE_COUNT = 48 // upper bound on verts sampled per mesh per click
-const POSE_PICK_SPHERE_PAD = 1.6 // slack to cover gaps between sample points
-
-// Cheap reject test: does the current raycaster ray even pass near a coarse,
-// correctly-posed approximation of this mesh? No full per-vertex work.
-function rayMightHitMesh(mesh) {
-  const srcPos = mesh.geometry.attributes.position
-  const count = srcPos.count
-  const step = Math.max(1, Math.floor(count / SAMPLE_COUNT))
-
-  _pickCenter.set(0, 0, 0)
-  let n = 0
-  for (let i = 0; i < count; i += step) {
-    _skinTarget.fromBufferAttribute(srcPos, i)
-    mesh.applyBoneTransform(i, _skinTarget)
-    _pickCenter.add(_skinTarget)
-    n += 1
-  }
-  _pickCenter.multiplyScalar(1 / n)
-
-  let maxDistSq = 0
-  for (let i = 0; i < count; i += step) {
-    _skinTarget.fromBufferAttribute(srcPos, i)
-    mesh.applyBoneTransform(i, _skinTarget)
-    const d = _skinTarget.distanceToSquared(_pickCenter)
-    if (d > maxDistSq) maxDistSq = d
-  }
-
-  mesh.updateMatrixWorld()
-  mesh.getWorldScale(_worldScale)
-  const worldMaxScale = Math.max(_worldScale.x, _worldScale.y, _worldScale.z)
-  _pickSphere.center.copy(_pickCenter).applyMatrix4(mesh.matrixWorld)
-  _pickSphere.radius = Math.sqrt(maxDistSq) * POSE_PICK_SPHERE_PAD * worldMaxScale
-  return m.raycaster.ray.intersectSphere(_pickSphere, _sphereHit) !== null
-}
-
 // Returns { proxy, geometry } for a skinned mesh, creating it on first use.
 // `geometry`'s position attribute holds MESH-LOCAL (pre-matrixWorld) posed
 // vertex positions — the same space applyBoneTransform() returns.
@@ -1319,31 +1267,12 @@ function pickHitAt(clientX, clientY) {
   // otherwise read stale matrixWorld data.
   m.scene.updateMatrixWorld(true)
 
-  const proxyToMesh = new Map()
-  const targets = []
   // Character parts AND every loaded prop's parts are all pickable at once in
   // Mesh mode — a prop has no separate "active" concept the way characters
   // do, so all of them are always live targets here.
-  for (const mesh of m.meshes.concat(m.objectMeshes)) {
-    if (!isMeshEffectivelyVisible(mesh)) continue
-    if (mesh.isSkinnedMesh) {
-      // Cheap sphere reject first — skip the per-vertex pose recompute
-      // entirely for parts the ray couldn't plausibly touch. This is what
-      // keeps a click affordable even with many parts or one very-high-poly
-      // mesh (see comment above rayMightHitMesh).
-      if (!rayMightHitMesh(mesh)) continue
-      const { proxy } = refreshPosedProxy(mesh)
-      proxy.matrixWorld.copy(mesh.matrixWorld)
-      proxyToMesh.set(proxy, mesh)
-      targets.push(proxy)
-    } else {
-      targets.push(mesh)
-    }
-  }
-  const hits = m.raycaster.intersectObjects(targets, false)
-  if (!hits.length) return null
-  const proxied = proxyToMesh.has(hits[0].object)
-  return { ...hits[0], object: proxyToMesh.get(hits[0].object) || hits[0].object, proxied }
+  const targets = m.meshes.concat(m.objectMeshes).filter(isMeshEffectivelyVisible)
+  const hit = m.raycaster.intersectObjects(targets, false)[0]
+  return hit ? { ...hit, proxied: !!hit.object.isSkinnedMesh } : null
 }
 
 // Box-select: every visible part whose (posed) bounding-box CENTRE projects

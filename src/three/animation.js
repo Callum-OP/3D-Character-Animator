@@ -2509,12 +2509,14 @@ export function getRootRestPlacement() {
 // screen: the armed timeline's rest, or, while stopped and not moved since, the rest Stop remembered. Null when
 // nothing is known beyond where the model stands now. Saving uses this, so a project saved (or auto-saved for
 // crash recovery) while parked on a turned frame does not reopen with that frame's turn as the rest.
-export function getHomePlacement() {
+export function getHomePlacement(id = activeId) {
+  const e = perChar.get(id)
+  if (!e) return null
   const copy = (p) => ({ pos: [...p.pos], quat: [...p.quat] })
-  if (a.rootRest) return copy(a.rootRest)
-  if (!a.action && a.stopRest && a.stopShown && a.model) {
-    const current = { pos: a.model.root.position.toArray(), quat: a.model.root.quaternion.toArray() }
-    if (sameRootPlacement(current, a.stopShown)) return copy(a.stopRest)
+  if (e.rootRest) return copy(e.rootRest)
+  if (!e.action && e.stopRest && e.stopShown && e.model) {
+    const current = { pos: e.model.root.position.toArray(), quat: e.model.root.quaternion.toArray() }
+    if (sameRootPlacement(current, e.stopShown)) return copy(e.stopRest)
   }
   return null
 }

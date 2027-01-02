@@ -9,7 +9,7 @@ import * as THREE from 'three'
 const RECHECK_MS = 1000 // edited geometry (sculpted, cloth) is measured again, but not on every frame
 const MIN_WEIGHT = 0.01
 
-const cache = new WeakMap() // geometry -> { position, version, at, bones: [{ index, sphere }] }
+const cache = new WeakMap() // points -> { skinIndex, skinWeight, version, at, bones: [{ index, sphere }] }; shared by the meshes drawn over a character
 const _v = new THREE.Vector3()
 const _m = new THREE.Matrix4()
 const _toWorld = new THREE.Matrix4()
@@ -20,8 +20,8 @@ function boneSpheres(mesh, now) {
   const { position, skinIndex, skinWeight } = mesh.geometry.attributes
   if (!position || !skinIndex || !skinWeight) return null
   const version = position.version ?? position.data?.version ?? 0
-  const known = cache.get(mesh.geometry)
-  if (known && known.position === position && (known.version === version || now - known.at < RECHECK_MS)) return known.bones
+  const known = cache.get(position)
+  if (known && known.skinIndex === skinIndex && known.skinWeight === skinWeight && (known.version === version || now - known.at < RECHECK_MS)) return known.bones
   const boxes = new Map()
   for (let i = 0; i < position.count; i++) {
     _v.fromBufferAttribute(position, i)
@@ -34,7 +34,7 @@ function boneSpheres(mesh, now) {
     }
   }
   const bones = [...boxes].map(([index, box]) => ({ index, sphere: box.getBoundingSphere(new THREE.Sphere()) }))
-  cache.set(mesh.geometry, { position, version, at: now, bones })
+  cache.set(position, { skinIndex, skinWeight, version, at: now, bones })
   return bones
 }
 

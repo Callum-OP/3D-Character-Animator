@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import { installFastSkinnedRaycast } from './skinnedRaycast.js'
 import { easeAt } from './speedCurves.js'
 import { CombinedTransform } from './combinedTransform.js'
 import { disposeObject } from './loadModel.js'
@@ -56,6 +57,7 @@ const o = {
   renderer: null,
   controls: null,
   requestRender: null,
+  requestViewRender: null,
   setContinuousRender: null,
 
   transform: null, // TransformControls (move/rotate/scale)
@@ -105,11 +107,13 @@ export function setOnObjectVisibilityChange(fn) {
 registerUndoHistory('object', () => ({ undo: o.undoStack, redo: o.redoStack }))
 
 export function initObjects(refs) {
+  installFastSkinnedRaycast() // picking relies on it: three's own test goes by where a character stood at first
   o.scene = refs.scene
   o.camera = refs.camera
   o.renderer = refs.renderer
   o.controls = refs.controls
   o.requestRender = refs.requestRender
+  o.requestViewRender = refs.requestViewRender || refs.requestRender // only handles / highlights changed: shadows stay
   o.setContinuousRender = refs.setContinuousRender
   o.resolveBone = refs.resolveBone || null
 
@@ -1111,30 +1115,6 @@ function cloneObjectRoot(source, originalMaterials = null) {
 const _pickRaycaster = new THREE.Raycaster()
 const _pickNdc = new THREE.Vector2()
 
-// SkinnedMesh#raycast skins every vertex once to build its bounding sphere/box and then caches them forever.
-// Once the pose moves the body away from where it stood at that first pick or render (a lock that moves the
-// body, IK, keyed hip motion…), the ray fails the stale sphere test and the character can't be clicked at all.
-// Recompute them before each pick, once per shared position buffer (see posing.js's pickPartRegion).
-function refreshSkinnedPickBounds(roots) {
-  const bySource = new Map()
-  for (const root of roots) {
-    root.traverse((obj) => {
-      if (!obj.isSkinnedMesh || !obj.visible) return
-      const src = obj.geometry?.getAttribute('position')
-      if (!src) return
-      const shared = bySource.get(src)
-      if (shared && shared.skeleton === obj.skeleton && shared.bindMatrix.equals(obj.bindMatrix)) {
-        obj.boundingSphere = shared.boundingSphere.clone()
-        obj.boundingBox = shared.boundingBox.clone()
-        return
-      }
-      obj.computeBoundingBox()
-      obj.computeBoundingSphere()
-      bySource.set(src, obj)
-    })
-  }
-}
-
 export function pickObjectId(ndcX, ndcY) {
   if (!o.camera) return null
   const propRoots = o.objects.filter((e) => e.root.visible).map((e) => e.root)
@@ -1145,7 +1125,6 @@ export function pickObjectId(ndcX, ndcY) {
   _pickRaycaster.setFromCamera(_pickNdc, o.camera)
   const effect = pickParticles(_pickRaycaster) // its marker is drawn over everything, so it wins
   if (effect) return effect.id
-  refreshSkinnedPickBounds(roots)
   const hits = _pickRaycaster.intersectObjects(roots, true)
   if (!hits.length) return null
   let obj = hits[0].object
@@ -1215,7 +1194,7 @@ export function selectObject(id) {
   o.selected = root
   if (root && o.enabled) o.transform.attach(root)
   else o.transform.detach()
-  o.requestRender()
+  o.requestViewRender()
 }
 
 // Enable/disable Object mode's gizmo as a whole (mirrors posing.js's /
@@ -1268,7 +1247,7 @@ export function resyncObjectGizmo() {
   } else if (o.transform.object) {
     o.transform.detach()
   }
-  o.requestRender()
+  o.requestViewRender()
 }
 
 // Whether the Move/Rotate/Resize gizmo is currently attached to anything.
@@ -1319,7 +1298,7 @@ export function selectObjects(ids) {
   o.pivot.updateMatrix()
   o.pivot.visible = true
   if (o.enabled) o.transform.attach(o.pivot)
-  o.requestRender()
+  o.requestViewRender()
 }
 
 // Re-apply a completed pivot drag's world-space delta to every selected
@@ -1366,7 +1345,7 @@ function commitMultiDragUndo() {
 export function setObjectMode(mode) {
   if (!o.transform) return
   o.transform.setMode(mode) // 'translate' | 'rotate' | 'scale' | 'combined'
-  o.requestRender()
+  o.requestViewRender()
 }
 
 // Read (and clear) whether the most recent gizmo interaction actually grabbed

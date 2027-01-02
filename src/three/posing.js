@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import { installFastSkinnedRaycast, prepareSkinnedRaycast } from './skinnedRaycast.js'
 import { CombinedTransform } from './combinedTransform.js'
 import { markHistoryAction, pushUndoBatch, registerUndoHistory } from './undoHistory.js'
 import { poseToJSON, validatePose } from './poses.js'
@@ -180,6 +181,7 @@ const p = {
   renderer: null,
   controls: null,
   requestRender: () => {},
+  requestViewRender: () => {},
   onSelect: null, // (boneName|null) => void — reports picks up to the store
   onSelectMany: null, // (names[], additive) => void — reports a box/marquee-select up to the store
   onPoseChange: null, // () => void — any pose edit (drag, undo, reset…); UI resync
@@ -233,6 +235,7 @@ const p = {
   regionControl: new Map(), // region key -> control bone name, built per model
   partMaterials: new Map(), // region key -> shared MeshBasicMaterial
   partMeshes: [], // [{ region, mesh (SkinnedMesh overlay) }]
+  partsStale: false, // the overlay below is not built yet for this model (see buildPartOverlays)
   partsOn: false, // Parts view overlay currently shown
   physicsNames: new Set(), // bone names in dangle/cloth chains or Add bones groups
   physicsKey: '',
@@ -282,11 +285,13 @@ function slotFor(bone) {
 const _v = new THREE.Vector3() // scratch, reused every helper update
 
 export function initPosing(refs) {
+  installFastSkinnedRaycast()
   p.scene = refs.scene
   p.camera = refs.camera
   p.renderer = refs.renderer
   p.controls = refs.controls
   p.requestRender = refs.requestRender
+  p.requestViewRender = refs.requestViewRender || refs.requestRender // only dots / handles / highlights changed: shadows stay
   p.onSelect = refs.onSelect
   p.onSelectMany = refs.onSelectMany || null
   p.onPoseChange = refs.onPoseChange || null
@@ -502,7 +507,7 @@ export function setPickableBones(names) {
   p.pickableNames = names ? new Set(names) : null
   applyPickableFilter()
   updateBoneHelpers()
-  p.requestRender()
+  p.requestViewRender()
 }
 
 function applyPickableFilter() {
@@ -626,7 +631,7 @@ export function selectBone(name) {
   }
   applyOverlayVisibility() // attach/detach set helper visibility; re-apply the gates
   updatePartMaterials()
-  p.requestRender()
+  p.requestViewRender()
 }
 
 // Select several bones at once (shift/ctrl-click) so they can be rotated
@@ -665,7 +670,7 @@ export function selectBones(names) {
   else if (p.transform) p.transform.detach()
   applyOverlayVisibility()
   updatePartMaterials()
-  p.requestRender()
+  p.requestViewRender()
 }
 
 // Capture every selected bone's starting local/world orientation (and its
@@ -783,7 +788,7 @@ export function setPosingEnabled(enabled) {
     else if (!enabled) p.transform.detach()
   }
   applyOverlayVisibility()
-  p.requestRender()
+  p.requestViewRender()
 }
 
 // Suspend interactive posing while animation drives the bones: detach the gizmo
@@ -1068,10 +1073,12 @@ export function getBoneRegionKey(name) {
 
 // Debug/test surface: the built overlay meshes, keyed by region.
 export function getPartOverlayMeshes() {
+  ensurePartOverlays()
   return p.partMeshes.map(({ region, mesh }) => ({ region, mesh }))
 }
 
 export function getRegionControlBoneName(regionKey) {
+  ensurePartOverlays()
   return p.regionControl.get(regionKey) || null
 }
 
@@ -1103,7 +1110,7 @@ export function setViewCamera(camera) {
 export function setBonesVisible(visible) {
   p.overlayVisible = visible
   applyOverlayVisibility()
-  p.requestRender()
+  p.requestViewRender()
 }
 
 // The dots (and gizmo) show only when the user toggle is on AND Bone mode is
@@ -1116,6 +1123,7 @@ function applyOverlayVisibility() {
   const partsOn = on && p.viewMode === 'parts'
   if (p.points) p.points.visible = bonesOn
   p.partsOn = partsOn
+  if (partsOn) ensurePartOverlays()
   updatePartMaterials()
   if (p.helper) p.helper.visible = on && !!p.selected && !p.suspended
   if (!partsOn) p.hoverRegion = null
@@ -1128,7 +1136,7 @@ export function setBoneViewMode(mode) {
   p.viewMode = mode === 'parts' ? 'parts' : 'bones'
   applyOverlayVisibility()
   updatePartMaterials()
-  p.requestRender()
+  p.requestViewRender()
 }
 
 // Parts view: show every region faintly all the time, instead of only on
@@ -1502,6 +1510,11 @@ export function applyPose(json) {
 
 export function getPose() {
   return poseToJSON(p.bones, p.restPositions)
+}
+
+// The same for any loaded character, without making it the one being posed.
+export function getPoseOfModel(model) {
+  return poseToJSON(model.bones || [], model.__poseRestPositions || new Map())
 }
 
 export function undo() {
@@ -2188,7 +2201,7 @@ function onPointerMove(e) {
     if (p.hoverRegion) {
       p.hoverRegion = null
       updatePartMaterials()
-      p.requestRender()
+      p.requestViewRender()
     }
     return
   }
@@ -2208,7 +2221,7 @@ function onPointerMove(e) {
     if (region !== p.hoverRegion) {
       p.hoverRegion = region
       updatePartMaterials()
-      p.requestRender()
+      p.requestViewRender()
     }
   })
 }
@@ -2241,25 +2254,6 @@ function pickPartRegion(e) {
   _partRaycaster.setFromCamera(_partNdc, p.camera)
   // Only the overlays of the active mode are pickable: dangle/cloth ones, or everything else.
   const meshes = p.partMeshes.filter((pm) => (pm.region === PHYSICS_REGION) === p.physicsOnly).map((pm) => pm.mesh)
-  // SkinnedMesh#raycast lazily skins EVERY vertex to build its bounding sphere/box and caches it
-  // forever, so it must be refreshed per pick (the pose changes). The region overlays all share
-  // the same vertex buffers, so compute the bounds once per source buffer and share them rather
-  // than re-skinning the whole mesh once per region.
-  const boundsBySource = new Map()
-  for (const mesh of meshes) {
-    const src = mesh.geometry.getAttribute('position')
-    const shared = boundsBySource.get(src)
-    if (shared) {
-      mesh.boundingSphere = shared.boundingSphere
-      mesh.boundingBox = shared.boundingBox
-    } else {
-      mesh.boundingSphere = null
-      mesh.boundingBox = null
-      mesh.computeBoundingBox()
-      mesh.computeBoundingSphere()
-      boundsBySource.set(src, mesh)
-    }
-  }
   const hits = _partRaycaster.intersectObjects(meshes, false)
   p.pickedBone = null
   if (!hits.length) return null
@@ -2606,24 +2600,127 @@ function computeRegionControls() {
 
 // Tear down the region overlay meshes/materials (model unload or rebuild).
 function disposePartOverlays() {
-  for (const { mesh } of p.partMeshes) {
-    if (mesh.parent) mesh.parent.remove(mesh)
-    mesh.geometry.dispose()
-  }
+  for (const { mesh } of p.partMeshes) if (mesh.parent) mesh.parent.remove(mesh) // their geometry is kept, see regionSplits
+  p.partsStale = false
   p.partMeshes = []
   for (const mat of p.partMaterials.values()) mat.dispose()
   p.partMaterials = new Map()
   p.regionControl = new Map()
 }
 
-// Build the clickable, tinted body-part overlay: one transparent SkinnedMesh
-// per (source mesh, region) pair, sharing the source mesh's geometry
-// attributes and skeleton so it deforms identically — just with an index
-// buffer trimmed to the triangles whose dominant bone falls in that region.
+// Which triangles of a mesh belong to which region, kept per mesh: going through every vertex takes a good part of a
+// second on detailed characters, and each switch of character asks again with nothing changed.
+const regionSplits = new WeakMap() // mesh -> { key, parts: [region, geometry], vertexBone }
+
+function splitMeshByRegion(mesh) {
+  const { index, attributes } = mesh.geometry
+  const bones = mesh.skeleton.bones
+  const regions = bones.map((bone) => (bone ? resolveBoneRegion(bone) : null))
+  const key = [mesh.geometry, attributes.position, attributes.normal, index, index?.version, attributes.skinIndex, attributes.skinIndex.version, attributes.skinWeight, attributes.skinWeight.version, mesh.skeleton, ...regions]
+  const known = regionSplits.get(mesh)
+  if (known && known.key.length === key.length && known.key.every((v, i) => v === key[i])) return known
+  known?.release()
+  const { parts, vertexBone } = measureRegions(mesh, regions)
+  const source = mesh.geometry
+  const geometries = parts.map(([region, list]) => {
+    const geometry = new THREE.BufferGeometry()
+    for (const name of ['position', 'normal', 'skinIndex', 'skinWeight']) {
+      if (attributes[name]) geometry.setAttribute(name, attributes[name])
+    }
+    geometry.setIndex(new THREE.BufferAttribute(list, 1))
+    return [region, geometry]
+  })
+  const release = () => {
+    source.removeEventListener('dispose', release)
+    if (regionSplits.get(mesh) === split) regionSplits.delete(mesh)
+    for (const [, geometry] of geometries) {
+      // The points belong to the character's own mesh: disposing them along with the overlay would throw them off the
+      // graphics card, and the whole character would be uploaded again on the next draw.
+      const shared = geometry.attributes
+      geometry.attributes = {}
+      geometry.dispose()
+      geometry.attributes = shared
+    }
+  }
+  const split = { key, parts: geometries, vertexBone, release }
+  source.addEventListener('dispose', release)
+  regionSplits.set(mesh, split)
+  return split
+}
+
+function measureRegions(mesh, regions) {
+  const { position: posAttr, skinIndex: skinIdx, skinWeight: skinWt } = mesh.geometry.attributes
+  const bones = mesh.skeleton.bones
+
+  // Dominant (highest-weight) bone's region per vertex.
+  const vertexRegion = new Array(posAttr.count)
+  const vertexBone = new Array(posAttr.count)
+  for (let i = 0; i < posAttr.count; i++) {
+    let bestW = -1
+    let bestBoneIdx = 0
+    for (let k = 0; k < 4; k++) {
+      const w = skinWt.getComponent(i, k)
+      if (w > bestW) {
+        bestW = w
+        bestBoneIdx = skinIdx.getComponent(i, k)
+      }
+    }
+    const bone = bones[bestBoneIdx]
+    vertexBone[i] = bone || null
+    vertexRegion[i] = regions[bestBoneIdx] || null
+  }
+
+  // Group triangles by region (majority vote of their 3 verts).
+  const indexAttr = mesh.geometry.getIndex()
+  const triCount = indexAttr ? indexAttr.count / 3 : Math.floor(posAttr.count / 3)
+  const regionIndices = new Map() // region key -> number[]
+  for (let t = 0; t < triCount; t++) {
+    let a, b, c
+    if (indexAttr) {
+      a = indexAttr.getX(t * 3)
+      b = indexAttr.getX(t * 3 + 1)
+      c = indexAttr.getX(t * 3 + 2)
+    } else {
+      a = t * 3
+      b = t * 3 + 1
+      c = t * 3 + 2
+    }
+    const ra = vertexRegion[a]
+    const rb = vertexRegion[b]
+    const rc = vertexRegion[c]
+    let region = ra
+    if (rb && rb === rc && rb !== ra) region = rb
+    if (!region) region = ra || rb || rc
+    if (!region) continue
+    if (!regionIndices.has(region)) regionIndices.set(region, [])
+    regionIndices.get(region).push(a, b, c)
+  }
+
+  const IndexArray = posAttr.count > 65535 ? Uint32Array : Uint16Array
+  const parts = [...regionIndices].map(([region, indices]) => [region, new IndexArray(indices)])
+  return { parts, vertexBone }
+}
+
+// The clickable, tinted body-part overlay is only built once Parts view needs it; until then it is just marked as
+// missing, so choosing another character in any other view costs nothing.
 function buildPartOverlays(model) {
   disposePartOverlays()
+  if (!(model.skinnedMeshes || []).length || p.bones.length === 0) return
+  p.partsStale = true
+  applyOverlayVisibility()
+}
+
+function ensurePartOverlays() {
+  if (!p.partsStale || !p.model) return
+  p.partsStale = false
+  createPartOverlays(p.model)
+}
+
+// One transparent SkinnedMesh per (source mesh, region) pair, sharing the source mesh's geometry attributes and
+// skeleton so it deforms identically — just with an index buffer trimmed to the triangles whose dominant bone falls
+// in that region.
+function createPartOverlays(model) {
   const meshes = model.skinnedMeshes || []
-  if (!meshes.length || p.bones.length === 0) return
 
   for (const def of [...REGION_DEFS, PHYSICS_DEF]) {
     const partMat = new THREE.MeshBasicMaterial({
@@ -2640,68 +2737,12 @@ function buildPartOverlays(model) {
 
   for (const mesh of meshes) {
     const geom = mesh.geometry
-    const posAttr = geom.getAttribute('position')
-    const normalAttr = geom.getAttribute('normal')
-    const skinIdx = geom.getAttribute('skinIndex')
-    const skinWt = geom.getAttribute('skinWeight')
-    if (!posAttr || !skinIdx || !skinWt || !mesh.skeleton) continue
-    const bones = mesh.skeleton.bones
+    if (!geom.attributes.position || !geom.attributes.skinIndex || !geom.attributes.skinWeight || !mesh.skeleton) continue
+    const { parts, vertexBone } = splitMeshByRegion(mesh)
 
-    // Dominant (highest-weight) bone's region per vertex.
-    const vertexRegion = new Array(posAttr.count)
-    const vertexBone = new Array(posAttr.count)
-    for (let i = 0; i < posAttr.count; i++) {
-      let bestW = -1
-      let bestBoneIdx = 0
-      for (let k = 0; k < 4; k++) {
-        const w = skinWt.getComponent(i, k)
-        if (w > bestW) {
-          bestW = w
-          bestBoneIdx = skinIdx.getComponent(i, k)
-        }
-      }
-      const bone = bones[bestBoneIdx]
-      vertexBone[i] = bone || null
-      vertexRegion[i] = bone ? resolveBoneRegion(bone) : null
-    }
-
-    // Group triangles by region (majority vote of their 3 verts).
-    const indexAttr = geom.getIndex()
-    const triCount = indexAttr ? indexAttr.count / 3 : Math.floor(posAttr.count / 3)
-    const regionIndices = new Map() // region key -> number[]
-    for (let t = 0; t < triCount; t++) {
-      let a, b, c
-      if (indexAttr) {
-        a = indexAttr.getX(t * 3)
-        b = indexAttr.getX(t * 3 + 1)
-        c = indexAttr.getX(t * 3 + 2)
-      } else {
-        a = t * 3
-        b = t * 3 + 1
-        c = t * 3 + 2
-      }
-      const ra = vertexRegion[a]
-      const rb = vertexRegion[b]
-      const rc = vertexRegion[c]
-      let region = ra
-      if (rb && rb === rc && rb !== ra) region = rb
-      if (!region) region = ra || rb || rc
-      if (!region) continue
-      if (!regionIndices.has(region)) regionIndices.set(region, [])
-      regionIndices.get(region).push(a, b, c)
-    }
-
-    for (const [regionKey, idxArr] of regionIndices) {
+    for (const [regionKey, overlayGeom] of parts) {
       const mat = p.partMaterials.get(regionKey)
-      if (!mat || idxArr.length === 0) continue
-
-      const overlayGeom = new THREE.BufferGeometry()
-      overlayGeom.setAttribute('position', posAttr)
-      if (normalAttr) overlayGeom.setAttribute('normal', normalAttr)
-      overlayGeom.setAttribute('skinIndex', skinIdx)
-      overlayGeom.setAttribute('skinWeight', skinWt)
-      const IndexArray = posAttr.count > 65535 ? Uint32Array : Uint16Array
-      overlayGeom.setIndex(new THREE.BufferAttribute(new IndexArray(idxArr), 1))
+      if (!mat) continue
 
       const overlay = new THREE.SkinnedMesh(overlayGeom, mat)
       overlay.name = `(part overlay: ${regionKey})`
@@ -2726,6 +2767,7 @@ function buildPartOverlays(model) {
     }
   }
 
+  prepareSkinnedRaycast(p.partMeshes.map(({ mesh }) => mesh)) // ready before the first hover
   p.regionControl = computeRegionControls()
   if (p.partMeshes.length === 0) {
     console.warn(

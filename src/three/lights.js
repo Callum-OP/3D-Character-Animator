@@ -47,6 +47,7 @@ const l = {
   renderer: null,
   controls: null,
   requestRender: () => {},
+  requestViewRender: () => {},
   getSceneScale: null, // () => rough model size, for default placement + bulb size
   getPlacement: null,
 
@@ -68,6 +69,7 @@ export function initLights(refs) {
   l.renderer = refs.renderer
   l.controls = refs.controls
   l.requestRender = refs.requestRender
+  l.requestViewRender = refs.requestViewRender || refs.requestRender // only handles / highlights changed: shadows stay
   l.getSceneScale = refs.getSceneScale || (() => 1)
   l.getPlacement = refs.getPlacement || null
   l.onChange = refs.onChange || null
@@ -392,13 +394,13 @@ export function setLightsEnabled(enabled) {
   if (!l.transform) return
   if (!enabled) l.transform.detach()
   else if (l.selected) l.transform.attach(l.selected)
-  l.requestRender()
+  l.requestViewRender()
 }
 
 export function setLightGizmoMode(mode) {
   if (!l.transform) return
   l.transform.setMode(mode)
-  l.requestRender()
+  l.requestViewRender()
 }
 
 export function getLightTransform(id) {

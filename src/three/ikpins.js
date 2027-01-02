@@ -40,6 +40,7 @@ const k = {
   renderer: null,
   controls: null,
   requestRender: () => {},
+  requestViewRender: () => {},
   getSceneScale: () => 1,
   transform: null,
   helper: null,
@@ -66,6 +67,7 @@ export function initIk(refs) {
   k.renderer = refs.renderer
   k.controls = refs.controls
   k.requestRender = refs.requestRender || (() => {})
+  k.requestViewRender = refs.requestViewRender || refs.requestRender // only handles / highlights changed: shadows stay
   k.getSceneScale = refs.getSceneScale || (() => 1)
 
   const transform = new TransformControls(k.camera, k.renderer.domElement)
@@ -521,7 +523,7 @@ export function setIkMarkersVisible(visible) {
   k.visible = !!visible
   for (const rt of runtimes.values()) for (const e of rt.entries.values()) e.marker.visible = k.visible && !e.pending
   refreshGizmo()
-  k.requestRender()
+  k.requestViewRender()
 }
 
 export function setIkGizmoMode(mode) {

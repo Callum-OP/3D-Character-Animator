@@ -348,6 +348,24 @@ describe('Game cloth with several outfits', () => {
     wear('Beach')
     expect(getGarments()).toHaveLength(0)
   })
+  it('changing back to an outfit picks its cloth up again instead of building it', () => {
+    const jacket = who.tube('Jacket', 'mixamorigSpine', 0.16, 1.4, 0.95)
+    const slim = who.tube('Body_Slim', 'mixamorigSpine', 0.06, 1.42, 0.98)
+    const overrides = { [jacket.uuid]: { softZones: [makeGameZone('jacket', 'j', 'a')] } }
+    const tag = { [who.meshes[0].uuid]: ['School'], [slim.uuid]: ['Sport'] }
+    const wear = (worn) => {
+      syncSoftCloth([{ meshes: who.meshes, overrides, outfits: new Map(who.meshes.map((m) => [m.uuid, { names: tag[m.uuid] || null, worn }])) }])
+      return getGarments()[0]
+    }
+    const school = wear('School')
+    const sport = wear('Sport')
+    expect(sport).not.toBe(school) // another body under it
+    expect(wear('School')).toBe(school)
+    expect(school.ready).toBe(false) // it starts from the pose, not from where it was left
+    expect(wear('Sport')).toBe(sport)
+    jacket.geometry = jacket.geometry.clone() // the part itself changed
+    expect(wear('School')).not.toBe(school)
+  })
   it('clothes of one outfit ignore the shirt and the body of the other', () => {
     const jacket = who.tube('Jacket', 'mixamorigSpine', 0.16, 1.4, 0.95)
     const under = who.tube('Tshirt', 'mixamorigSpine', 0.14, 1.4, 0.95)

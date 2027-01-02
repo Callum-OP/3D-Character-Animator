@@ -22,6 +22,9 @@ import { liveAudioStream } from './audioPlayback.js'
 import { computeOutputSize, videoBitrate, pickVideoFormat, normalizeVideoFps, MAX_VIDEO_SIDE } from './exportSize.js'
 import { setDecimatorReadyHandler, isDecimated } from './decimate.js'
 import { installLowPolyRendering } from './lowPoly.js'
+import { shareShadowMaterial } from './shadowMaterials.js'
+import { showDrawDetail, startDetailWorker } from './drawDetail.js'
+import DetailWorker from './drawDetail.worker.js?worker&inline'
 import { bakeLookIntoMaterials, lookExportNotes } from './bakeLook.js'
 import { createShadowRefresh, canReuseShadows, cullSignature, planKeyShadow } from './shadowReuse.js'
 import { trimMemory } from './memoryTrim.js'
@@ -232,6 +235,7 @@ import {
   updateMeshEditHelpers,
   disposeMeshEdit,
   getMeshEditsData,
+  getMeshEditsForMeshes,
   applyMeshEditsData,
   applyMeshEditsToMeshes,
   suspendMeshEdit,
@@ -317,7 +321,7 @@ import {
   getObjectMotionPathMoment,
   withObjectPoses,
 } from './objects.js'
-import { getPose, applyPose, setPosingEnabled } from './posing.js'
+import { getPose, getPoseOfModel, applyPose, setPosingEnabled } from './posing.js'
 import { detectFacingYaw } from './bvh.js'
 import { useStore, captureCharacterRecord } from '../store.js'
 import { releaseFollowersOf, getContentBounds } from './attach.js'
@@ -332,6 +336,9 @@ import { bakeRegionsForExport, fromRanges, setRegionsRenderHook } from './region
 import { analyseSurface, outwardDirection, adjustDirection, faceOfObject, averageSurfaceColor, lightColourFrom } from './lightFromPart.js'
 import { getOriginalMaterials } from './surfaceMaterials.js'
 import { pushSceneHistory, runAsOneSceneStep } from './sceneHistory.js'
+import { installFastSkinnedRaycast, prepareSkinnedRaycast } from './skinnedRaycast.js'
+
+installFastSkinnedRaycast()
 
 // ---------------------------------------------------------------------------
 // Scene manager (module singleton)
@@ -499,6 +506,9 @@ export function initScene(container) {
   renderer.outputColorSpace = THREE.SRGBColorSpace
   renderer.shadowMap.enabled = false // enabled only when real shadows are on
   renderer.shadowMap.type = THREE.PCFShadowMap
+  if (typeof Worker === 'function') {
+    startDetailWorker(() => new DetailWorker())
+  }
   installLowPolyRendering(renderer) // the Low-Poly style draws simplified shapes (see lowPoly.js)
   container.appendChild(renderer.domElement)
   state.renderer = renderer
@@ -613,10 +623,12 @@ export function initScene(container) {
     if (!state.outputOverride && getPerformancePixelRatio() > 1.25) renderer.setPixelRatio(1.25)
   })
   controls.addEventListener('end', () => {
-    renderer.setPixelRatio(getPerformancePixelRatio())
+    // Every click in the view ends here too. Setting the ratio empties the canvas even when it is the same, and only
+    // the camera can have moved, so the shadows can stay as they are.
+    if (renderer.getPixelRatio() !== getPerformancePixelRatio()) renderer.setPixelRatio(getPerformancePixelRatio())
     commitViewportView(state.viewDragBefore)
     state.viewDragBefore = null
-    requestRender()
+    requestCameraRender()
   })
   controls.addEventListener('change', requestCameraRender)
   controls.update()
@@ -669,6 +681,7 @@ export function initScene(container) {
     renderer,
     controls,
     requestRender,
+    requestViewRender: requestCameraRender,
     // Report viewport picks up to the store; the Viewport effect then drives
     // the actual gizmo attach via selectBone (single source of truth).
     onSelect: (name, additive) => useStore.getState().toggleBoneSelection(name, additive),
@@ -691,6 +704,7 @@ export function initScene(container) {
     renderer,
     controls,
     requestRender,
+    requestViewRender: requestCameraRender,
     // Shift/Ctrl-click adds/removes a part (same wiring as bones above).
     onSelect: (uuid, additive) => useStore.getState().toggleMeshSelection(uuid, additive),
     // Box/marquee-select (Shift/Ctrl-drag) — see meshedit.js's onPointerUp.
@@ -744,6 +758,7 @@ export function initScene(container) {
     renderer,
     controls,
     requestRender,
+    requestViewRender: requestCameraRender,
     setContinuousRender: (on) => setContinuousRender(on, 'object-animation'),
     resolveBone: (boneName, characterId, characterName) => {
       const model = [...state.characters.values()].find((candidate) => candidate.info.name === characterName) ||
@@ -788,6 +803,7 @@ export function initScene(container) {
     renderer,
     controls,
     requestRender,
+    requestViewRender: requestCameraRender,
     getSceneScale: () => state.modelRadius,
   })
 
@@ -802,6 +818,7 @@ export function initScene(container) {
     renderer,
     controls,
     requestRender,
+    requestViewRender: requestCameraRender,
     getSceneScale: () => state.modelRadius,
   })
   // Saved clips and exported BVH bake locked / pinned limbs in (see animation.js).
@@ -815,6 +832,7 @@ export function initScene(container) {
     renderer,
     controls,
     requestRender,
+    requestViewRender: requestCameraRender,
     getSceneScale: () => state.modelRadius,
     getPlacement: (sceneScale) => {
       const direction = camera.getWorldDirection(new THREE.Vector3())
@@ -1130,6 +1148,7 @@ function renderOnce({ cameraOnly = false, mayWait = false } = {}) {
   // casters in the shadow pass is also unchanged (an object coming into view must get its shadow drawn).
   const shadowMap = state.renderer.shadowMap || {}
   shadowMap.autoUpdate = !canReuseShadows({ cameraOnly, continuous: state.continuous, signatureBefore: culledBefore, signatureAfter: state.cullSignature })
+  let restoreDetail = () => {}
   try {
     // Flicker: lights with a built-in effect are dimmed for THIS draw only (put back in finally).
     applyLightEffects()
@@ -1142,11 +1161,13 @@ function renderOnce({ cameraOnly = false, mayWait = false } = {}) {
     }
     // Camera effects (DOF/blur) render the scene into an offscreen target and
     // blur it; when both are off this is a no-op and we draw straight to screen.
+    restoreDetail = showDrawDetail(state.scene, camera, state.renderer.domElement.height, { exact: !mayWait, now })
     const usedPostFX = renderPostFX(camera, drawScene, { glow: state.bloomOn && sceneHasGlow() })
     if (!usedPostFX) drawScene()
     // Same task as the draw, so the canvas still holds this frame.
     if (state.videoCapture) state.videoCapture.onFrame(now)
   } finally {
+    restoreDetail()
     shadowMap.autoUpdate = true // every other draw (exports, previews) refreshes them as usual
     restoreLightEffects()
     restoreCulling()
@@ -1302,7 +1323,9 @@ function applyRenderCulling(camera) {
     let castsShadow = false
     if (shadowEnabled && !distantBackground) {
       root.traverse((obj) => {
-        if (obj.isMesh && obj.castShadow) castsShadow = true
+        if (!obj.isMesh || !obj.castShadow) return
+        castsShadow = true
+        shareShadowMaterial(obj)
       })
       if (castsShadow && sphere.radius > 0 && sphere.radius <= maxCasterRadius) {
         casterSpheres.push(sphere)
@@ -1652,6 +1675,7 @@ export async function loadModelFile(file, { addNew = false, shouldAbort = null }
         o.receiveShadow = true
       }
     })
+    prepareSkinnedRaycast(parsed.root)
     state.characters.set(id, parsed)
     setCharacterObject(id, parsed.root, parsed.info.name) // make the character movable
 
@@ -4811,10 +4835,8 @@ function meshOverridesFromIndex(model, byIndex) {
 }
 
 // Build a complete, serializable-to-IndexedDB project record. Captures EVERY
-// loaded character (not just the active one) — for whichever one isn't
-// currently active, we briefly make it active to read its pose/mesh-edit/
-// animation state through the normal capture path, then switch back. That
-// happens synchronously within this function, so nothing visibly changes.
+// loaded character (not just the active one), each read where it stands: nothing is selected, switched or redrawn,
+// so crash recovery can do this while someone is working.
 // IK pin markers attached to an object are saved as that object's position in the scene list (ids
 // don't survive a reload); the transform is already relative to the object.
 export function ikPinsForSave(pins) {
@@ -4836,16 +4858,14 @@ export function ikPinsFromSave(saved, objects = useStore.getState().sceneObjects
 
 export function getProjectData() {
   const s = useStore.getState()
-  const originalActiveId = state.activeCharacterId
   const characters = []
 
   for (const id of s.characterOrder) {
     const model = state.characters.get(id)
     if (!model || !model.file) continue
 
-    if (id !== state.activeCharacterId) setActiveCharacter(id)
-    const live = useStore.getState()
-    const home = getHomePlacement()
+    const live = id === state.activeCharacterId ? s : s.characters[id] || {}
+    const home = getHomePlacement(id)
 
     characters.push({
       id,
@@ -4859,8 +4879,8 @@ export function getProjectData() {
         quaternion: home ? home.quat : model.root.quaternion.toArray(),
         scale: model.root.scale.toArray(),
       },
-      pose: getPose(),
-      meshEdits: getMeshEditsData(),
+      pose: getPoseOfModel(model),
+      meshEdits: getMeshEditsForMeshes(model.meshes),
       meshOverridesByIndex: meshOverridesByIndexFor(model, live.meshOverrides),
       hidden: !model.root.visible || undefined,
       nightImmune: isNightImmune(model) || undefined,
@@ -4883,12 +4903,8 @@ export function getProjectData() {
       ikPins: ikPinsForSave(live.ikPins),
       flattenerEnabled: live.flattenerEnabled,
       flatteners: live.flatteners,
-      isActive: id === originalActiveId,
+      isActive: id === state.activeCharacterId,
     })
-  }
-
-  if (originalActiveId && originalActiveId !== state.activeCharacterId) {
-    setActiveCharacter(originalActiveId)
   }
 
   return {

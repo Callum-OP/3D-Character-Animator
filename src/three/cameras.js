@@ -30,6 +30,7 @@ const c = {
   renderer: null,
   controls: null,
   requestRender: () => {},
+  requestViewRender: () => {},
   getSceneScale: null, // () => rough model size, for the body visual
 
   transform: null,
@@ -53,6 +54,7 @@ export function initCameras(refs) {
   c.renderer = refs.renderer
   c.controls = refs.controls
   c.requestRender = refs.requestRender
+  c.requestViewRender = refs.requestViewRender || refs.requestRender // only handles / highlights changed: shadows stay
   c.getSceneScale = refs.getSceneScale || (() => 1)
 
   const transform = new CombinedTransform(c.camera, c.renderer.domElement, { allowScale: false })
@@ -232,7 +234,7 @@ export function setCamerasEnabled(enabled) {
   if (!c.transform) return
   if (!enabled) c.transform.detach()
   else if (c.selected) c.transform.attach(cameraTransformTarget(c.cameras.find((e) => e.rig === c.selected)))
-  c.requestRender()
+  c.requestViewRender()
 }
 
 export function setCameraGizmoMode(mode) {
